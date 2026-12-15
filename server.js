@@ -11,6 +11,7 @@
 
 const express = require("express");
 const { applyJobFilters, realDate } = require("./smart-match-filter");
+const { readProfile, profileFactors, toText: resumeText } = require("./profile-reader");
 const cors = require("cors");
 const path = require("path");
 const crypto = require("crypto");
@@ -4851,6 +4852,7 @@ app.get("/api/smart-match/:jobId", async (req, res) => {
         location: c.address ? [c.address.city, c.address.state].filter(Boolean).join(", ") : "",
         available: smAvailDate ? new Date(smAvailDate).toLocaleDateString() : "—",
         availMs: smAvailDate,
+        _desc: c.description || "",
         email: c.email || "",
         phone: c.phone || "",
         score: totalScore,
@@ -4882,6 +4884,15 @@ app.get("/api/smart-match/:jobId", async (req, res) => {
 
     // Filter out low scores — stricter for leadership roles to keep analysts out
     var minScore = isLeadershipRole ? 15 : 0;
+    // Read every remaining resume against Rachel's rules (short stints, Epic alumni, build, non-compete)
+    jobFilter.kept.forEach(function (c) {
+      var pr = profileFactors(readProfile(c._desc));
+      c.score += pr.score;
+      c.profileScore = (c.profileScore || 0) + pr.score;
+      c.matchFactors = pr.factors.concat(c.matchFactors || []);
+    });
+    jobFilter.kept.forEach(function (c) { delete c._desc; });
+    jobFilter.excluded.forEach(function (c) { delete c._desc; });
     var filtered = jobFilter.kept.filter(function(c) { return c.score > minScore; });
     // Sort by score descending
     filtered.sort((a, b) => b.score - a.score);
@@ -4903,6 +4914,51 @@ app.get("/api/smart-match/:jobId", async (req, res) => {
     });
   } catch (e) {
     console.error("[Smart Match]", e.message);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/* Full-profile read with Claude for one candidate against one job, using Rachel's screening rules.
+ * On demand from Smart Match ("Read profile"), cached for the day so a second click costs nothing. */
+var _profileReadCache = new Map();
+app.post("/api/smart-match/:jobId/read/:candidateId", async (req, res) => {
+  try {
+    if (!process.env.ANTHROPIC_API_KEY) return res.status(503).json({ error: "ANTHROPIC_API_KEY not set" });
+    var jobId = Number(req.params.jobId), candId = Number(req.params.candidateId);
+    var key = jobId + ":" + candId + ":" + new Date().toISOString().slice(0, 10);
+    if (_profileReadCache.has(key)) return res.json(_profileReadCache.get(key));
+    var job = (await bhFetch("entity/JobOrder/" + jobId, { fields: "id,title,description,startDate,onSite,employmentType" })).data;
+    var cand = (await bhFetch("entity/Candidate/" + candId, { fields: "id,firstName,lastName,occupation,description,dateAvailable,customText1,customText2,customText3,status" })).data;
+    var resume = resumeText(cand.description || "").slice(0, 30000);
+    if (resume.length < 400) return res.json({ verdict: "unknown", summary: "No resume on file in Bullhorn. Read their LinkedIn before reaching out.", strengths: [], concerns: ["No resume on file"], ask: [] });
+    var rules = [
+      "Anura places Epic analysts with real hands-on build experience, and project/program managers. Never credentialed, principal or application trainers, ATE, at-the-elbow or go-live support.",
+      "Red flag: mostly short engagements (e.g. five 3-month stints). Want 6+ months at a client, or at least one or two longer stints.",
+      "Worked directly for Epic is a plus. Epic technical services or implementation is stronger than Epic QA.",
+      "Epic has a universal 12-month non-compete. Near the end of it: viable. Inside it: still worth talking to, but not for an imminent role.",
+      "A 'proficiency' is not a certification. Judge certifications the job requires.",
+      "Read the whole resume, every role and its dates. Do not assume from titles.",
+    ].join("\n- ");
+    var prompt = "You are screening a candidate for an Epic consulting role at Anura Connect.\n\nRules:\n- " + rules +
+      "\n\nJob: " + job.title + " (start " + (job.startDate ? new Date(job.startDate).toDateString() : "unknown") + ", " + (job.onSite || "") + ")\n" + resumeText(job.description || "").slice(0, 6000) +
+      "\n\nCandidate: " + cand.firstName + " " + cand.lastName + " — " + (cand.occupation || "") + "\nBullhorn availability: " + (cand.dateAvailable ? new Date(cand.dateAvailable).toDateString() : "none") +
+      "\nResume:\n" + resume +
+      "\n\nReturn ONLY JSON: {\"verdict\":\"strong|maybe|no\",\"summary\":\"two plain sentences\",\"strengths\":[\"...\"],\"concerns\":[\"...\"],\"ask\":[\"questions to ask them on the screen\"]}. Cite years and employers from the resume. Never invent facts.";
+    var resp = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+      body: JSON.stringify({ model: process.env.PROFILE_READ_MODEL || "claude-sonnet-5-5", max_tokens: 900, messages: [{ role: "user", content: prompt }] }),
+    });
+    if (!resp.ok) return res.status(502).json({ error: "Claude API " + resp.status });
+    var data = await resp.json();
+    var text = data.content && data.content[0] ? data.content[0].text : "";
+    var m = text.match(/\{[\s\S]*\}/);
+    if (!m) return res.status(502).json({ error: "Could not read Claude's answer" });
+    var out = JSON.parse(m[0]);
+    _profileReadCache.set(key, out);
+    res.json(out);
+  } catch (e) {
+    console.error("[Profile read]", e.message);
     res.status(500).json({ error: e.message });
   }
 });
