@@ -47,6 +47,7 @@ header.top-bar h1{font-size:18px;font-weight:700;color:#0f172a}
 .btn-sm.active{background:#176087;border-color:#176087;color:#fff}
 .src-chip{display:inline-block;font-size:10px;font-weight:600;padding:2px 7px;border-radius:10px;cursor:help}
 .src-review{display:inline-flex;gap:4px}.src-review .btn-sm{padding:3px 8px;font-size:11px}
+.src-badge{background:#dc2626;color:#fff;border-radius:999px;font-size:11px;padding:0 6px;margin-left:4px;line-height:16px}
 .src-review-strip{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 .src-pill{background:#fff;border:1px solid;border-radius:999px;padding:5px 12px;font-size:12px;cursor:pointer;font-family:inherit}
 @media (max-width:700px){.src-review .btn-sm{min-height:44px;padding:8px 14px;font-size:13px}.src-pill{min-height:44px}}
@@ -6574,6 +6575,9 @@ var _srcView = "board"; // "board" | "table" | "report"
 var _srcChecked = {}; // id → true for bulk actions
 var _srcFilters = { stage:[], certs:[], role:[], source:[], grade:[], location:[], overlap:[], review:[] };
 var _srcReview = null;
+var _srcJob = null;
+var _srcViewAuto = false;
+var RV_OPEN_RECORD = function(id) { openDetail(id); };
 var _srcOpenDropdown = null; // which ms-filter is currently open
 
 /* ── Multi-select filter component ── */
@@ -6773,7 +6777,7 @@ function srcReviewStrip() {
     return '<button class="src-pill" style="border-color:' + color + '" onclick="srcFilterOnly(\'review\',\'' + filterVal + '\')"><b style="color:' + color + '">' + n + '</b> ' + label + '</button>';
   }
   var html = '<div class="src-review-strip">';
-  html += pill(r.pending || 0, "to review", "pending", "#2563eb");
+  html += '<button class="src-pill" style="border-color:#2563eb" onclick="srcSetView(\'review\')"><b style="color:#2563eb">' + (r.pending || 0) + '</b> to review</button>';
   html += pill(r.ready || 0, "ready to message", "ready", "#16a34a");
   html += pill(r.skipped || 0, "skipped", "skipped", "#64748b");
   if (r.onJob) html += '<button class="src-pill" style="border-color:#dc2626" onclick="srcFilterOnly(\'overlap\',\'on_job\')"><b style="color:#dc2626">' + r.onJob + '</b> already on this job</button>';
@@ -6794,13 +6798,7 @@ function srcSetReview(id, val) {
       c.reviewStatus = val;
       c.readyToMessage = val === "approved" && !(c.overlap && c.overlap.status === "on_job");
     }
-    var r = { pending: 0, approved: 0, skipped: 0, ready: 0, onJob: 0 };
-    _srcData.forEach(function(x) {
-      r[x.reviewStatus || "pending"] = (r[x.reviewStatus || "pending"] || 0) + 1;
-      if (x.readyToMessage) r.ready++;
-      if (x.overlap && x.overlap.status === "on_job") r.onJob++;
-    });
-    _srcReview = r;
+    srcRecount();
     srcRerender();
   });
 }
@@ -6814,6 +6812,8 @@ function renderSourcingBoard() {
   html += '</div>';
   if (_srcJobId) {
     html += '<div style="display:flex;gap:8px;margin-top:12px;align-items:center;flex-wrap:wrap">';
+    var _pend = (_srcReview && _srcReview.pending) || 0;
+    html += '<button class="btn-sm ' + (_srcView==="review"?"active":"") + '" onclick="srcSetView(\'review\')">Review' + (_pend ? ' <span class="src-badge">' + _pend + '</span>' : '') + '</button>';
     html += '<button class="btn-sm ' + (_srcView==="board"?"active":"") + '" onclick="srcSetView(\'board\')">Board</button>';
     html += '<button class="btn-sm ' + (_srcView==="table"?"active":"") + '" onclick="srcSetView(\'table\')">Table</button>';
     html += '<button class="btn-sm ' + (_srcView==="report"?"active":"") + '" onclick="srcSetView(\'report\')">Report</button>';
@@ -6823,6 +6823,7 @@ function renderSourcingBoard() {
     html += '<button class="btn-sm" onclick="srcAutoPopulate()">🎯 Auto-Populate</button>';
     html += '</div>';
     html += '</div>';
+    if (_srcView !== "review") {
     html += srcReviewStrip();
     // ── Multi-select filter bar ──
     html += '<div class="src-filter-bar">';
@@ -6840,6 +6841,7 @@ function renderSourcingBoard() {
     var filtered = srcFilteredData();
     html += '<span class="src-filter-count">' + filtered.length + ' of ' + (_srcData||[]).length + ' candidates</span>';
     html += '</div>';
+    }
   }
   html += '</div>';
 
@@ -6854,6 +6856,7 @@ function renderSourcingBoard() {
 }
 
 function renderSrcContent() {
+  if (_srcView === "review") return '<div id="rv-host"></div>';
   if (_srcView === "board") return renderSrcBoard();
   if (_srcView === "table") return renderSrcTable();
   if (_srcView === "report") return renderSrcReport();
@@ -6893,7 +6896,6 @@ function renderSrcBoard() {
       if (c.title) html += '<div style="color:#6b7280;font-size:11px;margin-top:2px">' + esc(c.title) + '</div>';
       if (c.certs) html += '<div style="color:#176087;font-size:10px;margin-top:2px">' + esc(c.certs) + '</div>';
       html += '<div style="margin-top:4px">' + srcOverlapChip(c) + '</div>';
-      html += '<div style="margin-top:6px">' + srcReviewButtons(c) + '</div>';
       html += '<div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px">';
       html += '<span style="cursor:pointer;font-size:13px" onclick="event.stopPropagation();srcToggleSelect(' + c.id + ',' + !c.isSelected + ')">' + selIcon + '</span>';
       if (c.linkedinUrl) html += '<a href="' + esc(c.linkedinUrl) + '" target="_blank" onclick="event.stopPropagation()" style="color:#0a66c2;font-size:10px;text-decoration:none">LI Profile</a>';
@@ -7027,6 +7029,7 @@ var _srcJobLabel = "";
 function srcSelectJob(id, label) {
   _srcJobId = id;
   _srcJobLabel = label || "";
+  _srcViewAuto = true;
   _srcChecked = {};
   _srcFilters = { stage:[], certs:[], role:[], source:[], grade:[], location:[], overlap:[], review:[] };
   _srcOpenDropdown = null;
@@ -7041,6 +7044,8 @@ function srcReload() {
   apiFetch("sourcing/" + _srcJobId).then(function(r) {
     _srcData = r.data || [];
     _srcReview = r.review || null;
+    _srcJob = r.job || null;
+    if (_srcViewAuto) { _srcView = (_srcReview && _srcReview.pending) ? "review" : "board"; _srcViewAuto = false; }
     _srcStages = r.stages || [];
     _srcStageLabels = r.stageLabels || {};
     _srcChecked = {};
@@ -7055,6 +7060,23 @@ function srcRerender() {
   // Re-render the top bar too (for view toggle + buttons)
   var content = document.getElementById("content");
   if (content) content.innerHTML = renderSourcingBoard();
+  if (_srcView === "review" && window.RV) {
+    var host = document.getElementById("rv-host");
+    if (host) RV.show(host, _srcJobId, _srcData, _srcJob, srcRecount);
+  }
+}
+function srcRecount() {
+  var r = { pending: 0, approved: 0, skipped: 0, ready: 0, onJob: 0 };
+  (_srcData || []).forEach(function(x) {
+    var onJob = x.overlap && x.overlap.status === "on_job";
+    x.readyToMessage = x.reviewStatus === "approved" && !onJob;
+    if (onJob) r.onJob++;
+    else r[x.reviewStatus || "pending"] = (r[x.reviewStatus || "pending"] || 0) + 1;
+    if (x.readyToMessage) r.ready++;
+  });
+  _srcReview = r;
+  var btn = document.querySelector(".src-badge");
+  if (btn) btn.textContent = r.pending;
 }
 function srcSetView(v) { _srcView = v; srcRerender(); }
 
@@ -12009,5 +12031,6 @@ checkConnection().then(function(){
 </script>
 <script src="/capture-ui.js"></script>
 <script src="/forge-ui.js"></script>
+<script src="/review-ui.js"></script>
 </body>
 </html>

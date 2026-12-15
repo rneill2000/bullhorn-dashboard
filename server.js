@@ -6315,6 +6315,17 @@ var SOURCING_STAGE_LABELS = {
   declined_internal: "We Passed", candidate_declined: "They Declined"
 };
 
+// Jobs with people waiting on Rachel's review
+app.get("/api/sourcing-review", async (req, res) => {
+  try {
+    if (!db.ready) return res.json({ data: [] });
+    res.json({ data: await db.getSourcingReviewSummary() });
+  } catch (e) {
+    console.error("[Sourcing] Review summary error:", e.message);
+    res.status(500).json({ error: e.message, data: [] });
+  }
+});
+
 // Get all sourcing candidates for a job
 app.get("/api/sourcing/:jobId", async (req, res) => {
   try {
@@ -6329,11 +6340,13 @@ app.get("/api/sourcing/:jobId", async (req, res) => {
     candidates.forEach(function(c) {
       c.overlap = sourcingOverlap.overlapFor(c, overlapCtx);
       c.readyToMessage = sourcingOverlap.readyToMessage(c, c.overlap);
-      review[c.reviewStatus] = (review[c.reviewStatus] || 0) + 1;
-      if (c.readyToMessage) review.ready++;
       if (c.overlap.status === "on_job") review.onJob++;
+      else review[c.reviewStatus] = (review[c.reviewStatus] || 0) + 1;
+      if (c.readyToMessage) review.ready++;
     });
-    res.json({ data: candidates, total: candidates.length, stages: SOURCING_STAGES, stageLabels: SOURCING_STAGE_LABELS, review: review });
+    var jobRow = await db.getOne("SELECT id, title, client_name, start_date FROM jobs WHERE id=$1", [jobId]).catch(function() { return null; });
+    var job = jobRow ? { id: jobRow.id, title: jobRow.title, client: jobRow.client_name, startDate: jobRow.start_date ? Number(jobRow.start_date) : null } : { id: jobId };
+    res.json({ data: candidates, total: candidates.length, stages: SOURCING_STAGES, stageLabels: SOURCING_STAGE_LABELS, review: review, job: job });
   } catch (e) {
     console.error("[Sourcing] Get error:", e.message);
     res.status(500).json({ error: e.message, data: [] });
