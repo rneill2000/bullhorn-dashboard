@@ -10,6 +10,7 @@
  */
 
 const express = require("express");
+const replyDesk = require("./reply-desk/routes");
 const cors = require("cors");
 const path = require("path");
 const crypto = require("crypto");
@@ -298,6 +299,7 @@ function isMonitorRequest(req) {
 app.use(function (req, res, next) {
   if (isPublicPath(req.path)) return next();
   if (isMonitorRequest(req)) { res.setHeader("Cache-Control", "no-store"); return next(); }
+  if (replyDesk.isIngestRequest(req, crypto)) return next();
   const u = getUser(req);
   if (u) { res.setHeader("Cache-Control", "no-store"); return next(); }
   if (req.path.startsWith("/api/")) return res.status(401).json({ error: "Sign in required", login: "/login" });
@@ -306,6 +308,7 @@ app.use(function (req, res, next) {
 });
 
 require("./mobile")(app, { db: db, bhFetchAll: bhFetchAll, bhFetch: bhFetch });
+replyDesk(app, { db: db });
 app.use(express.static(path.join(__dirname, "public")));
 
 /* ═══ AUTH FLOW ═══ */

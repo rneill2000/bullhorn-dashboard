@@ -3811,6 +3811,7 @@ var NAV_GROUPS=[
     {key:"cards",label:"Candidate Cards",emoji:"\uD83E\uDEAA",href:"/cards"},
     {key:"smartmatch",label:"Smart Match",emoji:"\uD83C\uDFAF"},
     {key:"sourcing",label:"Sourcing Board",emoji:"\uD83D\uDD0D"},
+    {key:"replydesk",label:"Reply Desk",emoji:"\uD83D\uDCAC"},
     {key:"touches",label:"Touches",emoji:"\uD83D\uDC4B"},
   ]},
   {section:"Pipeline", items:[
@@ -11790,6 +11791,9 @@ async function loadPage(){
         h=renderSmartMatch();break;
       case "sourcing":
         h=renderSourcingBoard();break;
+      case "replydesk":
+        if(typeof renderReplyDesk!=="function") await _waitForScript("renderReplyDesk");
+        h=renderReplyDesk();setTimeout(function(){if(typeof rdLoad==="function")rdLoad();},0);break;
       case "pipeline":
         var pipeResult=await loadPipeline(_pipeDays);
         _pipeData=pipeResult;
@@ -11921,5 +11925,6 @@ checkConnection().then(function(){
 </script>
 <script src="/capture-ui.js"></script>
 <script src="/forge-ui.js"></script>
+<script src="/reply-desk-ui.js"></script>
 </body>
 </html>
