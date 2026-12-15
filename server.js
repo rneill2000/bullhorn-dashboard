@@ -16,6 +16,7 @@ const { applyJobFilters, realDate } = require("./smart-match-filter");
 const { readProfile, profileFactors, toText: resumeText } = require("./profile-reader");
 const replyDesk = require("./reply-desk/routes");
 const replyBot = require("./reply-desk/bot");
+const sourcingRules = require("./sourcing-rules");
 const cors = require("cors");
 const path = require("path");
 const crypto = require("crypto");
@@ -6545,9 +6546,16 @@ app.post("/api/sourcing/:jobId/bulk-import", async (req, res) => {
       return res.status(400).json({ error: "No candidates provided" });
     }
 
-    var result = await db.bulkAddSourcing(jobId, candidates, user ? user.id : null, user ? user.name : "System");
-    console.log("[Sourcing] Bulk import to job", jobId, "— added:", result.added, "skipped:", result.skipped);
-    res.json({ success: true, added: result.added, skipped: result.skipped });
+    // Hard rules first (credentialed, trainers, ATE, go-live support): never loaded, never messaged.
+    var excluded = [];
+    candidates = candidates.filter(function (c) {
+      var why = sourcingRules.hardExclude(c);
+      if (why) excluded.push({ name: ((c.firstName || "") + " " + (c.lastName || "")).trim(), why: why });
+      return !why;
+    });
+    var result = candidates.length ? await db.bulkAddSourcing(jobId, candidates, user ? user.id : null, user ? user.name : "System") : { added: 0, skipped: 0 };
+    console.log("[Sourcing] Bulk import to job", jobId, "— added:", result.added, "skipped:", result.skipped, "excluded:", excluded.length);
+    res.json({ success: true, added: result.added, skipped: result.skipped, excluded: excluded });
   } catch (e) {
     console.error("[Sourcing] Bulk import error:", e.message);
     res.status(500).json({ error: e.message });

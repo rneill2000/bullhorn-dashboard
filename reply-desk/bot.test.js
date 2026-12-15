@@ -131,6 +131,11 @@ test("fit gate: unclear goes to Rachel; a non-fit never gets asked for contact i
   assert.ok(d1.why.some(function (w) { return /fit unclear/.test(w); }));
   const badAsk = Object.assign({}, routine, { fit: "no", reply: "Thanks Janay! What's the best email and cell?" });
   assert.strictEqual(bot.decide({ mode: "auto", ai: badAsk, candidateText: "x", clients: [], messages: m }).send, false);
-  const goodNo = Object.assign({}, routine, { fit: "no", reply: "Thanks Janay! This one needs deep HB build. Anyone in your Epic network come to mind? Grab time for future HIM roles: link" });
+  const goodNo = Object.assign({}, routine, { fit: "no", reply: "Thanks Janay! Anyone in your Epic network with deep HB build come to mind?" });
+  const calNo = Object.assign({}, routine, { fit: "no", reply: "Thanks! Grab a time on my calendly for future roles." });
+  assert.strictEqual(bot.decide({ mode: "auto", ai: calNo, candidateText: "x", clients: [], messages: m }).send, false);
+  // code exclusion overrides a model that said fit=yes
+  const fooled = Object.assign({}, routine, { fit: "yes", reply: "Great! What's the best email and cell?" });
+  assert.strictEqual(bot.decide({ mode: "auto", ai: fooled, candidateText: "x", clients: [], messages: m, excluded: "credentialed" }).send, false);
   assert.strictEqual(bot.decide({ mode: "auto", ai: goodNo, candidateText: "x", clients: [], messages: m }).send, true);
 });
