@@ -142,8 +142,22 @@
     x += '<div class="rv-jobsub">' + h([j.client, j.startDate ? "starts " + day(j.startDate) : ""].filter(Boolean).join(" · ")) + "</div></div>";
     x += '<div class="rv-count"><b>' + pending.length + "</b> to review<br><b>" + approved.length + "</b> approved</div></div>";
 
+    var tab = S.tab || (pending.length ? "people" : approved.length ? "messages" : "people");
+    S.tab = tab;
+    var msgWaiting = approved.filter(function (c) { return c.msgStatus !== "approved" && c.msgStatus !== "sent"; }).length;
+    x += '<div class="rv-steps">' +
+      '<button class="rv-step' + (tab === "people" ? " on" : "") + '" onclick="RV.tab(\'people\')"><b>1</b> People' + (pending.length ? ' <span class="rv-badge">' + pending.length + "</span>" : " ✓") + "</button>" +
+      '<button class="rv-step' + (tab === "messages" ? " on" : "") + '" onclick="RV.tab(\'messages\')"' + (approved.length ? "" : " disabled") + '><b>2</b> Messages' + (approved.length ? (msgWaiting ? ' <span class="rv-badge">' + msgWaiting + "</span>" : " ✓") : "") + "</button>" +
+      "</div>";
+
+    if (tab === "messages") { x += drawMessages(approved); x += "</div>"; S.el.innerHTML = x; return; }
+
     if (!rows.length) x += '<div class="rv-empty">No one in this pipeline yet.</div>';
-    else if (!pending.length) x += '<div class="rv-empty">All reviewed. ' + (approved.length ? approved.length + " approved and ready for messages." : "No one approved.") + "</div>";
+    else if (!pending.length) x += '<div class="rv-next">All reviewed. ' + (approved.length ? '<b>' + approved.length + ' approved.</b> <button class="rv-btn go" onclick="RV.tab(\'messages\')">Next: their messages →</button>' : "No one approved.") + "</div>";
+    else {
+      var ok = pending.filter(function (c) { return !(c.overlap && (c.overlap.status === "unchecked" || c.overlap.clientFlag === "maybe")); });
+      if (ok.length > 1) x += '<div class="rv-bulk"><button class="rv-btn ghost" onclick="RV.approveAll()">Approve all ' + ok.length + "</button></div>";
+    }
 
     x += sortRows(pending).map(card).join("");
     if (approved.length) x += '<div class="rv-sec">Approved · ' + approved.length + "</div>" + sortRows(approved).map(card).join("");
@@ -155,8 +169,54 @@
     S.el.innerHTML = x;
   }
 
+  var CH = { recruiter: "InMail from your Recruiter seat", personal: "Message from your personal LinkedIn (1st connection)" };
+  function channel(c) { return c.liDegree === 1 ? "personal" : "recruiter"; }
+
+  function drawMessages(approved) {
+    var x = "";
+    if (!approved.length) return '<div class="rv-empty">Approve people first.</div>';
+    var draftable = approved.filter(function (c) { return c.msgStatus === "drafted" && c.msgDraft; });
+    var waiting = approved.filter(function (c) { return !c.msgDraft && c.msgStatus !== "sent"; });
+    x += '<div class="rv-next">Claude drafts each message in your style. Edit anything, then approve. Approved messages go out from your accounts, a few at a time.';
+    if (draftable.length > 1) x += '<br><button class="rv-btn go" style="margin-top:10px" onclick="RV.approveAllMsgs()">Approve all ' + draftable.length + " messages</button>";
+    x += "</div>";
+    var ORDER = { drafted: 0, hold: 1, none: 2, approved: 3, sent: 4 };
+    sortRows(approved).sort(function (a, b) { return (ORDER[a.msgStatus || "none"] || 0) - (ORDER[b.msgStatus || "none"] || 0); }).forEach(function (c) {
+      var st = c.msgStatus || "none";
+      x += '<article class="rv-card rv-msg-' + st + '"><div class="rv-head"><div class="rv-name">' + (c.publicLinkedinUrl ? '<a href="' + h(c.publicLinkedinUrl) + '" target="_blank" rel="noopener">' + h(c.name) + "</a>" : h(c.name)) + "</div>";
+      x += '<span class="rv-pill ' + (st === "sent" ? "ok" : st === "approved" ? "ok" : st === "hold" ? "warn" : "grey") + '">' + ({ none: "Drafting", drafted: "Needs your OK", hold: "On hold", approved: "Approved, queued", sent: "Sent" }[st] || st) + "</span></div>";
+      x += '<div class="rv-sub">' + CH[channel(c)] + "</div>";
+      if (c.msgNote) x += '<div class="rv-ov warn" style="margin-top:10px"><b>Before sending</b><div>' + h(c.msgNote) + "</div></div>";
+      if (!c.msgDraft) { x += '<div class="rv-empty" style="padding:16px 0">Claude is writing this one.</div></article>'; return; }
+      var locked = st === "approved" || st === "sent";
+      if (c.msgSubject && channel(c) === "recruiter") x += '<label class="rv-lbl">Subject</label><input class="rv-in" id="rv-sub-' + c.id + '" value="' + h(c.msgSubject) + '"' + (locked ? " disabled" : "") + ">";
+      x += '<label class="rv-lbl">Message</label><textarea class="rv-ta" id="rv-msg-' + c.id + '" rows="' + Math.max(7, Math.ceil(c.msgDraft.length / 40) + (c.msgDraft.match(/\n/g) || []).length) + '"' + (locked ? " disabled" : "") + ">" + h(c.msgDraft) + "</textarea>";
+      x += '<div class="rv-act">';
+      if (st === "sent") x += '<span class="rv-done ok">✓ Sent ' + ago(c.msgSentAt) + "</span>";
+      else if (st === "approved") x += '<span class="rv-done ok">✓ Approved</span><button class="rv-btn ghost" onclick="RV.msg(' + c.id + ',\'drafted\')">Undo</button>';
+      else x += '<button class="rv-btn go" onclick="RV.msg(' + c.id + ',\'approved\')">Approve message</button><button class="rv-btn" onclick="RV.msg(' + c.id + ',\'hold\')">Hold</button>';
+      x += "</div></article>";
+    });
+    return x;
+  }
+
+  function saveMsg(c, status) {
+    var body = { msgStatus: status };
+    var ta = document.getElementById("rv-msg-" + c.id), sub = document.getElementById("rv-sub-" + c.id);
+    if (ta && !ta.disabled && ta.value !== c.msgDraft) body.msgDraft = ta.value;
+    if (sub && !sub.disabled && sub.value !== c.msgSubject) body.msgSubject = sub.value;
+    var prev = { s: c.msgStatus, d: c.msgDraft, j: c.msgSubject };
+    c.msgStatus = status; if (body.msgDraft != null) c.msgDraft = body.msgDraft; if (body.msgSubject != null) c.msgSubject = body.msgSubject;
+    return apiFetch("sourcing/" + c.id, { method: "PUT", body: body }).catch(function (e) {
+      c.msgStatus = prev.s; c.msgDraft = prev.d; c.msgSubject = prev.j;
+      if (typeof showToast === "function") showToast("Didn't save: " + e.message, "error");
+      throw e;
+    });
+  }
+
   var RV = {
     load: function (el, jobId) {
+      if (S.jobId !== jobId) S.tab = null;
       S.el = el; S.jobId = jobId; S.onChange = null;
       el.innerHTML = '<div class="rv-empty">Loading…</div>';
       return apiFetch("sourcing/" + jobId).then(function (r) {
@@ -167,6 +227,7 @@
     },
     // Draw from rows the host already fetched (desktop Sourcing Board).
     show: function (el, jobId, rows, job, onChange) {
+      if (S.jobId !== jobId) S.tab = null;
       S.el = el; S.jobId = jobId; S.rows = rows || []; S.job = job || null; S.onChange = onChange || null; draw();
     },
     set: function (id, val) {
@@ -193,6 +254,25 @@
         draw(); if (S.onChange) S.onChange();
       }).catch(function (e) { if (typeof showToast === "function") showToast("Didn't save: " + e.message, "error"); });
     },
+    tab: function (t) { S.tab = t; draw(); try { window.scrollTo(0, 0); } catch (e) {} },
+    approveAll: function () {
+      var ids = S.rows.filter(function (c) { return (c.reviewStatus || "pending") === "pending" && !blockedRow(c) && !(c.overlap && (c.overlap.status === "unchecked" || c.overlap.clientFlag === "maybe")); }).map(function (c) { return c.id; });
+      ids.forEach(function (id) { RV.set(id, "approved"); });
+    },
+    msg: function (id, status) {
+      var c = S.rows.find(function (x) { return x.id === id; });
+      if (!c) return;
+      saveMsg(c, status).then(function () {
+        if (status === "approved" && typeof showToast === "function") showToast("Message approved for " + c.name);
+      }).finally(draw);
+    },
+    approveAllMsgs: function () {
+      var list = S.rows.filter(function (c) { return c.reviewStatus === "approved" && c.msgStatus === "drafted" && c.msgDraft; });
+      Promise.all(list.map(function (c) { return saveMsg(c, "approved").catch(function () {}); })).then(function () {
+        if (typeof showToast === "function") showToast("Approved " + list.length + " messages");
+        draw();
+      });
+    },
     toggleSkipped: function () { S.showSkipped = !S.showSkipped; draw(); },
     // Small list of jobs waiting on review, for home screens.
     summary: function () { return apiFetch("sourcing-review").then(function (r) { return r.data || []; }); },
@@ -213,7 +293,7 @@
     ".rv-facts{display:flex;flex-wrap:wrap;gap:6px 18px;margin:12px 0;font-size:14px}.rv-facts i{display:block;font-style:normal;font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:.04em}" +
     ".rv-ov{border-radius:10px;padding:10px 12px;font-size:13px;line-height:1.45}.rv-ov b{font-size:13px}.rv-ov ul{margin:4px 0 0;padding-left:18px}" +
     ".rv-ov.ok{background:#f0fdf4;color:#166534}.rv-ov.warn{background:#fffbeb;color:#92400e}.rv-ov.bad{background:#fef2f2;color:#991b1b}.rv-ov.grey{background:#f1f5f9;color:#475569}" +
-    ".rv-emp{margin-top:8px;font-size:14px;color:#0f172a}.rv-empd{color:#64748b}.rv-tag{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:6px;margin-right:4px;vertical-align:1px}.rv-tag.comp{background:#ede9fe;color:#5b21b6}.rv-tag.cons{background:#dcfce7;color:#166534}.rv-tag.fte{background:#dbeafe;color:#1e40af}.rv-tag.grey{background:#eef2f6;color:#475569}.rv-tag.warn{background:#fef3c7;color:#92400e}.rv-links{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:14px;font-size:14px;font-weight:600}.rv-links a{color:#176087;text-decoration:none;padding:6px 0}.rv-links a:hover{text-decoration:underline}.rv-retry{margin-top:6px;font-weight:600;color:#166534}.rv-stale{font-style:normal;font-size:12px;color:#b45309;font-weight:600}.rv-when{font-size:11px;opacity:.75;margin-top:4px}" +
+    ".rv-emp{margin-top:8px;font-size:14px;color:#0f172a}.rv-empd{color:#64748b}.rv-tag{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:6px;margin-right:4px;vertical-align:1px}.rv-tag.comp{background:#ede9fe;color:#5b21b6}.rv-tag.cons{background:#dcfce7;color:#166534}.rv-tag.fte{background:#dbeafe;color:#1e40af}.rv-tag.grey{background:#eef2f6;color:#475569}.rv-tag.warn{background:#fef3c7;color:#92400e}.rv-links{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:14px;font-size:14px;font-weight:600}.rv-links a{color:#176087;text-decoration:none;padding:6px 0}.rv-links a:hover{text-decoration:underline}.rv-retry{margin-top:6px;font-weight:600;color:#166534}.rv-steps{display:flex;gap:8px;margin:0 12px 14px}.rv-step{flex:1;min-height:44px;border:1.5px solid #cbd5e1;background:#fff;border-radius:10px;font:600 15px inherit;font-family:inherit;color:#475569;cursor:pointer}.rv-step b{display:inline-block;width:22px;height:22px;line-height:22px;border-radius:50%;background:#e2e8f0;color:#334155;margin-right:6px;font-size:12px}.rv-step.on{border-color:#176087;color:#0E2E47;background:#f0f7fb}.rv-step.on b{background:#176087;color:#fff}.rv-step:disabled{opacity:.5;cursor:not-allowed}.rv-badge{background:#dc2626;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px;margin-left:4px}.rv-next{background:#f0f7fb;border:1px solid #cfe3ee;border-radius:12px;margin:0 12px 12px;padding:14px 16px;line-height:1.5}.rv-next .rv-btn{margin-left:6px}.rv-bulk{margin:0 12px 8px;text-align:right}.rv-lbl{display:block;font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:.04em;margin:12px 0 4px}.rv-in,.rv-ta{width:100%;box-sizing:border-box;border:1.5px solid #cbd5e1;border-radius:10px;padding:10px 12px;font:15px/1.5 inherit;font-family:inherit;color:#0f172a;background:#fff}.rv-ta{resize:vertical;min-height:150px}.rv-in:disabled,.rv-ta:disabled{background:#f8fafc;color:#475569}.rv-stale{font-style:normal;font-size:12px;color:#b45309;font-weight:600}.rv-when{font-size:11px;opacity:.75;margin-top:4px}" +
     ".rv-sum{margin:12px 0 4px;line-height:1.5}" +
     ".rv-b{font-size:14px;margin-top:8px}.rv-b b{font-size:12px;color:#64748b;text-transform:uppercase;letter-spacing:.04em}.rv-b ul{margin:2px 0 0;padding-left:18px;line-height:1.5}" +
     ".rv-act{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px}" +

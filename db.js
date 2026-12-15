@@ -821,6 +821,15 @@ async function createTables() {
   await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS client_ok BOOLEAN DEFAULT false`);
   // LinkedIn connection degree to Rachel's personal account (1 = 1st-degree)
   await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS li_degree INTEGER`);
+  // First-touch message: Claude drafts, Rachel edits/approves, Claude sends
+  await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS msg_subject TEXT`);
+  await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS msg_draft TEXT`);
+  await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS msg_note TEXT`);
+  await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS msg_status TEXT DEFAULT 'none'`);
+  await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS msg_sent_at TIMESTAMPTZ`);
+  // Claude's first draft, kept when Rachel edits it: the lesson is the difference
+  await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS msg_original TEXT`);
+  await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS msg_replied_at TIMESTAMPTZ`);
 
   // Sourcing outreach log — tracks when team members reach out to sourced candidates
   await query(`
@@ -3338,12 +3347,29 @@ async function dbGetSourcingForJob(jobId) {
       currentRoles: r.current_roles || null,
       clientOk: !!r.client_ok,
       liDegree: r.li_degree || null,
+      msgSubject: r.msg_subject || "",
+      msgDraft: r.msg_draft || "",
+      msgNote: r.msg_note || "",
+      msgStatus: r.msg_status || "none",
+      msgSentAt: r.msg_sent_at || null,
       bhStatus: r.bh_status || "",
       availableMs: r.bh_available ? Number(r.bh_available) : null,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     };
   });
+}
+
+// What Claude learns from: Rachel's edits to drafts, and which messages got replies.
+async function dbGetMessagingLessons(limit) {
+  if (!dbReady) return [];
+  return (await query(
+    `SELECT sc.id, sc.job_id, j.title AS job_title, sc.first_name, sc.last_name, sc.msg_original, sc.msg_draft, sc.msg_subject,
+            sc.msg_status, sc.msg_sent_at, sc.msg_replied_at, sc.li_degree, sc.overlap_status
+     FROM sourcing_candidates sc LEFT JOIN jobs j ON j.id = sc.job_id
+     WHERE sc.msg_draft IS NOT NULL AND (sc.msg_original IS NOT NULL OR sc.msg_sent_at IS NOT NULL)
+     ORDER BY COALESCE(sc.msg_sent_at, sc.updated_at) DESC LIMIT $1`, [limit || 200]
+  )).rows;
 }
 
 // Jobs with people waiting on Rachel's review (phone home + desktop banner).
@@ -3455,8 +3481,8 @@ async function dbUpdateSourcingCandidate(id, updates) {
   var sets = [];
   var vals = [];
   var idx = 1;
-  var allowed = ["stage","first_name","last_name","title","company","email","phone","linkedin_url","certs","epic_role","grade","location","notes","is_selected","candidate_id","source","overlap_status","overlap_detail","overlap_checked_at","review_status","review_note","ai_read","public_linkedin_url","current_roles","client_ok","li_degree"];
-  var camelToSnake = {firstName:"first_name",lastName:"last_name",linkedinUrl:"linkedin_url",epicRole:"epic_role",isSelected:"is_selected",candidateId:"candidate_id",overlapStatus:"overlap_status",overlapDetail:"overlap_detail",overlapCheckedAt:"overlap_checked_at",reviewStatus:"review_status",reviewNote:"review_note",aiRead:"ai_read",publicLinkedinUrl:"public_linkedin_url",currentRoles:"current_roles",clientOk:"client_ok",liDegree:"li_degree"};
+  var allowed = ["stage","first_name","last_name","title","company","email","phone","linkedin_url","certs","epic_role","grade","location","notes","is_selected","candidate_id","source","overlap_status","overlap_detail","overlap_checked_at","review_status","review_note","ai_read","public_linkedin_url","current_roles","client_ok","li_degree","msg_subject","msg_draft","msg_note","msg_status","msg_sent_at","msg_original","msg_replied_at"];
+  var camelToSnake = {firstName:"first_name",lastName:"last_name",linkedinUrl:"linkedin_url",epicRole:"epic_role",isSelected:"is_selected",candidateId:"candidate_id",overlapStatus:"overlap_status",overlapDetail:"overlap_detail",overlapCheckedAt:"overlap_checked_at",reviewStatus:"review_status",reviewNote:"review_note",aiRead:"ai_read",publicLinkedinUrl:"public_linkedin_url",currentRoles:"current_roles",clientOk:"client_ok",liDegree:"li_degree",msgSubject:"msg_subject",msgDraft:"msg_draft",msgNote:"msg_note",msgStatus:"msg_status",msgSentAt:"msg_sent_at",msgOriginal:"msg_original",msgRepliedAt:"msg_replied_at"};
   if (updates.currentRoles && typeof updates.currentRoles === "object") updates = Object.assign({}, updates, { currentRoles: JSON.stringify(updates.currentRoles) });
   if (updates.aiRead && typeof updates.aiRead === "object") updates = Object.assign({}, updates, { aiRead: JSON.stringify(updates.aiRead) });
   if (updates.overlapStatus && !("overlapCheckedAt" in updates)) updates = Object.assign({}, updates, { overlapCheckedAt: new Date().toISOString() });
@@ -3648,6 +3674,7 @@ module.exports = {
   getSourcingOverlapContext: dbGetSourcingOverlapContext,
   getSourcingReviewSummary: dbGetSourcingReviewSummary,
   getCurrentClients: dbGetCurrentClients,
+  getMessagingLessons: dbGetMessagingLessons,
   addSourcingCandidate: dbAddSourcingCandidate,
   bulkAddSourcing: dbBulkAddSourcing,
   updateSourcingCandidate: dbUpdateSourcingCandidate,
