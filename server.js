@@ -4878,7 +4878,7 @@ app.get("/api/smart-match/:jobId", async (req, res) => {
     } catch (e) {
       console.error("[Smart Match] submissions lookup failed:", e.message);
     }
-    var jobFilter = applyJobFilters(candidates, { startMs: job.startDate, onJob: onJob });
+    var jobFilter = applyJobFilters(candidates, { startMs: job.startDate, onJob: onJob, jobTitle: job.title });
 
     // Filter out low scores — stricter for leadership roles to keep analysts out
     var minScore = isLeadershipRole ? 15 : 0;

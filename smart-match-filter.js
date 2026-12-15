@@ -29,6 +29,22 @@ const ALLOWED_ROLE = new RegExp([
   "\\bCIO\\b", "\\bCMIO\\b", "\\bVP\\b", "vice president",
 ].join("|"), "i");
 
+// What kind of person the job wants, read from its title.
+const PM_JOB = /\b(project|program|implementation)\s+(manager|lead|director)|\bPg?M\b|\bPMO\b|\bdirector\b|\bmanager\b/i;
+const ANALYST_JOB = /\banalyst|\bbuild|\bbuilder|\bconsultant\b/i;
+function jobRoleType(jobTitle) {
+  const t = String(jobTitle || "");
+  if (PM_JOB.test(t)) return "pm";
+  if (ANALYST_JOB.test(t)) return "analyst";
+  return "any";
+}
+
+// Someone whose title says PM, program, project, implementation lead or leadership.
+const PM_PERSON = new RegExp([
+  "project", "program", "\\bPg?Ms?\\b", "\\bPMO\\b", "\\bPMP\\b", "implementation (manager|lead|director|executive)",
+  "\\b(director|manager|executive|vp|vice president|cio|cmio)\\b",
+].join("|"), "i");
+
 function roleFit(c) {
   const text = [c.title, c.preferredRole].filter(Boolean).join(" | ");
   if (!text.trim()) return "unknown";
@@ -70,7 +86,8 @@ function applyJobFilters(candidates, opts) {
   const grace = (o.graceDays == null ? DEFAULT_GRACE_DAYS : o.graceDays) * DAY_MS;
   const kept = [];
   const excluded = [];
-  const counts = { onJob: 0, availableTooLate: 0, doNotContact: 0, trainerOrGoLive: 0, notAnalystOrPm: 0, unknownAvailability: 0 };
+  const counts = { onJob: 0, availableTooLate: 0, doNotContact: 0, trainerOrGoLive: 0, notAnalystOrPm: 0, analystForPmRole: 0, unknownAvailability: 0 };
+  const wants = jobRoleType(o.jobTitle);
 
   (candidates || []).forEach(function (c) {
     const status = String(c.status || "").toLowerCase().trim();
@@ -90,6 +107,14 @@ function applyJobFilters(candidates, opts) {
       counts.notAnalystOrPm++;
       excluded.push(Object.assign({}, c, { excludedReason: "Not an analyst or PM role (" + (c.title || c.preferredRole) + ")" }));
       return;
+    }
+    if (wants === "pm" && fit === "fit") {
+      const text = [c.title, c.preferredRole].filter(Boolean).join(" | ");
+      if (!PM_PERSON.test(text)) {
+        counts.analystForPmRole++;
+        excluded.push(Object.assign({}, c, { excludedReason: "Analyst, not a PM (" + (c.title || c.preferredRole) + ")" }));
+        return;
+      }
     }
     if (onJob.has(c.id)) {
       counts.onJob++;
@@ -119,4 +144,4 @@ function applyJobFilters(candidates, opts) {
   return { kept: kept, excluded: excluded, counts: counts };
 }
 
-module.exports = { applyJobFilters, realDate, trainerOrGoLive, roleFit, DEFAULT_GRACE_DAYS };
+module.exports = { applyJobFilters, realDate, trainerOrGoLive, roleFit, jobRoleType, DEFAULT_GRACE_DAYS };

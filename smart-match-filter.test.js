@@ -108,3 +108,32 @@ test("no title: kept, flagged to confirm role", function () {
   assert.equal(r.kept.length, 1);
   assert.ok(r.kept[0].matchFactors.some(f => /confirm analyst\/PM role/.test(f)));
 });
+
+const { jobRoleType } = require("./smart-match-filter");
+
+test("the job's title decides PM vs analyst", function () {
+  assert.equal(jobRoleType("York County Lab Project Manager"), "pm");
+  assert.equal(jobRoleType("York County Site Project Manager"), "pm");
+  assert.equal(jobRoleType("Product/Project Lead (Beaker/Prelude)"), "pm");
+  assert.equal(jobRoleType("Epic Beaker Analyst"), "analyst");
+  assert.equal(jobRoleType("Resolute PB Build Consultant"), "analyst");
+});
+
+test("a PM job drops analysts but keeps PMs and analyst-PM hybrids", function () {
+  const people = [
+    cand(1, { title: "Epic Beaker Project Manager" }),
+    cand(2, { title: "Epic Beaker Lead Analyst Contract" }),
+    cand(3, { title: "Epic Beaker Analyst / Lab Operations PM" }),
+    cand(4, { title: "Lead PB Analyst" }),
+    cand(5, { title: "Director Clinical AND Ancillary Applications" }),
+  ];
+  const r = applyJobFilters(people, { startMs: START, jobTitle: "York County Lab Project Manager" });
+  assert.deepEqual(r.kept.map(c => c.id), [1, 3, 5]);
+  assert.equal(r.counts.analystForPmRole, 2);
+  assert.match(r.excluded[0].excludedReason, /Analyst, not a PM/);
+});
+
+test("an analyst job keeps analysts", function () {
+  const r = applyJobFilters([cand(1, { title: "Epic Beaker Lead Analyst" })], { startMs: START, jobTitle: "Epic Beaker Analyst" });
+  assert.equal(r.kept.length, 1);
+});
