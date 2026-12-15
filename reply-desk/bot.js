@@ -384,6 +384,12 @@ module.exports = function registerReplyBot(app, deps) {
     try {
       await ready();
       let ctx = await context(chatId, ev);
+      // Unipile reports our own sends too. Nothing to answer when the last word is ours.
+      const lastAny = ctx.messages[ctx.messages.length - 1];
+      if (!lastAny || lastAny.fromUs) return;
+      // Same message twice (webhook retries): handle once.
+      const seen = await db.getOne("SELECT 1 FROM reply_bot_metrics WHERE chat_id = $1 AND their_msg_at = $2", [chatId, lastAny.when ? new Date(lastAny.when).toISOString() : null]).catch(function () { return null; });
+      if (seen && lastAny.when) return;
       const lastThem = ctx.messages.filter(function (m) { return !m.fromUs; }).pop();
       const candidateText = ctx.messages.slice(-4).filter(function (m) { return !m.fromUs; }).map(function (m) { return m.text; }).join("\n");
       // Keep the Reply Desk board in sync with what Unipile sees.
