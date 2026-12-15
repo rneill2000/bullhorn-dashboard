@@ -4938,12 +4938,16 @@ app.post("/api/smart-match/:jobId/read/:candidateId", async (req, res) => {
       "Epic has a universal 12-month non-compete. Near the end of it: viable. Inside it: still worth talking to, but not for an imminent role.",
       "A 'proficiency' is not a certification. Judge certifications the job requires.",
       "Read the whole resume, every role and its dates. Do not assume from titles.",
+      "Epic alumni means Epic Systems was their EMPLOYER (Verona, WI). 'Epic Systems' in a skills list does not count.",
+      "Recency: a certification only counts if they have worked hands-on in that application recently. Say the month and year they last worked in it. Gap under ~2 years with deep experience (5+ years): maybe, and ask if they'd go back to it. Thin experience or a longer gap: no.",
+      "Say whether they are a full-time employee at a health system, a consultant (name the firm), or independent. Full-time employees have to resign to take a contract; ask about that.",
+      "Never recruit anyone who works at, or is on contract with, one of Anura's current clients. Flag it if you see it.",
     ].join("\n- ");
     var prompt = "You are screening a candidate for an Epic consulting role at Anura Connect.\n\nRules:\n- " + rules +
       "\n\nJob: " + job.title + " (start " + (job.startDate ? new Date(job.startDate).toDateString() : "unknown") + ", " + (job.onSite || "") + ")\n" + resumeText(job.description || "").slice(0, 6000) +
       "\n\nCandidate: " + cand.firstName + " " + cand.lastName + " — " + (cand.occupation || "") + "\nBullhorn availability: " + (cand.dateAvailable ? new Date(cand.dateAvailable).toDateString() : "none") +
       "\nResume:\n" + resume +
-      "\n\nReturn ONLY JSON: {\"verdict\":\"strong|maybe|no\",\"summary\":\"two plain sentences\",\"strengths\":[\"...\"],\"concerns\":[\"...\"],\"ask\":[\"questions to ask them on the screen\"]}. Cite years and employers from the resume. Never invent facts.";
+      "\n\nReturn ONLY JSON: {\"verdict\":\"strong|maybe|no\",\"summary\":\"two plain sentences\",\"strengths\":[\"...\"],\"concerns\":[\"...\"],\"ask\":[\"questions to ask them on the screen\"],\"lastInApp\":\"Mon YYYY they last worked hands-on in the job's main application, or null\"}. Cite years and employers from the resume. Never invent facts.";
     var resp = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
