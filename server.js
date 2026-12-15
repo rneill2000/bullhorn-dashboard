@@ -6697,7 +6697,7 @@ async function aiExtractIntel(title, content) {
         "content-type": "application/json"
       },
       body: JSON.stringify({
-        model: "claude-sonnet-4-6",
+        model: process.env.INTEL_MODEL || "claude-sonnet-5-5",
         max_tokens: 500,
         messages: [{
           role: "user",
