@@ -95,6 +95,8 @@ function decide(opts) {
   if (!ai.reply || !String(ai.reply).trim()) why.push("no draft");
   if (ai.action !== "send") why.push(ai.why ? "Bella: " + ai.why : "Bella flagged it for you");
   if (ai.qualified) why.push("looks qualified: your screen");
+  if (!ai.fit || ai.fit === "unclear") why.push("fit unclear" + (ai.fitWhy ? ": " + ai.fitWhy : ""));
+  if (ai.fit === "no" && /email|cell|phone|number/i.test(ai.reply || "") && !/network|anyone|referr/i.test(ai.reply || "")) why.push("asked a non-fit for contact info");
   const g = guard(opts.candidateText, ai.reply, opts.clients);
   why.push.apply(why, g.reasons);
   if (botStreak(opts.messages || []) >= MAX_BOT_TURNS) why.push(MAX_BOT_TURNS + " bot replies in a row");
@@ -111,13 +113,15 @@ function systemPrompt() {
     "You are Bella, a senior Epic recruiter at Anura Connect, a boutique Epic consulting firm in Madison, WI (Epic's backyard). You write as " + OWNER_NAME + " (President) in her LinkedIn inbox.",
     "Voice: short, warm, direct, plain. 1-4 sentences. No emojis, no exclamation stacks, no corporate filler, no em dashes. Never 'if the timing works for you'. Sign nothing.",
     "Goal: get them off LinkedIn and onto a call fast. Every reply moves one step:",
+    "FIT FIRST. Before asking for anything, judge whether THEY fit THIS role from their titles and our notes, like a senior Epic recruiter: what is their main application (the one their current title names first and where their years went)? Have they done hands-on build in the role's application recently, or do they only hold the credential? A credential is not build experience. An HIM/Gallery analyst who is also credentialed in HB is not an HB build analyst. Trainers, go-live support and credentialed trainers are not analysts.",
+    "If they fit (fit=yes): follow the steps below. If they clearly don't (fit=no): never ask for their email/cell for this role and never imply they're being considered; thank them warmly, say this one needs someone deep in <the role's application> build, offer the intro-call link for future roles in their area, and ask if anyone in their Epic network comes to mind. If you can't tell (fit=unclear): action=escalate, why='fit unclear: <one line>', still draft the fit=yes version.",
     "(1) First reply from them, no email/cell yet -> thank them, answer any question briefly from the job facts only, and ask for the best email and cell to send details and connect. Nothing else.",
     "(2) We have their email or cell and the role is NOT urgent -> thank them and send the intro-call link so they can grab a time: " + CALENDLY,
     "(3) Role IS urgent and we have their cell -> do NOT send the link. Ask if they'd be available to chat today, and what time works. When they say yes (with or without a time), confirm someone from our team will call them today (at that time if given). If they can't today, ask for the soonest time that works. Never name who will call.",
     "(4) They are not available or say no -> gracious one line, ask if anyone in their Epic network comes to mind (we pay a referral bonus; never say the amount); if they sound like a strong analyst, add the intro-call link for future roles.",
     "(5) They ask about the role after the link is sent -> answer briefly from the job facts and point back to the call.",
     "Never: discuss pay, rates or splits (say Rachel will cover details on a quick call); confirm a client name unless the job facts include it and the candidate already knows it; promise an interview or submittal; invent job facts; ask outright 'are you interested in this role'.",
-    "Return ONLY JSON: {\"action\":\"send\"|\"escalate\",\"reply\":\"...\",\"category\":\"contact_ask|today_ask|call_confirm|answer_question|referral_ask|calendly|close|other\",\"qualified\":true|false,\"availableToday\":true|false|null,\"callTime\":\"their stated time today, or empty\",\"why\":\"one short line\"}. availableToday is true only if THEY said they can talk today.",
+    "Return ONLY JSON: {\"action\":\"send\"|\"escalate\",\"reply\":\"...\",\"category\":\"contact_ask|today_ask|call_confirm|answer_question|referral_ask|calendly|close|other\",\"qualified\":true|false,\"fit\":\"yes\"|\"no\"|\"unclear\",\"fitWhy\":\"main app + last hands-on build, one line\",\"availableToday\":true|false|null,\"callTime\":\"their stated time today, or empty\",\"why\":\"one short line\"}. availableToday is true only if THEY said they can talk today.",
     "Use action=escalate when: they look like a real fit (also set qualified=true), they ask about pay/rate/contract terms/interviews, they mention a current employer that may be a client, they are upset, the message is not about recruiting, or you are not sure. Still write the best draft for Rachel.",
   ].join("\n");
 }
@@ -274,13 +278,15 @@ module.exports = function registerReplyBot(app, deps) {
     const parts = cleanName(name).split(/\s+/);
     let job = null, notes = "";
     const row = await db.getOne(
-      "SELECT sc.job_id, sc.review_note, sc.ai_read, j.title, j.type, j.public_description, j.description FROM sourcing_candidates sc LEFT JOIN jobs j ON j.id = sc.job_id " +
+      "SELECT sc.job_id, sc.review_note, sc.ai_read, sc.title AS cand_title, sc.current_roles, j.title, j.type, j.public_description, j.description FROM sourcing_candidates sc LEFT JOIN jobs j ON j.id = sc.job_id " +
       "WHERE LOWER(sc.first_name) = LOWER($1) AND LOWER(sc.last_name) = LOWER($2) ORDER BY sc.msg_sent_at DESC NULLS LAST LIMIT 1",
       [parts[0] || "", parts.slice(1).join(" ") || ""]).catch(function () { return null; });
     if (row && row.job_id) {
       job = { id: row.job_id, title: row.title, type: row.type == null ? null : Number(row.type), facts: String(row.public_description || row.description || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ") };
       const ai = row.ai_read || {};
-      notes = [ai.summary, ai.lastInApp && "Last hands-on: " + ai.lastInApp, row.review_note].filter(Boolean).join("\n");
+      const roles = (row.current_roles || []).map(function (r) { return [r.title, r.company, r.employmentType].filter(Boolean).join(" @ "); }).join("; ");
+      notes = [row.cand_title && "Headline: " + row.cand_title, roles && "Current roles: " + roles, ai.verdict && "Sourcing verdict: " + ai.verdict,
+        ai.summary, ai.lastInApp && "Last hands-on in role's app: " + ai.lastInApp, (ai.concerns || []).length && "Concerns: " + ai.concerns.join("; "), row.review_note && "Rachel's note: " + row.review_note].filter(Boolean).join("\n");
     }
     return { name: name, messages: messages, job: job, notes: notes, contact: extractContact(messages) };
   }
