@@ -17,8 +17,11 @@
 //      outreach logged on other jobs' sourcing boards.
 // The strongest label wins: on_job > team_touched > clear > unchecked.
 
-var RANK = { unchecked: 0, clear: 1, team_touched: 2, on_job: 3 };
+var clientMatch = require("./client-match");
+
+var RANK = { unchecked: 0, clear: 1, team_touched: 2, on_job: 3, client: 4 };
 var LABELS = {
+  client: "Works at a current client",
   on_job: "On this job",
   team_touched: "Team touched",
   clear: "Clear",
@@ -67,16 +70,38 @@ function overlapFor(row, ctx) {
       (o.by ? " by " + o.by : "") + (o.at ? " (" + isoDay(o.at) + ")" : ""));
   });
 
+  // Never poach from a current client. A clear name match is a hard stop;
+  // a related name (parent system vs one hospital) is shown for Rachel to judge.
+  var roles = row.currentRoles && row.currentRoles.length ? row.currentRoles : [{ title: row.title, company: row.company }];
+  var conflict = clientMatch.clientConflict(roles, ctx.clients || []);
+  var clientFlag = null;
+  if (conflict) {
+    clientFlag = conflict;
+    if (conflict.strength === "match") {
+      status = "client";
+      reasons.unshift((conflict.how === "contract" ? "On contract at " : "Works at ") + conflict.employer + ", a current client (" + conflict.client + "). Don't recruit.");
+    } else if (row.clientOk) {
+      clientFlag = null;
+      reasons.unshift("Works at " + conflict.employer + "; Rachel confirmed this is not client " + conflict.client + ".");
+    } else {
+      reasons.unshift("Works at " + conflict.employer + ". Could be part of current client " + conflict.client + "; confirm before approving.");
+    }
+  }
+
   // Dedupe reasons, keep order.
   var seen = {};
   reasons = reasons.filter(function (r) { if (seen[r]) return false; seen[r] = 1; return true; });
 
-  return { status: status, label: LABELS[status], reasons: reasons, checkedAt: row.overlapCheckedAt || null };
+  return { status: status, label: LABELS[status], reasons: reasons, checkedAt: row.overlapCheckedAt || null,
+    clientFlag: clientFlag ? clientFlag.strength : null };
 }
+
+// Hard stops: already on this job, or works at a current client.
+function blocked(overlap) { return overlap.status === "on_job" || overlap.status === "client"; }
 
 // What Rachel should message: she approved it and nobody is on this job.
 function readyToMessage(row, overlap) {
-  return row.reviewStatus === "approved" && overlap.status !== "on_job";
+  return row.reviewStatus === "approved" && !blocked(overlap) && overlap.clientFlag !== "maybe";
 }
 
-module.exports = { overlapFor: overlapFor, readyToMessage: readyToMessage, normLinkedIn: normLinkedIn, LABELS: LABELS, REVIEW: REVIEW, RANK: RANK };
+module.exports = { overlapFor: overlapFor, readyToMessage: readyToMessage, blocked: blocked, normLinkedIn: normLinkedIn, LABELS: LABELS, REVIEW: REVIEW, RANK: RANK };

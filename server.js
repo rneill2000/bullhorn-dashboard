@@ -6320,7 +6320,21 @@ var SOURCING_STAGE_LABELS = {
 app.get("/api/sourcing-review", async (req, res) => {
   try {
     if (!db.ready) return res.json({ data: [] });
-    res.json({ data: await db.getSourcingReviewSummary() });
+    // Recount in JS so people blocked by the client or on-job checks aren't counted as waiting.
+    var jobs = await db.getSourcingReviewSummary();
+    for (var i = 0; i < jobs.length; i++) {
+      var rows = await db.getSourcingForJob(jobs[i].jobId);
+      var ctx = await db.getSourcingOverlapContext(jobs[i].jobId, rows);
+      var pending = 0, approved = 0;
+      rows.forEach(function(c) {
+        var o = sourcingOverlap.overlapFor(c, ctx);
+        if (sourcingOverlap.blocked(o)) return;
+        if ((c.reviewStatus || "pending") === "pending") pending++;
+        else if (c.reviewStatus === "approved") approved++;
+      });
+      jobs[i].pending = pending; jobs[i].approved = approved;
+    }
+    res.json({ data: jobs.filter(function(j) { return j.pending > 0; }) });
   } catch (e) {
     console.error("[Sourcing] Review summary error:", e.message);
     res.status(500).json({ error: e.message, data: [] });
@@ -6343,6 +6357,7 @@ app.get("/api/sourcing/:jobId", async (req, res) => {
       c.employment = employment.classifyEmployment(c.currentRoles && c.currentRoles.length ? c.currentRoles : { title: c.title, company: c.company });
       c.readyToMessage = sourcingOverlap.readyToMessage(c, c.overlap);
       if (c.overlap.status === "on_job") review.onJob++;
+      else if (c.overlap.status === "client") review.client = (review.client || 0) + 1;
       else review[c.reviewStatus] = (review[c.reviewStatus] || 0) + 1;
       if (c.readyToMessage) review.ready++;
     });

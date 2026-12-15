@@ -19,6 +19,7 @@
   }
 
   var OV = {
+    client: { cls: "bad", label: "Works at a current client", note: "We don't recruit from clients." },
     on_job: { cls: "bad", label: "Already on this job", note: "Someone is working them for this role. Skip." },
     team_touched: { cls: "warn", label: "Team has contacted them", note: "" },
     clear: { cls: "ok", label: "Clear", note: "No one on the team has contacted them." },
@@ -42,6 +43,8 @@
   var VERDICT = { strong: ["ok", "Strong"], maybe: ["warn", "Maybe"], no: ["bad", "Weak"], unknown: ["grey", "No resume"] };
   var RANK = { strong: 0, maybe: 1, unknown: 2, no: 3 };
 
+  function blockedRow(c) { return !!(c.overlap && (c.overlap.status === "on_job" || c.overlap.status === "client")); }
+
   function sortRows(rows) {
     return rows.slice().sort(function (a, b) {
       var va = a.aiRead ? RANK[a.aiRead.verdict] : 2, vb = b.aiRead ? RANK[b.aiRead.verdict] : 2;
@@ -57,6 +60,7 @@
   function card(c) {
     var ov = (c.overlap && c.overlap.status) || "unchecked";
     var o = OV[ov] || OV.unchecked;
+    if (c.overlap && c.overlap.clientFlag === "maybe" && ov !== "client" && ov !== "on_job") o = { cls: "warn", label: "Possible current client", note: "" };
     var reasons = (c.overlap && c.overlap.reasons) || [];
     var r = c.aiRead || null;
     var v = r && VERDICT[r.verdict];
@@ -103,8 +107,13 @@
     if (c.candidateId && window.RV_OPEN_RECORD) links.push('<a href="#" onclick="RV_OPEN_RECORD(' + c.candidateId + ');return false">Bullhorn record</a>');
     if (links.length) x += '<div class="rv-links">' + links.join("") + "</div>";
     x += '<div class="rv-act">';
-    if (ov === "on_job") {
+    var clientMaybe = c.overlap && c.overlap.clientFlag === "maybe";
+    if (ov === "on_job" || ov === "client") {
       x += '<span class="rv-done">Skipped automatically</span>';
+    } else if (clientMaybe && status === "pending") {
+      x += '<button class="rv-btn go" disabled title="Confirm the client question first">Approve</button>';
+      x += '<button class="rv-btn" onclick="RV.clientOk(' + c.id + ')">Not a client</button>';
+      x += '<button class="rv-btn" onclick="RV.set(' + c.id + ',\'skipped\')">Skip</button>';
     } else if (status === "approved") {
       x += '<span class="rv-done ok">✓ Approved</span><button class="rv-btn ghost" onclick="RV.set(' + c.id + ',\'pending\')">Undo</button>';
     } else if (status === "skipped") {
@@ -121,9 +130,9 @@
   function draw() {
     if (!S.el) return;
     var rows = S.rows;
-    var pending = rows.filter(function (c) { return (c.reviewStatus || "pending") === "pending" && !(c.overlap && c.overlap.status === "on_job"); });
-    var approved = rows.filter(function (c) { return c.reviewStatus === "approved" && !(c.overlap && c.overlap.status === "on_job"); });
-    var skipped = rows.filter(function (c) { return c.reviewStatus === "skipped" || (c.overlap && c.overlap.status === "on_job"); });
+    var pending = rows.filter(function (c) { return (c.reviewStatus || "pending") === "pending" && !blockedRow(c); });
+    var approved = rows.filter(function (c) { return c.reviewStatus === "approved" && !blockedRow(c); });
+    var skipped = rows.filter(function (c) { return c.reviewStatus === "skipped" || blockedRow(c); });
     var j = S.job || {};
     var x = '<div class="rv">';
     x += '<div class="rv-top"><div><div class="rv-job">' + h(j.title || "Job " + S.jobId) + "</div>";
@@ -168,6 +177,18 @@
         c.reviewStatus = prev; draw(); if (S.onChange) S.onChange();
         if (typeof showToast === "function") showToast("Didn't save: " + e.message, "error");
       });
+    },
+    clientOk: function (id) {
+      var c = S.rows.find(function (x) { return x.id === id; });
+      if (!c) return;
+      apiFetch("sourcing/" + id, { method: "PUT", body: { clientOk: true } }).then(function () {
+        c.clientOk = true;
+        if (c.overlap) {
+          c.overlap.clientFlag = null;
+          c.overlap.reasons = (c.overlap.reasons || []).map(function (r) { return /confirm before approving/.test(r) ? r.replace(/\. Could be part of current client (.*); confirm before approving\./, "; you confirmed this is not client $1.") : r; });
+        }
+        draw(); if (S.onChange) S.onChange();
+      }).catch(function (e) { if (typeof showToast === "function") showToast("Didn't save: " + e.message, "error"); });
     },
     toggleSkipped: function () { S.showSkipped = !S.showSkipped; draw(); },
     // Small list of jobs waiting on review, for home screens.

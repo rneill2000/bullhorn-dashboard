@@ -6747,6 +6747,7 @@ function srcHasActiveFilters() {
 }
 
 var SRC_OVERLAP = {
+  client:       { label: "Client employee", bg: "#fee2e2", fg: "#991b1b" },
   on_job:       { label: "On this job",  bg: "#fee2e2", fg: "#991b1b" },
   team_touched: { label: "Team touched", bg: "#fef3c7", fg: "#92400e" },
   clear:        { label: "Clear",        bg: "#dcfce7", fg: "#166534" },
@@ -6763,6 +6764,7 @@ function srcOverlapChip(c) {
 
 function srcReviewButtons(c) {
   if (c.overlap && c.overlap.status === "on_job") return '<span style="font-size:11px;color:#991b1b">Skip: already on this job</span>';
+  if (c.overlap && c.overlap.status === "client") return '<span style="font-size:11px;color:#991b1b">Skip: works at a client</span>';
   var a = c.reviewStatus === "approved", k = c.reviewStatus === "skipped";
   return '<span class="src-review" onclick="event.stopPropagation()">' +
     '<button class="btn-sm' + (a ? ' active' : '') + '" onclick="srcSetReview(' + c.id + ',\'' + (a ? 'pending' : 'approved') + '\')">' + (a ? '✓ Approved' : 'Approve') + '</button>' +
@@ -6781,6 +6783,7 @@ function srcReviewStrip() {
   html += pill(r.ready || 0, "ready to message", "ready", "#16a34a");
   html += pill(r.skipped || 0, "skipped", "skipped", "#64748b");
   if (r.onJob) html += '<button class="src-pill" style="border-color:#dc2626" onclick="srcFilterOnly(\'overlap\',\'on_job\')"><b style="color:#dc2626">' + r.onJob + '</b> already on this job</button>';
+  if (r.client) html += '<button class="src-pill" style="border-color:#dc2626" onclick="srcFilterOnly(\'overlap\',\'client\')"><b style="color:#dc2626">' + r.client + '</b> at a client</button>';
   html += '</div>';
   return html;
 }
@@ -6796,7 +6799,7 @@ function srcSetReview(id, val) {
     var c = _srcData.find(function(x) { return x.id === id; });
     if (c) {
       c.reviewStatus = val;
-      c.readyToMessage = val === "approved" && !(c.overlap && c.overlap.status === "on_job");
+      c.readyToMessage = val === "approved" && !(c.overlap && (c.overlap.status === "on_job" || c.overlap.status === "client" || c.overlap.clientFlag === "maybe"));
     }
     srcRecount();
     srcRerender();
@@ -7068,9 +7071,9 @@ function srcRerender() {
 function srcRecount() {
   var r = { pending: 0, approved: 0, skipped: 0, ready: 0, onJob: 0 };
   (_srcData || []).forEach(function(x) {
-    var onJob = x.overlap && x.overlap.status === "on_job";
-    x.readyToMessage = x.reviewStatus === "approved" && !onJob;
-    if (onJob) r.onJob++;
+    var onJob = x.overlap && (x.overlap.status === "on_job" || x.overlap.status === "client");
+    x.readyToMessage = x.reviewStatus === "approved" && !onJob && !(x.overlap && x.overlap.clientFlag === "maybe");
+    if (onJob) { if (x.overlap.status === "client") r.client = (r.client || 0) + 1; else r.onJob++; }
     else r[x.reviewStatus || "pending"] = (r[x.reviewStatus || "pending"] || 0) + 1;
     if (x.readyToMessage) r.ready++;
   });

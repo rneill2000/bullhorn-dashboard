@@ -45,3 +45,15 @@ test("Date objects from Postgres format as a day", () => {
   const o = overlapFor({ candidateId: 2 }, { otherOutreach: [{ candidateId: 2, jobTitle: "X", at: new Date("2026-06-24T15:00:00Z") }] });
   assert.match(o.reasons[0], /\(2026-06-24\)$/);
 });
+
+test("current-client employees are a hard stop", () => {
+  const ctx = { clients: [{ id: 341, name: "ChristianaCare" }, { id: 421, name: "Beth Israel Lahey Hospital" }] };
+  const o = overlapFor({ currentRoles: [{ title: "Epic HB Analyst", company: "ChristianaCare" }], overlapStatus: "clear" }, ctx);
+  assert.equal(o.status, "client");
+  assert.match(o.reasons[0], /current client/);
+  assert.equal(readyToMessage({ reviewStatus: "approved" }, o), false);
+  const maybe = overlapFor({ company: "Beth Israel Deaconess Medical Center", overlapStatus: "clear" }, ctx);
+  assert.equal(maybe.status, "clear");
+  assert.equal(maybe.clientFlag, "maybe");
+  assert.match(maybe.reasons[0], /confirm before approving/);
+});

@@ -817,6 +817,8 @@ async function createTables() {
   // Public linkedin.com/in/ URL (linkedin_url may be a Recruiter-only link) and current roles [{title, company, employmentType}]
   await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS public_linkedin_url TEXT`);
   await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS current_roles JSONB`);
+  // Rachel confirmed a 'maybe' client-name match is not actually a client
+  await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS client_ok BOOLEAN DEFAULT false`);
 
   // Sourcing outreach log — tracks when team members reach out to sourced candidates
   await query(`
@@ -3332,6 +3334,7 @@ async function dbGetSourcingForJob(jobId) {
       publicLinkedinUrl: r.public_linkedin_url || (/linkedin\.com\/in\//i.test(r.linkedin_url || "") ? r.linkedin_url : ""),
       recruiterUrl: /linkedin\.com\/talent\//i.test(r.linkedin_url || "") ? r.linkedin_url : "",
       currentRoles: r.current_roles || null,
+      clientOk: !!r.client_ok,
       bhStatus: r.bh_status || "",
       availableMs: r.bh_available ? Number(r.bh_available) : null,
       createdAt: r.created_at,
@@ -3359,6 +3362,20 @@ async function dbGetSourcingReviewSummary() {
   )).rows.map(function(r) { return { jobId: r.job_id, title: r.title || ("Job " + r.job_id), client: r.client_name || "", pending: Number(r.pending), approved: Number(r.approved) }; });
 }
 
+// Anura's current clients: Active Accounts plus anyone with a consultant on contract now.
+// Nobody employed at (or on contract with) one of these may be recruited.
+async function dbGetCurrentClients() {
+  if (!dbReady) return [];
+  var now = Date.now();
+  return (await query(
+    `SELECT id, name FROM clients WHERE status = 'Active Account'
+     UNION
+     SELECT DISTINCT client_id AS id, client_name AS name FROM placements
+      WHERE client_name IS NOT NULL AND (date_end IS NULL OR date_end > $1)
+        AND COALESCE(status,'') NOT IN ('Terminated','Completed','Submitted','Withdrawn','Cancelled')`, [now]
+  )).rows.filter(function(r) { return r.name; });
+}
+
 // Context for the overlap check: Bullhorn submissions on this job, and
 // outreach on other jobs' sourcing boards for the same people.
 async function dbGetSourcingOverlapContext(jobId, rows) {
@@ -3384,7 +3401,8 @@ async function dbGetSourcingOverlapContext(jobId, rows) {
       return { candidateId: r.candidate_id, linkedinUrl: r.linkedin_url, jobId: r.job_id, jobTitle: r.job_title, stage: r.stage, by: r.contacted_by_name, at: r.contacted_at };
     });
   }
-  return { submissions: submissions, otherOutreach: otherOutreach };
+  var clients = await dbGetCurrentClients();
+  return { submissions: submissions, otherOutreach: otherOutreach, clients: clients };
 }
 
 async function dbAddSourcingCandidate(jobId, data) {
@@ -3434,8 +3452,8 @@ async function dbUpdateSourcingCandidate(id, updates) {
   var sets = [];
   var vals = [];
   var idx = 1;
-  var allowed = ["stage","first_name","last_name","title","company","email","phone","linkedin_url","certs","epic_role","grade","location","notes","is_selected","candidate_id","source","overlap_status","overlap_detail","overlap_checked_at","review_status","review_note","ai_read","public_linkedin_url","current_roles"];
-  var camelToSnake = {firstName:"first_name",lastName:"last_name",linkedinUrl:"linkedin_url",epicRole:"epic_role",isSelected:"is_selected",candidateId:"candidate_id",overlapStatus:"overlap_status",overlapDetail:"overlap_detail",overlapCheckedAt:"overlap_checked_at",reviewStatus:"review_status",reviewNote:"review_note",aiRead:"ai_read",publicLinkedinUrl:"public_linkedin_url",currentRoles:"current_roles"};
+  var allowed = ["stage","first_name","last_name","title","company","email","phone","linkedin_url","certs","epic_role","grade","location","notes","is_selected","candidate_id","source","overlap_status","overlap_detail","overlap_checked_at","review_status","review_note","ai_read","public_linkedin_url","current_roles","client_ok"];
+  var camelToSnake = {firstName:"first_name",lastName:"last_name",linkedinUrl:"linkedin_url",epicRole:"epic_role",isSelected:"is_selected",candidateId:"candidate_id",overlapStatus:"overlap_status",overlapDetail:"overlap_detail",overlapCheckedAt:"overlap_checked_at",reviewStatus:"review_status",reviewNote:"review_note",aiRead:"ai_read",publicLinkedinUrl:"public_linkedin_url",currentRoles:"current_roles",clientOk:"client_ok"};
   if (updates.currentRoles && typeof updates.currentRoles === "object") updates = Object.assign({}, updates, { currentRoles: JSON.stringify(updates.currentRoles) });
   if (updates.aiRead && typeof updates.aiRead === "object") updates = Object.assign({}, updates, { aiRead: JSON.stringify(updates.aiRead) });
   if (updates.overlapStatus && !("overlapCheckedAt" in updates)) updates = Object.assign({}, updates, { overlapCheckedAt: new Date().toISOString() });
@@ -3626,6 +3644,7 @@ module.exports = {
   getSourcingForJob: dbGetSourcingForJob,
   getSourcingOverlapContext: dbGetSourcingOverlapContext,
   getSourcingReviewSummary: dbGetSourcingReviewSummary,
+  getCurrentClients: dbGetCurrentClients,
   addSourcingCandidate: dbAddSourcingCandidate,
   bulkAddSourcing: dbBulkAddSourcing,
   updateSourcingCandidate: dbUpdateSourcingCandidate,
