@@ -1,0 +1,103 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert");
+const bot = require("./bot");
+
+const them = function (t) { return { fromUs: false, text: t }; };
+const us = function (t, byBot) { return { fromUs: true, byBot: !!byBot, text: t }; };
+const routine = { action: "send", reply: "Thanks Dana. Which Epic apps are you working in right now?", category: "screen", qualified: false };
+
+test("routine reply is sent in auto mode", function () {
+  const d = bot.decide({ mode: "auto", ai: routine, candidateText: "Hi, what is the role?", clients: [], messages: [us("hi"), them("Hi, what is the role?")] });
+  assert.strictEqual(d.send, true);
+  assert.deepStrictEqual(d.why, []);
+  assert.strictEqual(d.callNow, false);
+});
+
+test("draft mode never sends", function () {
+  const d = bot.decide({ mode: "draft", ai: routine, candidateText: "x", clients: [], messages: [them("x")] });
+  assert.strictEqual(d.send, false);
+});
+
+test("pay and rate always go to Rachel", function () {
+  for (const t of ["What's the rate?", "Is it W2 or 1099?", "I'm at $95/hr now", "what does it pay"]) {
+    const d = bot.decide({ mode: "auto", ai: routine, candidateText: t, clients: [], messages: [them(t)] });
+    assert.strictEqual(d.send, false, t);
+    assert.ok(d.why.includes("pay or rate"), t);
+  }
+});
+
+test("pay talk inside the draft is blocked too", function () {
+  const ai = Object.assign({}, routine, { reply: "We do a 1/3 2/3 split of the bill rate." });
+  assert.strictEqual(bot.decide({ mode: "auto", ai: ai, candidateText: "ok", clients: [], messages: [them("ok")] }).send, false);
+});
+
+test("qualified, stop requests, interviews and escalate all go to Rachel", function () {
+  const cases = [
+    [Object.assign({}, routine, { qualified: true }), "I have 8 years HB build"],
+    [routine, "please remove me from your list"],
+    [routine, "When would the interview be?"],
+    [Object.assign({}, routine, { action: "escalate", why: "unsure" }), "hmm"],
+  ];
+  for (const [ai, t] of cases) assert.strictEqual(bot.decide({ mode: "auto", ai: ai, candidateText: t, clients: [], messages: [them(t)] }).send, false, t);
+});
+
+test("mentioning a current client blocks, short client names don't misfire", function () {
+  const clients = [{ name: "ChristianaCare" }, { name: "UW" }];
+  assert.strictEqual(bot.decide({ mode: "auto", ai: routine, candidateText: "I work at ChristianaCare now", clients, messages: [them("x")] }).send, false);
+  assert.strictEqual(bot.decide({ mode: "auto", ai: routine, candidateText: "uw, sure, tell me more", clients, messages: [them("x")] }).send, true);
+});
+
+test("bot stops after 4 straight replies and never double-sends", function () {
+  const long = [us("a", true), them("1"), us("b", true), them("2"), us("c", true), them("3"), us("d", true), them("4")];
+  assert.strictEqual(bot.botStreak(long), 4);
+  assert.strictEqual(bot.decide({ mode: "auto", ai: routine, candidateText: "4", clients: [], messages: long }).send, false);
+  const rachelStepped = [us("a", true), them("1"), us("mine", false), them("2")];
+  assert.strictEqual(bot.botStreak(rachelStepped), 0);
+  assert.strictEqual(bot.decide({ mode: "auto", ai: routine, candidateText: "x", clients: [], messages: [them("x"), us("done")] }).send, false);
+});
+
+test("banned phrase is caught", function () {
+  const ai = Object.assign({}, routine, { reply: "Happy to share more if the timing works for you." });
+  assert.ok(bot.guard("ok", ai.reply, []).reasons.includes("banned phrase in draft"));
+});
+
+test("prompt carries job facts and thread", function () {
+  const p = bot.userPrompt({ name: "Dana Lee", job: { id: 457, title: "HB Analyst", facts: "3-6 months, mostly remote" }, messages: [us("know anyone?"), them("me maybe")] });
+  assert.ok(p.includes("#457 HB Analyst") && p.includes("mostly remote") && p.includes("THEM: me maybe"));
+});
+
+test("pulls email and cell from their messages, not ours", function () {
+  const c = bot.extractContact([us("reach me at rachel@anuraconnect.com"), them("Sure! dana.lee@gmail.com or (608) 555-0142")]);
+  assert.deepStrictEqual(c, { email: "dana.lee@gmail.com", phone: "(608) 555-0142" });
+  assert.deepStrictEqual(bot.extractContact([them("call 608.555.0142")]), { email: null, phone: "608.555.0142" });
+});
+
+test("urgent or hot role: team call only after they say they can talk today", function () {
+  const msgs = [them("608-555-0142")];
+  assert.strictEqual(bot.decide({ mode: "auto", ai: routine, candidateText: "x", clients: [], messages: msgs, job: { id: 1, type: 1 }, contact: { phone: "608-555-0142" } }).callNow, false);
+  const base = { mode: "auto", ai: Object.assign({}, routine, { availableToday: true }), candidateText: "608-555-0142", clients: [], messages: msgs, contact: { phone: "608-555-0142" } };
+  assert.strictEqual(bot.decide(Object.assign({ job: { id: 1, type: 1 } }, base)).callNow, true);
+  assert.strictEqual(bot.decide(Object.assign({ job: { id: 1, type: 2 } }, base)).callNow, true);
+  assert.strictEqual(bot.decide(Object.assign({ job: { id: 1, type: 3 } }, base)).callNow, false);
+  assert.strictEqual(bot.decide(Object.assign({}, base, { job: { id: 1, type: 1 }, contact: { email: "a@b.co" } })).callNow, false);
+});
+
+test("prompt tells Bella the urgency and what contact we have", function () {
+  const p = bot.userPrompt({ name: "Dana", job: { id: 457, title: "HB Analyst", type: 1, facts: "x" }, contact: { phone: "608-555-0142" }, messages: [them("hi")] });
+  assert.ok(p.includes("URGENT") && p.includes("cell 608-555-0142"));
+  const q = bot.userPrompt({ name: "Dana", job: { id: 9, title: "PB", type: 3, facts: "x" }, contact: {}, messages: [them("hi")] });
+  assert.ok(q.includes("ROLE URGENCY: normal") && q.includes("email none, cell none"));
+});
+
+test("webhook payloads from v1 and v2 both give a chat id", function () {
+  assert.strictEqual(bot.parseEvent({ event: "message_received", chat_id: "c1", account_id: "acc_1", sender: { attendee_name: "Dana" } }).chatId, "c1");
+  const v2 = bot.parseEvent({ event: "message.new", data: { chat_id: "c2", account_id: "acc_2", sender: { name: "Kevin" } } });
+  assert.deepStrictEqual([v2.chatId, v2.accountId, v2.senderName], ["c2", "acc_2", "Kevin"]);
+  assert.strictEqual(bot.parseEvent({}).chatId, null);
+});
+
+test("messages normalize from either API version", function () {
+  assert.strictEqual(bot.normMsg({ id: "m", is_sender: 1, text: "hi", timestamp: "t" }).fromUs, true);
+  assert.strictEqual(bot.normMsg({ id: "m", from_me: false, body: "yo" }).text, "yo");
+});

@@ -1,0 +1,432 @@
+"use strict";
+// Bella's reply bot: real-time back and forth on LinkedIn through Unipile.
+//
+//   POST /api/unipile/webhook?key=...   Unipile "message_received" event (public path, key-checked)
+//   GET  /api/reply-bot/status          mode, connection, recent actions (signed in)
+//
+// Flow: a candidate writes -> Unipile calls the webhook within seconds -> we pull the whole
+// thread, the job they were contacted about and the playbook rules -> Claude drafts the next
+// message and says whether it is routine -> hard guards in code check it -> routine replies are
+// sent after a human-paced pause; everything else goes to Rachel (Reply Desk + email/text) with
+// the draft attached.
+//
+// Modes (REPLY_BOT_MODE): "off" (ignore), "draft" (never send; escalate everything with a
+// draft; default), "auto" (send routine replies). Flip to auto only after a day of drafts.
+
+const store = require("./store");
+const clientMatch = require("../client-match");
+
+const MODE = function () { return (process.env.REPLY_BOT_MODE || "draft").toLowerCase(); };
+const OWNER_NAME = process.env.REPLY_DESK_OWNER || "Rachel Neill";
+const CALENDLY = "https://calendly.com/d/cxjx-97d-gjq/anura-connect-intro-call";
+const MAX_BOT_TURNS = 4;           // bot messages in a row before Rachel must step in
+const MIN_DELAY_MS = 45 * 1000;    // human-paced: 45s-150s before replying
+const MAX_DELAY_MS = 150 * 1000;
+
+// Things only Rachel answers. Checked against the candidate's message AND the draft.
+const HARD_STOPS = [
+  { re: /\$\s?\d|\b\d{2,3}\s?(\/|per\s)(hr|hour)\b|\b(rate|pay|salary|compensation|bill rate|w-?2|1099|c2c|corp[- ]to[- ]corp|benefits|per diem|split)\b/i, why: "pay or rate" },
+  { re: /\b(interview|submit(ted)?|submission|offer|start date|contract (length|extension)|background check|onboard)/i, why: "submittal, interview or offer stage" },
+  { re: /\b(stop|unsubscribe|remove me|do not contact|don'?t contact|not interested in hearing)\b/i, why: "asked us to stop" },
+  { re: /\b(lawyer|attorney|complain|report you|harass)/i, why: "complaint" },
+  { re: /\b(non-?compete|noncompete)\b/i, why: "non-compete question" },
+];
+
+function guard(candidateText, draft, clients) {
+  const reasons = [];
+  for (const h of HARD_STOPS) {
+    if (h.re.test(candidateText || "") || h.re.test(draft || "")) reasons.push(h.why);
+  }
+  const hay = " " + clientMatch.core(candidateText || "") + " ";
+  for (const c of clients || []) {
+    const name = typeof c === "string" ? c : c && c.name;
+    const cc = clientMatch.core(name);
+    if (!cc || cc.replace(/\s/g, "").length < 4) continue; // "UW", "MU" etc. would hit everything
+    if (hay.indexOf(" " + cc + " ") >= 0) { reasons.push("mentions a current client (" + name + ")"); break; }
+  }
+  if (/if the timing works/i.test(draft || "")) reasons.push("banned phrase in draft");
+  return { ok: reasons.length === 0, reasons: Array.from(new Set(reasons)) };
+}
+
+/** Email and cell the candidate gave anywhere in the thread (latest wins). */
+function extractContact(messages) {
+  const out = { email: null, phone: null };
+  for (const m of messages || []) {
+    if (m.fromUs) continue;
+    const t = String(m.text || "");
+    const e = t.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+    if (e) out.email = e[0];
+    const p = t.match(/(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/);
+    if (p) out.phone = p[0].trim();
+  }
+  return out;
+}
+
+/** Bullhorn job priority 1 = Urgent, 2 = Hot: don't wait on self-scheduling. */
+function isUrgent(job) { return !!job && (job.type === 1 || job.type === 2); }
+
+/** How many of our messages in a row at the end of the thread were sent by the bot. */
+function botStreak(messages) {
+  let n = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (!m.fromUs) continue;
+    if (m.byBot) n++; else break;
+  }
+  return n;
+}
+
+/** Final call: send or hand to Rachel. Pure so it can be tested. */
+function decide(opts) {
+  const ai = opts.ai || {};
+  const why = [];
+  if (opts.mode !== "auto") why.push("draft mode");
+  if (!ai.reply || !String(ai.reply).trim()) why.push("no draft");
+  if (ai.action !== "send") why.push(ai.why ? "Bella: " + ai.why : "Bella flagged it for you");
+  if (ai.qualified) why.push("looks qualified: your screen");
+  const g = guard(opts.candidateText, ai.reply, opts.clients);
+  why.push.apply(why, g.reasons);
+  if (botStreak(opts.messages || []) >= MAX_BOT_TURNS) why.push(MAX_BOT_TURNS + " bot replies in a row");
+  const last = (opts.messages || [])[(opts.messages || []).length - 1];
+  if (last && last.fromUs) why.push("we already sent the last message");
+  const contact = opts.contact || {};
+  // Team gets the call only once they've said they can talk today.
+  const callNow = isUrgent(opts.job) && !!contact.phone && ai.availableToday === true;
+  return { send: why.length === 0, why: why, callNow: callNow };
+}
+
+function systemPrompt() {
+  return [
+    "You are Bella, a senior Epic recruiter at Anura Connect, a boutique Epic consulting firm in Madison, WI (Epic's backyard). You write as " + OWNER_NAME + " (President) in her LinkedIn inbox.",
+    "Voice: short, warm, direct, plain. 1-4 sentences. No emojis, no exclamation stacks, no corporate filler, no em dashes. Never 'if the timing works for you'. Sign nothing.",
+    "Goal: get them off LinkedIn and onto a call fast. Every reply moves one step:",
+    "(1) First reply from them, no email/cell yet -> thank them, answer any question briefly from the job facts only, and ask for the best email and cell to send details and connect. Nothing else.",
+    "(2) We have their email or cell and the role is NOT urgent -> thank them and send the intro-call link so they can grab a time: " + CALENDLY,
+    "(3) Role IS urgent and we have their cell -> do NOT send the link. Ask if they'd be available to chat today, and what time works. When they say yes (with or without a time), confirm someone from our team will call them today (at that time if given). If they can't today, ask for the soonest time that works. Never name who will call.",
+    "(4) They are not available or say no -> gracious one line, ask if anyone in their Epic network comes to mind (we pay a referral bonus; never say the amount); if they sound like a strong analyst, add the intro-call link for future roles.",
+    "(5) They ask about the role after the link is sent -> answer briefly from the job facts and point back to the call.",
+    "Never: discuss pay, rates or splits (say Rachel will cover details on a quick call); confirm a client name unless the job facts include it and the candidate already knows it; promise an interview or submittal; invent job facts; ask outright 'are you interested in this role'.",
+    "Return ONLY JSON: {\"action\":\"send\"|\"escalate\",\"reply\":\"...\",\"category\":\"contact_ask|today_ask|call_confirm|answer_question|referral_ask|calendly|close|other\",\"qualified\":true|false,\"availableToday\":true|false|null,\"callTime\":\"their stated time today, or empty\",\"why\":\"one short line\"}. availableToday is true only if THEY said they can talk today.",
+    "Use action=escalate when: they look like a real fit (also set qualified=true), they ask about pay/rate/contract terms/interviews, they mention a current employer that may be a client, they are upset, the message is not about recruiting, or you are not sure. Still write the best draft for Rachel.",
+  ].join("\n");
+}
+
+function userPrompt(ctx) {
+  const lines = [];
+  lines.push("CANDIDATE: " + (ctx.name || "unknown") + (ctx.headline ? " - " + ctx.headline : ""));
+  if (ctx.job) {
+    lines.push("JOB THEY WERE CONTACTED ABOUT: #" + ctx.job.id + " " + (ctx.job.title || ""));
+    if (ctx.job.facts) lines.push("JOB FACTS (only source of truth; ignore rate/duration fields):\n" + String(ctx.job.facts).slice(0, 3500));
+  } else {
+    lines.push("JOB: not matched. Keep it general (Epic consulting roles) and screen.");
+  }
+  if (ctx.job) lines.push("ROLE URGENCY: " + (isUrgent(ctx.job) ? "URGENT (do not send the scheduling link once we have a cell; Rachel calls)" : "normal"));
+  const c = ctx.contact || {};
+  lines.push("CONTACT WE HAVE: email " + (c.email || "none") + ", cell " + (c.phone || "none"));
+  if (ctx.notes) lines.push("WHAT WE KNOW ABOUT THEM:\n" + ctx.notes);
+  lines.push("THREAD (oldest first):");
+  for (const m of ctx.messages.slice(-14)) lines.push((m.fromUs ? "US: " : "THEM: ") + String(m.text || "").slice(0, 1500));
+  lines.push("Write our next message.");
+  return lines.join("\n");
+}
+
+async function askClaude(ctx) {
+  if (!process.env.ANTHROPIC_API_KEY) return { action: "escalate", reply: "", why: "no AI key on server" };
+  const resp = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+    body: JSON.stringify({ model: process.env.REPLY_BOT_MODEL || "claude-sonnet-5-5", max_tokens: 600, system: systemPrompt(),
+      messages: [{ role: "user", content: userPrompt(ctx) }] }),
+  });
+  if (!resp.ok) return { action: "escalate", reply: "", why: "AI error " + resp.status };
+  const j = await resp.json();
+  const text = (j.content || []).map(function (c) { return c.text || ""; }).join("");
+  const m = text.match(/\{[\s\S]*\}/);
+  try { return JSON.parse(m ? m[0] : text); } catch (e) { return { action: "escalate", reply: text.trim(), why: "unparsed AI output" }; }
+}
+
+// ---- Unipile client (API v2) ----
+// One linked account (Rachel: personal + Recruiter). Override with UNIPILE_ACCOUNT_ID.
+const UNI_BASE = function () { return (process.env.UNIPILE_BASE || "https://api.unipile.com/v2").replace(/\/+$/, ""); };
+const UNI_ACC = function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; };
+function uniOn() { return !!process.env.UNIPILE_API_KEY; }
+async function uni(path, init) {
+  const key = process.env.UNIPILE_API_KEY;
+  const resp = await fetch(UNI_BASE() + path, Object.assign({}, init, {
+    headers: Object.assign({ "X-API-KEY": key, Authorization: "Bearer " + key, accept: "application/json", "content-type": "application/json" }, (init && init.headers) || {}),
+  }));
+  const text = await resp.text();
+  if (!resp.ok) throw new Error("Unipile " + path.replace(/acc_[\w]+/, "acc") + " " + resp.status + " " + text.slice(0, 200));
+  try { return JSON.parse(text); } catch (e) { return { raw: text }; }
+}
+function items(j) { return (j && (j.items || j.data || j.messages || j.chats)) || (Array.isArray(j) ? j : []); }
+/** Normalize a v1 or v2 message object. */
+function normMsg(m) {
+  const fromUs = m.is_sender === 1 || m.is_sender === true || m.from_me === true || m.direction === "outbound" || m.direction === "sent";
+  return { id: m.id || m.message_id || m.provider_id, fromUs: fromUs, text: m.text || m.body || m.content || "", when: m.timestamp || m.created_at || m.date };
+}
+async function chatMessages(chatId) {
+  const list = items(await uni("/" + UNI_ACC() + "/chats/" + encodeURIComponent(chatId) + "/messages?limit=30")).map(normMsg);
+  list.sort(function (a, b) { return new Date(a.when || 0) - new Date(b.when || 0); }); // oldest first
+  return list;
+}
+async function chatInfo(chatId) {
+  try { return await uni("/" + UNI_ACC() + "/chats/" + encodeURIComponent(chatId)); } catch (e) { return null; }
+}
+async function sendChat(chatId, text) {
+  return uni("/" + UNI_ACC() + "/chats/" + encodeURIComponent(chatId) + "/messages/send", { method: "POST", body: JSON.stringify({ text: text }) });
+}
+/** Webhook payloads differ by version; pull out what we need. */
+function parseEvent(b) {
+  b = b || {};
+  const d = b.data || b.payload || {};
+  const msg = d.message || b.message_object || {};
+  return {
+    event: b.event || b.type || b.trigger_event || "",
+    chatId: b.chat_id || d.chat_id || (d.chat && d.chat.id) || msg.chat_id || null,
+    accountId: b.account_id || d.account_id || (b.account && b.account.id) || null,
+    senderName: (b.sender && b.sender.attendee_name) || (d.sender && (d.sender.name || d.sender.attendee_name)) || (msg.sender && msg.sender.name) || null,
+  };
+}
+
+// ---- Escalation: email now, text when Twilio is configured ----
+function list(v) { return String(v || "").split(/[,\s]+/).filter(Boolean); }
+async function notifyRachel(subject, body, opts) {
+  opts = opts || {};
+  const out = [];
+  const emails = list(process.env.REPLY_BOT_ALERT_EMAIL || "rachel@anuraconnect.com").concat(opts.team ? list(process.env.REPLY_BOT_TEAM_EMAILS) : []);
+  const to = emails[0];
+  if (process.env.SENDGRID_API_KEY && to) {
+    try {
+      const r = await fetch("https://api.sendgrid.com/v3/mail/send", {
+        method: "POST", headers: { Authorization: "Bearer " + process.env.SENDGRID_API_KEY, "Content-Type": "application/json" },
+        body: JSON.stringify({ personalizations: Array.from(new Set(emails)).map(function (e) { return { to: [{ email: e }] }; }), from: { email: process.env.SENDGRID_FROM_EMAIL || to, name: "Bella" },
+          subject: subject, content: [{ type: "text/plain", value: body }] }),
+      });
+      out.push("email " + r.status);
+    } catch (e) { out.push("email failed"); }
+  }
+  const sid = process.env.TWILIO_ACCOUNT_SID, tok = process.env.TWILIO_AUTH_TOKEN, from = process.env.TWILIO_FROM;
+  const cells = Array.from(new Set(list(process.env.REPLY_BOT_ALERT_SMS).concat(opts.team ? list(process.env.REPLY_BOT_TEAM_SMS) : [])));
+  for (const cell of (sid && tok && from) ? cells : []) {
+    try {
+      const r = await fetch("https://api.twilio.com/2010-04-01/Accounts/" + sid + "/Messages.json", {
+        method: "POST", headers: { Authorization: "Basic " + Buffer.from(sid + ":" + tok).toString("base64"), "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ From: from, To: cell, Body: (opts.sms || subject + "\n" + body).slice(0, 1500) }).toString(),
+      });
+      out.push("sms " + r.status);
+    } catch (e) { out.push("sms failed"); }
+  }
+  return out;
+}
+
+const sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+
+module.exports = function registerReplyBot(app, deps) {
+  const db = deps.db;
+  const inflight = new Set();
+  let schema = null;
+  function ready() {
+    if (!schema) schema = (async function () {
+      await store.ensureSchema(db);
+      await db.query(`CREATE TABLE IF NOT EXISTS reply_bot_log (
+        id SERIAL PRIMARY KEY, chat_id TEXT NOT NULL, name TEXT, candidate_text TEXT, draft TEXT,
+        action TEXT NOT NULL, why TEXT, category TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
+      await db.query("ALTER TABLE reply_bot_log ADD COLUMN IF NOT EXISTS email TEXT, ADD COLUMN IF NOT EXISTS phone TEXT, ADD COLUMN IF NOT EXISTS job_id INTEGER, ADD COLUMN IF NOT EXISTS claimed_by TEXT, ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ");
+      await db.query(`CREATE TABLE IF NOT EXISTS reply_bot_sent (provider_message_id TEXT PRIMARY KEY, chat_id TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`);
+    })().catch(function (e) { schema = null; throw e; });
+    return schema;
+  }
+
+  async function context(chatId, ev) {
+    const raw = await chatMessages(chatId);
+    const botIds = new Set((await db.getAll("SELECT provider_message_id FROM reply_bot_sent WHERE chat_id = $1", [chatId])).map(function (r) { return r.provider_message_id; }));
+    const messages = raw.filter(function (m) { return m.text; }).map(function (m) { return Object.assign(m, { byBot: botIds.has(m.id) }); });
+    let name = ev.senderName;
+    if (!name) {
+      const info = await chatInfo(chatId);
+      const att = info && (info.attendees || info.participants || []);
+      const other = (att || []).find(function (a) { return !(a.is_self || a.self || a.is_me); });
+      name = (other && (other.name || other.display_name || other.attendee_name)) || (info && (info.name || info.title)) || "Unknown";
+    }
+    const parts = name.trim().split(/\s+/);
+    let job = null, notes = "";
+    const row = await db.getOne(
+      "SELECT sc.job_id, sc.review_note, sc.ai_read, j.title, j.type, j.public_description, j.description FROM sourcing_candidates sc LEFT JOIN jobs j ON j.id = sc.job_id " +
+      "WHERE LOWER(sc.first_name) = LOWER($1) AND LOWER(sc.last_name) = LOWER($2) ORDER BY sc.msg_sent_at DESC NULLS LAST LIMIT 1",
+      [parts[0] || "", parts.slice(1).join(" ") || ""]).catch(function () { return null; });
+    if (row && row.job_id) {
+      job = { id: row.job_id, title: row.title, type: row.type == null ? null : Number(row.type), facts: String(row.public_description || row.description || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ") };
+      const ai = row.ai_read || {};
+      notes = [ai.summary, ai.lastInApp && "Last hands-on: " + ai.lastInApp, row.review_note].filter(Boolean).join("\n");
+    }
+    return { name: name, messages: messages, job: job, notes: notes, contact: extractContact(messages) };
+  }
+
+  const BASE = function () { return process.env.BASE_URL || "https://dashboard.anuraconnect.com"; };
+  const CLAIM_WAIT_MS = 10 * 60 * 1000;
+
+  async function callAlert(id, ctx, lastThem, isRetry) {
+    const claim = BASE() + "/reply-bot/claim/" + id;
+    const head = (isRetry ? "STILL UNCLAIMED: " : "URGENT CALL: ") + ctx.name;
+    const body = "Role #" + ctx.job.id + " " + (ctx.job.title || "") + "\nAvailable today" + (ctx.callTime ? ": " + ctx.callTime : "") + "\nCell: " + ctx.contact.phone + (ctx.contact.email ? "\nEmail: " + ctx.contact.email : "") +
+      "\n\nThey said: \"" + String(lastThem ? lastThem.text : "").slice(0, 300) + "\"" + (ctx.notes ? "\n\nNotes: " + ctx.notes.slice(0, 400) : "") +
+      "\n\nI've got it (first tap owns the call): " + claim;
+    // First alert goes to the whole team; the retry goes to Rachel only.
+    await notifyRachel(head, body, { team: !isRetry, sms: head + (ctx.callTime ? " @ " + ctx.callTime : " today") + " " + ctx.contact.phone + " (#" + ctx.job.id + "). Tap to take it: " + claim });
+    if (!isRetry) setTimeout(async function () {
+      try {
+        const r = await db.getOne("SELECT claimed_by FROM reply_bot_log WHERE id = $1", [id]);
+        if (r && !r.claimed_by) await callAlert(id, ctx, lastThem, true);
+      } catch (e) { console.error("[ReplyBot] claim check " + e.message); }
+    }, CLAIM_WAIT_MS).unref();
+  }
+
+  // First tap wins. Signed-in team members only (the login wall covers this path).
+  app.get("/reply-bot/claim/:id(\\d+)", async function (req, res) {
+    try {
+      await ready();
+      const u = deps.getUser ? deps.getUser(req) : null;
+      const who = (u && (u.name || u.email)) || "someone";
+      const r = await db.getOne("UPDATE reply_bot_log SET claimed_by = $2, claimed_at = NOW() WHERE id = $1 AND action = 'call_alert' AND claimed_by IS NULL RETURNING name, phone, email, job_id", [Number(req.params.id), who]);
+      const row = r || await db.getOne("SELECT name, phone, email, job_id, claimed_by, why FROM reply_bot_log WHERE id = $1", [Number(req.params.id)]);
+      const esc = function (x) { return String(x == null ? "" : x).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
+      if (!row) return res.status(404).send("Not found");
+      const mine = !!r || row.claimed_by === who;
+      res.send('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><body style="font:18px -apple-system,system-ui,sans-serif;padding:24px;max-width:480px">' +
+        (mine ? '<h2 style="margin:0 0 8px">It\'s yours: call ' + esc(row.name) + '</h2><p><a href="tel:' + esc(String(row.phone || "").replace(/[^\d+]/g, "")) + '" style="display:block;background:#0b6b3a;color:#fff;text-align:center;padding:16px;border-radius:12px;text-decoration:none;font-weight:600">Call ' + esc(row.phone) + '</a></p>' +
+          (row.email ? '<p>Email: ' + esc(row.email) + '</p>' : '') + '<p>Role #' + esc(row.job_id) + '</p>'
+        : '<h2 style="margin:0 0 8px">' + esc(row.claimed_by) + ' already has ' + esc(row.name) + '</h2><p>No action needed.</p>') +
+        '<p><a href="/m#replies">Reply Desk</a></p></body>');
+    } catch (e) { res.status(500).send(e.message); }
+  });
+
+  async function handle(ev) {
+    const chatId = ev.chatId;
+    if (!chatId || inflight.has(chatId)) return;
+    inflight.add(chatId);
+    try {
+      await ready();
+      let ctx = await context(chatId, ev);
+      const lastThem = ctx.messages.filter(function (m) { return !m.fromUs; }).pop();
+      const candidateText = ctx.messages.slice(-4).filter(function (m) { return !m.fromUs; }).map(function (m) { return m.text; }).join("\n");
+      // Keep the Reply Desk board in sync with what Unipile sees.
+      await store.upsertThread(db, { source: "linkedin",
+        threadId: chatId, name: ctx.name,
+        messages: ctx.messages.map(function (m) { return { sender: m.fromUs ? OWNER_NAME : ctx.name, text: m.text, when: m.when }; }) },
+        { ownerName: OWNER_NAME, autoReplyOn: MODE() === "auto" }).catch(function () {});
+      const clients = deps.getClients ? await deps.getClients().catch(function () { return []; }) : [];
+      const ai = await askClaude(ctx);
+      let d = decide({ mode: MODE(), ai: ai, candidateText: candidateText, clients: clients, messages: ctx.messages, job: ctx.job, contact: ctx.contact });
+      if (ctx.contact.email || ctx.contact.phone) {
+        await db.query("UPDATE reply_bot_log SET email = COALESCE(email,$2), phone = COALESCE(phone,$3), job_id = COALESCE(job_id,$4) WHERE chat_id = $1", [chatId, ctx.contact.email, ctx.contact.phone, ctx.job && ctx.job.id]);
+      }
+      if (d.callNow) {
+        const already = await db.getOne("SELECT 1 FROM reply_bot_log WHERE chat_id = $1 AND action = 'call_alert'", [chatId]);
+        if (!already) {
+          const row = await db.getOne("INSERT INTO reply_bot_log (chat_id,name,candidate_text,action,why,phone,email,job_id) VALUES ($1,$2,$3,'call_alert','urgent role',$4,$5,$6) RETURNING id",
+            [chatId, ctx.name, candidateText, ctx.contact.phone, ctx.contact.email, ctx.job.id]);
+          ctx.callTime = ai.callTime || "";
+          await callAlert(row.id, ctx, lastThem, false);
+        }
+      }
+      if (d.send) {
+        await sleep(MIN_DELAY_MS + Math.random() * (MAX_DELAY_MS - MIN_DELAY_MS));
+        ctx = await context(chatId, ev); // they may have written again, or Rachel answered herself
+        const nowLast = ctx.messages[ctx.messages.length - 1];
+        if (!nowLast || nowLast.fromUs || (lastThem && nowLast.id !== lastThem.id)) {
+          await db.query("INSERT INTO reply_bot_log (chat_id,name,candidate_text,draft,action,why,category) VALUES ($1,$2,$3,$4,'skipped',$5,$6)",
+            [chatId, ctx.name, candidateText, ai.reply, nowLast && nowLast.fromUs ? "already answered" : "new message arrived; redrafting", ai.category]);
+          if (nowLast && !nowLast.fromUs) { inflight.delete(chatId); return handle(ev); }
+          return;
+        }
+        const sent = await sendChat(chatId, ai.reply);
+        const sentId = sent && (sent.message_id || sent.id || (sent.message && sent.message.id));
+        if (sentId) await db.query("INSERT INTO reply_bot_sent (provider_message_id, chat_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [sentId, chatId]);
+        await db.query("INSERT INTO reply_bot_log (chat_id,name,candidate_text,draft,action,why,category) VALUES ($1,$2,$3,$4,'sent',$5,$6)",
+          [chatId, ctx.name, candidateText, ai.reply, ai.why || "", ai.category]);
+      } else {
+        await db.query("INSERT INTO reply_bot_log (chat_id,name,candidate_text,draft,action,why,category) VALUES ($1,$2,$3,$4,'escalated',$5,$6)",
+          [chatId, ctx.name, candidateText, ai.reply, d.why.join("; "), ai.category]);
+        const base = process.env.BASE_URL || "https://dashboard.anuraconnect.com";
+        await notifyRachel("Bella: " + ctx.name + " needs you",
+          ctx.name + (ctx.job ? " (#" + ctx.job.id + " " + (ctx.job.title || "") + ")" : "") + " wrote:\n\"" + String(lastThem ? lastThem.text : "").slice(0, 400) + "\"\n\n" +
+          "Why you: " + d.why.join("; ") + "\n\nBella's draft:\n" + (ai.reply || "(none)") + "\n\nReply Desk: " + base + "/m#replies");
+      }
+    } catch (e) {
+      console.error("[ReplyBot] " + e.message);
+      notifyRachel("Bella: reply bot error", "Chat " + chatId + ": " + e.message).catch(function () {});
+    } finally { inflight.delete(chatId); }
+  }
+
+  // Public. Safe without a shared secret: we never trust the payload, only the chat id,
+  // and re-read the thread from Unipile with our own key before doing anything.
+  // UNIPILE_WEBHOOK_KEY, if set, is also required.
+  let lastRaw = null;
+  app.post("/api/unipile/webhook", function (req, res) {
+    const key = process.env.UNIPILE_WEBHOOK_KEY;
+    if (key && String(req.query.key || req.get("unipile-auth") || "") !== key) return res.status(401).json({ error: "bad key" });
+    res.json({ ok: true }); // answer fast; work happens after
+    lastRaw = { at: new Date().toISOString(), body: req.body };
+    if (MODE() === "off" || !uniOn()) return;
+    const ev = parseEvent(req.body);
+    if (!ev.chatId || !/message/i.test(ev.event || "message")) return;
+    if (ev.accountId && ev.accountId !== UNI_ACC()) return;
+    handle(ev); // our own outgoing messages stop in decide(): last message is ours
+  });
+
+  // Signed-in checks: is Unipile reachable, what do chats look like, register the webhook.
+  app.get("/api/reply-bot/probe", async function (req, res) {
+    try {
+      const chats = items(await uni("/" + UNI_ACC() + "/chats?limit=5"));
+      const first = chats[0];
+      let msgs = [];
+      if (first) msgs = await chatMessages(first.id || first.chat_id);
+      res.json({ ok: true, account: UNI_ACC(), chats: chats.map(function (c) { return { id: c.id, name: c.name || c.title, keys: Object.keys(c) }; }),
+        sampleMessageKeys: msgs[0] ? Object.keys(msgs[0]) : [], sampleCount: msgs.length, lastWebhook: lastRaw });
+    } catch (e) { res.status(502).json({ ok: false, error: e.message }); }
+  });
+  app.post("/api/reply-bot/register-webhook", async function (req, res) {
+    try {
+      const url = (process.env.BASE_URL || "https://dashboard.anuraconnect.com") + "/api/unipile/webhook";
+      const existing = items(await uni("/webhooks/endpoints/").catch(function () { return {}; }));
+      const found = existing.find(function (w) { return w.url === url; });
+      if (found) return res.json({ ok: true, already: true, id: found.id });
+      const r = await uni("/webhooks/endpoints/", { method: "POST", body: JSON.stringify({ url: url, trigger_events: ["message.new"], account_ids: [UNI_ACC()] }) });
+      res.json({ ok: true, id: r.id, events: r.trigger_events }); // never echo the secret
+    } catch (e) { res.status(502).json({ ok: false, error: e.message }); }
+  });
+  // Dry run on one chat: draft + decision, nothing sent, nothing alerted.
+  app.post("/api/reply-bot/dry-run", async function (req, res) {
+    try {
+      await ready();
+      const chatId = req.body && req.body.chatId;
+      if (!chatId) return res.status(400).json({ error: "chatId required" });
+      const ctx = await context(chatId, { chatId: chatId });
+      const candidateText = ctx.messages.slice(-4).filter(function (m) { return !m.fromUs; }).map(function (m) { return m.text; }).join("\n");
+      const clients = deps.getClients ? await deps.getClients().catch(function () { return []; }) : [];
+      const ai = await askClaude(ctx);
+      const d = decide({ mode: "auto", ai: ai, candidateText: candidateText, clients: clients, messages: ctx.messages, job: ctx.job, contact: ctx.contact });
+      res.json({ name: ctx.name, job: ctx.job && { id: ctx.job.id, title: ctx.job.title, urgent: isUrgent(ctx.job) }, contact: ctx.contact,
+        lastThem: (ctx.messages.filter(function (m) { return !m.fromUs; }).pop() || {}).text, ai: ai, wouldSend: d.send, why: d.why, callNow: d.callNow });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+
+  app.get("/api/reply-bot/status", async function (req, res) {
+    try {
+      await ready();
+      res.json({ mode: MODE(), unipile: uniOn(), alerts: { email: !!process.env.REPLY_BOT_ALERT_EMAIL, sms: !!process.env.TWILIO_ACCOUNT_SID },
+        recent: await db.getAll("SELECT name, action, why, category, draft, created_at FROM reply_bot_log ORDER BY id DESC LIMIT 30") });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+};
+
+module.exports.guard = guard;
+module.exports.decide = decide;
+module.exports.botStreak = botStreak;
+module.exports.extractContact = extractContact;
+module.exports.isUrgent = isUrgent;
+module.exports.parseEvent = parseEvent;
+module.exports.normMsg = normMsg;
+module.exports.userPrompt = userPrompt;
+module.exports.isWebhookPath = function (p) { return p === "/api/unipile/webhook"; };
