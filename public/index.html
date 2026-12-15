@@ -6859,6 +6859,7 @@ function renderSourcingBoard() {
     html += '<button class="btn-sm ' + (_srcView==="table"?"active":"") + '" onclick="srcSetView(\'table\')">Table</button>';
     html += '<button class="btn-sm ' + (_srcView==="report"?"active":"") + '" onclick="srcSetView(\'report\')">Report</button>';
     html += '<div style="margin-left:auto;display:flex;gap:8px">';
+    html += '<button class="btn-sm active" onclick="srcFindPeople()">🔎 Find people</button>';
     html += '<button class="btn-sm" onclick="srcShowAddModal()">+ Add Candidate</button>';
     html += '<button class="btn-sm" onclick="srcShowImportModal()">📥 Import CSV</button>';
     html += '<button class="btn-sm" onclick="srcAutoPopulate()">🎯 Auto-Populate</button>';
@@ -7120,6 +7121,14 @@ function srcRecount() {
   if (btn) btn.textContent = r.pending;
 }
 function srcSetView(v) { _srcView = v; srcRerender(); }
+// Find people: show the request control (works on any view)
+function srcFindPeople() {
+  if (_srcView !== "review") { _srcView = "review"; srcRerender(); }
+  setTimeout(function() {
+    var host = document.getElementById("rv-find-host");
+    if (host && window.RV) { host.scrollIntoView({ block: "center" }); RV.findOpen(_srcJobId); }
+  }, 300);
+}
 
 // Inline updates
 function srcUpdateField(id, field, value) {

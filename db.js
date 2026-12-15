@@ -831,6 +831,24 @@ async function createTables() {
   await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS msg_original TEXT`);
   await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS msg_replied_at TIMESTAMPTZ`);
 
+  // "Find people" requests: Rachel taps the button, Claude's scheduled run picks them up
+  await query(`
+    CREATE TABLE IF NOT EXISTS sourcing_requests (
+      id SERIAL PRIMARY KEY,
+      job_id INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'queued',
+      must_haves TEXT DEFAULT '',
+      requested_by TEXT,
+      requested_by_name TEXT,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      started_at TIMESTAMPTZ,
+      finished_at TIMESTAMPTZ,
+      added INTEGER,
+      note TEXT DEFAULT ''
+    )
+  `);
+  await query(`CREATE INDEX IF NOT EXISTS idx_sourcing_requests_status ON sourcing_requests(status)`);
+
   // Sourcing outreach log — tracks when team members reach out to sourced candidates
   await query(`
     CREATE TABLE IF NOT EXISTS sourcing_outreach (
@@ -3372,6 +3390,47 @@ async function dbGetMessagingLessons(limit) {
   )).rows;
 }
 
+/* ═══ FIND PEOPLE REQUESTS ═══ */
+var REQUEST_STATUSES = ["queued", "running", "done", "failed", "cancelled"];
+function mapRequest(r) {
+  return r && { id: r.id, jobId: r.job_id, jobTitle: r.job_title || "", client: r.client_name || "", status: r.status, mustHaves: r.must_haves || "",
+    requestedBy: r.requested_by_name || "", createdAt: r.created_at, startedAt: r.started_at, finishedAt: r.finished_at, added: r.added, note: r.note || "" };
+}
+async function dbCreateSourcingRequest(jobId, mustHaves, user) {
+  if (!dbReady) throw new Error("Database not enabled");
+  // One open request per job: tapping again just updates the must-haves.
+  var open = await getOne("SELECT * FROM sourcing_requests WHERE job_id=$1 AND status IN ('queued','running') ORDER BY id DESC LIMIT 1", [jobId]);
+  if (open) {
+    if (mustHaves && open.status === "queued") await query("UPDATE sourcing_requests SET must_haves=$1 WHERE id=$2", [mustHaves, open.id]);
+    return { request: mapRequest(await getOne("SELECT * FROM sourcing_requests WHERE id=$1", [open.id])), existing: true };
+  }
+  var row = (await query("INSERT INTO sourcing_requests (job_id, must_haves, requested_by, requested_by_name) VALUES ($1,$2,$3,$4) RETURNING *",
+    [jobId, mustHaves || "", user ? String(user.id || user.email || "") : null, user ? (user.name || "") : ""])).rows[0];
+  return { request: mapRequest(row), existing: false };
+}
+async function dbListSourcingRequests(opts) {
+  if (!dbReady) return [];
+  opts = opts || {};
+  var where = [], vals = [];
+  if (opts.status) { vals.push(opts.status.split(",")); where.push("r.status = ANY($" + vals.length + "::text[])"); }
+  if (opts.jobId) { vals.push(opts.jobId); where.push("r.job_id = $" + vals.length); }
+  return (await query("SELECT r.*, j.title AS job_title, j.client_name FROM sourcing_requests r LEFT JOIN jobs j ON j.id = r.job_id" +
+    (where.length ? " WHERE " + where.join(" AND ") : "") + " ORDER BY r.id DESC LIMIT 50", vals)).rows.map(mapRequest);
+}
+async function dbUpdateSourcingRequest(id, u) {
+  if (!dbReady) throw new Error("Database not enabled");
+  if (u.status && REQUEST_STATUSES.indexOf(u.status) < 0) throw new Error("Bad status");
+  var sets = [], vals = [];
+  if (u.status) { vals.push(u.status); sets.push("status=$" + vals.length);
+    if (u.status === "running") sets.push("started_at=NOW()");
+    if (["done", "failed", "cancelled"].indexOf(u.status) >= 0) sets.push("finished_at=NOW()"); }
+  if (u.added != null) { vals.push(parseInt(u.added) || 0); sets.push("added=$" + vals.length); }
+  if (u.note != null) { vals.push(String(u.note).slice(0, 2000)); sets.push("note=$" + vals.length); }
+  if (!sets.length) return null;
+  vals.push(id);
+  return mapRequest((await query("UPDATE sourcing_requests SET " + sets.join(",") + " WHERE id=$" + vals.length + " RETURNING *", vals)).rows[0]);
+}
+
 // Jobs with people waiting on Rachel's review (phone home + desktop banner).
 async function dbGetSourcingReviewSummary() {
   if (!dbReady) return [];
@@ -3677,6 +3736,9 @@ module.exports = {
   getSourcingReviewSummary: dbGetSourcingReviewSummary,
   getCurrentClients: dbGetCurrentClients,
   getMessagingLessons: dbGetMessagingLessons,
+  createSourcingRequest: dbCreateSourcingRequest,
+  listSourcingRequests: dbListSourcingRequests,
+  updateSourcingRequest: dbUpdateSourcingRequest,
   addSourcingCandidate: dbAddSourcingCandidate,
   bulkAddSourcing: dbBulkAddSourcing,
   updateSourcingCandidate: dbUpdateSourcingCandidate,

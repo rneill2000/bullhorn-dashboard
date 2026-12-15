@@ -324,6 +324,7 @@ async function openCandidate(id){
     var subs=(c.submissions||[]).slice(0,6);
     if(subs.length){h+='<div class="sec">Submissions</div><div class="list">'+subs.map(function(s){return '<div class="row" onclick="openJob('+s.jobId+')"><div class="t"><b>'+esc(s.job)+'</b><span>'+esc([s.date,s.submittedBy?"by "+s.submittedBy:""].filter(Boolean).join(" · "))+'</span></div><div class="r"><span class="chip">'+esc(s.status)+'</span></div></div>';}).join("")+'</div>';}
     document.getElementById("sheet").innerHTML=document.getElementById("sheet").querySelector("header").outerHTML+h;
+    if(window.RV) RV.find(document.getElementById("m-find-"+id), id);
   }catch(e){document.getElementById("sheet").innerHTML+='<div class="empty">'+esc(e.message)+'</div>';}
 }
 async function openContact(id){
@@ -367,6 +368,8 @@ async function openJob(id){
     h+='<div class="kv">';
     [["Status",j.status],["Priority",j.priority],["Openings",j.openings||j.numOpenings],["Start",j.startDate],["Rate",j.salary&&j.salary!=="$0"?j.salary:""],["Location",j.location],["Contact",j.clientContact||j.contact],["Owner",j.owner],["Added",j.dateAdded]].forEach(function(kv){if(kv[1])h+='<div><span>'+kv[0]+'</span><span>'+esc(kv[1])+'</span></div>';});
     h+='</div>';
+    h+='<div class="sec">Find candidates</div><div id="m-find-'+id+'" style="padding:0 16px"></div>';
+    h+='<div style="padding:8px 16px 0"><button class="btn-outline" onclick="openReview('+id+')">Open this job\'s review</button></div>';
     h+='<div class="sec">Submitted <span class="n">'+subs.length+'</span></div>';
     h+=subs.length?'<div class="list">'+subs.map(function(s){return '<div class="row" onclick="openCandidate('+s.candidateId+')"><div class="t"><b>'+esc(s.candidateName)+'</b><span>'+esc([Array.isArray(s.primaryCert)?s.primaryCert.join(", "):s.primaryCert,s.submittedBy?"by "+s.submittedBy:"",s.dateAdded].filter(Boolean).join(" · "))+'</span></div><div class="r"><span class="chip">'+esc(s.status)+'</span></div></div>';}).join("")+'</div>':'<div class="empty">Nobody submitted yet.</div>';
     var desc=(j.descriptionText||j.description||"").replace(/<[^>]+>/g," ").replace(/\s+\n/g,"\n").trim();

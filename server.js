@@ -6399,6 +6399,30 @@ var SOURCING_STAGE_LABELS = {
   declined_internal: "We Passed", candidate_declined: "They Declined"
 };
 
+// Find people: queue a search for a job; Claude's scheduled run works the queue
+app.post("/api/sourcing/:jobId/find", async (req, res) => {
+  try {
+    var jobId = parseInt(req.params.jobId);
+    if (!jobId) return res.status(400).json({ error: "Invalid jobId" });
+    if (!db.ready) return res.status(503).json({ error: "Database not enabled" });
+    var out = await db.createSourcingRequest(jobId, String((req.body || {}).mustHaves || "").slice(0, 1000), getUser(req));
+    res.json(out);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.get("/api/sourcing-requests", async (req, res) => {
+  try {
+    if (!db.ready) return res.json({ data: [] });
+    res.json({ data: await db.listSourcingRequests({ status: req.query.status, jobId: parseInt(req.query.jobId) || null }) });
+  } catch (e) { res.status(500).json({ error: e.message, data: [] }); }
+});
+app.put("/api/sourcing-requests/:id", async (req, res) => {
+  try {
+    var r = await db.updateSourcingRequest(parseInt(req.params.id), req.body || {});
+    if (!r) return res.status(404).json({ error: "Not found" });
+    res.json({ request: r });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
 // Messaging lessons: Claude's drafts vs Rachel's edits, plus who replied
 app.get("/api/sourcing-lessons", async (req, res) => {
   try {
