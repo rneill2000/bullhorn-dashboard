@@ -6399,6 +6399,23 @@ var SOURCING_STAGE_LABELS = {
   declined_internal: "We Passed", candidate_declined: "They Declined"
 };
 
+// Messaging lessons: Claude's drafts vs Rachel's edits, plus who replied
+app.get("/api/sourcing-lessons", async (req, res) => {
+  try {
+    if (!db.ready) return res.json({ data: [] });
+    var rows = await db.getMessagingLessons(parseInt(req.query.limit) || 200);
+    var sent = rows.filter(function(r) { return r.msg_sent_at; });
+    res.json({
+      data: rows,
+      edited: rows.filter(function(r) { return r.msg_original; }).length,
+      sent: sent.length,
+      replied: sent.filter(function(r) { return r.msg_replied_at; }).length,
+    });
+  } catch (e) {
+    res.status(500).json({ error: e.message, data: [] });
+  }
+});
+
 // Jobs with people waiting on Rachel's review
 app.get("/api/sourcing-review", async (req, res) => {
   try {
@@ -6567,6 +6584,11 @@ app.put("/api/sourcing/:id", async (req, res) => {
     if (body.msgStatus === "sent" && !body.msgSentAt) body.msgSentAt = new Date().toISOString();
     // Editing an approved message sends it back to Rachel.
     if (body.msgDraft != null && !body.msgStatus) body.msgStatus = "drafted";
+    // Keep Claude's first draft the first time Rachel changes it.
+    if (body.msgDraft != null && !body.msgOriginal) {
+      var cur = await db.getOne("SELECT msg_draft, msg_original FROM sourcing_candidates WHERE id=$1", [id]);
+      if (cur && cur.msg_draft && !cur.msg_original && cur.msg_draft !== body.msgDraft) body.msgOriginal = cur.msg_draft;
+    }
     var result = await db.updateSourcingCandidate(id, body);
     if (!result) return res.status(404).json({ error: "Not found" });
     console.log("[Sourcing] Updated", id);
