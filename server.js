@@ -9,6 +9,7 @@
  *   4. Open http://localhost:3000
  */
 
+const sourcingOverlap = require("./sourcing-overlap");
 const express = require("express");
 const cors = require("cors");
 const path = require("path");
@@ -6323,7 +6324,16 @@ app.get("/api/sourcing/:jobId", async (req, res) => {
     if (!db.ready) return res.status(503).json({ error: "Database not enabled", data: [], stages: SOURCING_STAGES });
 
     var candidates = await db.getSourcingForJob(jobId);
-    res.json({ data: candidates, total: candidates.length, stages: SOURCING_STAGES, stageLabels: SOURCING_STAGE_LABELS });
+    var overlapCtx = await db.getSourcingOverlapContext(jobId, candidates);
+    var review = { pending: 0, approved: 0, skipped: 0, ready: 0, onJob: 0 };
+    candidates.forEach(function(c) {
+      c.overlap = sourcingOverlap.overlapFor(c, overlapCtx);
+      c.readyToMessage = sourcingOverlap.readyToMessage(c, c.overlap);
+      review[c.reviewStatus] = (review[c.reviewStatus] || 0) + 1;
+      if (c.readyToMessage) review.ready++;
+      if (c.overlap.status === "on_job") review.onJob++;
+    });
+    res.json({ data: candidates, total: candidates.length, stages: SOURCING_STAGES, stageLabels: SOURCING_STAGE_LABELS, review: review });
   } catch (e) {
     console.error("[Sourcing] Get error:", e.message);
     res.status(500).json({ error: e.message, data: [] });
@@ -6436,7 +6446,10 @@ app.put("/api/sourcing/:id", async (req, res) => {
     if (!id) return res.status(400).json({ error: "Invalid id" });
     if (!db.ready) return res.status(503).json({ error: "Database not enabled" });
 
-    var result = await db.updateSourcingCandidate(id, req.body);
+    var body = req.body || {};
+    if (body.reviewStatus && sourcingOverlap.REVIEW.indexOf(body.reviewStatus) < 0) return res.status(400).json({ error: "Bad reviewStatus" });
+    if (body.overlapStatus && sourcingOverlap.RANK[body.overlapStatus] === undefined) return res.status(400).json({ error: "Bad overlapStatus" });
+    var result = await db.updateSourcingCandidate(id, body);
     if (!result) return res.status(404).json({ error: "Not found" });
     console.log("[Sourcing] Updated", id);
     res.json({ success: true });

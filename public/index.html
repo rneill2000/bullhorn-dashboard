@@ -45,6 +45,11 @@ header.top-bar h1{font-size:18px;font-weight:700;color:#0f172a}
 .btn-sm{padding:6px 12px;border-radius:8px;border:1px solid #e2e8f0;background:#fff;font-size:12px;font-weight:500;color:#475569;cursor:pointer;font-family:inherit;display:inline-flex;align-items:center;gap:4px;line-height:1.4;transition:background .15s,border-color .15s}
 .btn-sm:hover{background:#f8fafc;border-color:#cbd5e1}
 .btn-sm.active{background:#176087;border-color:#176087;color:#fff}
+.src-chip{display:inline-block;font-size:10px;font-weight:600;padding:2px 7px;border-radius:10px;cursor:help}
+.src-review{display:inline-flex;gap:4px}.src-review .btn-sm{padding:3px 8px;font-size:11px}
+.src-review-strip{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.src-pill{background:#fff;border:1px solid;border-radius:999px;padding:5px 12px;font-size:12px;cursor:pointer;font-family:inherit}
+@media (max-width:700px){.src-review .btn-sm{min-height:44px;padding:8px 14px;font-size:13px}.src-pill{min-height:44px}}
 .btn-export{padding:6px 12px;border-radius:8px;border:1px solid #e2e8f0;background:#fff;font-size:12px;font-weight:500;color:#475569;cursor:pointer;font-family:inherit;display:inline-flex;align-items:center;gap:4px}
 .btn-export:hover{background:#eff6ff;border-color:#53A2BE;color:#176087}
 .content{padding:24px;flex:1;overflow:auto}
@@ -6567,7 +6572,8 @@ var _srcStages = [];
 var _srcStageLabels = {};
 var _srcView = "board"; // "board" | "table" | "report"
 var _srcChecked = {}; // id → true for bulk actions
-var _srcFilters = { stage:[], certs:[], role:[], source:[], grade:[], location:[] };
+var _srcFilters = { stage:[], certs:[], role:[], source:[], grade:[], location:[], overlap:[], review:[] };
+var _srcReview = null;
 var _srcOpenDropdown = null; // which ms-filter is currently open
 
 /* ── Multi-select filter component ── */
@@ -6657,7 +6663,7 @@ function msSelectAllOpts(key) {
   srcLightRerender();
 }
 function msClearAllFilters() {
-  _srcFilters = { stage:[], certs:[], role:[], source:[], grade:[], location:[] };
+  _srcFilters = { stage:[], certs:[], role:[], source:[], grade:[], location:[], overlap:[], review:[] };
   _srcOpenDropdown = null;
   srcRerender();
 }
@@ -6688,6 +6694,8 @@ function srcGetFilterOptions(key) {
     else if (key === "role") vals = [c.epicRole || c.role || ""];
     else if (key === "source") vals = [c.source || ""];
     else if (key === "grade") vals = [c.grade || ""];
+    else if (key === "overlap") vals = [(c.overlap && c.overlap.status) || "unchecked"];
+    else if (key === "review") vals = [c.readyToMessage ? "ready" : (c.reviewStatus || "pending")];
     else if (key === "location") {
       var loc = c.location || c.state || "";
       // Extract state from "City, ST" format
@@ -6700,6 +6708,8 @@ function srcGetFilterOptions(key) {
     var lbl = v;
     if (key === "stage") lbl = _srcStageLabels[v] || v;
     else if (key === "source") lbl = v === "linkedin" ? "LinkedIn" : v === "bullhorn" ? "Bullhorn" : v === "manual" ? "Manual" : v;
+    else if (key === "overlap") lbl = SRC_OVERLAP[v] ? SRC_OVERLAP[v].label : v;
+    else if (key === "review") lbl = SRC_REVIEW_LABELS[v] || v;
     return { value: v, label: lbl, count: counts[v] };
   });
   return opts;
@@ -6717,6 +6727,8 @@ function srcFilteredData() {
   if (f.role.length) data = data.filter(function(c) { return f.role.indexOf(c.epicRole || c.role || "") !== -1; });
   if (f.source.length) data = data.filter(function(c) { return f.source.indexOf(c.source || "") !== -1; });
   if (f.grade.length) data = data.filter(function(c) { return f.grade.indexOf(c.grade || "") !== -1; });
+  if (f.overlap.length) data = data.filter(function(c) { return f.overlap.indexOf((c.overlap && c.overlap.status) || "unchecked") !== -1; });
+  if (f.review.length) data = data.filter(function(c) { return f.review.indexOf(c.readyToMessage ? "ready" : (c.reviewStatus || "pending")) !== -1; });
   if (f.location.length) data = data.filter(function(c) {
     var loc = c.location || c.state || "";
     var stMatch = loc.match(/,\s*([A-Z]{2})\b/);
@@ -6728,6 +6740,69 @@ function srcFilteredData() {
 
 function srcHasActiveFilters() {
   return Object.keys(_srcFilters).some(function(k) { return _srcFilters[k].length > 0; });
+}
+
+var SRC_OVERLAP = {
+  on_job:       { label: "On this job",  bg: "#fee2e2", fg: "#991b1b" },
+  team_touched: { label: "Team touched", bg: "#fef3c7", fg: "#92400e" },
+  clear:        { label: "Clear",        bg: "#dcfce7", fg: "#166534" },
+  unchecked:    { label: "Not checked",  bg: "#f1f5f9", fg: "#475569" }
+};
+var SRC_REVIEW_LABELS = { pending: "To review", approved: "Approved", skipped: "Skipped", ready: "Ready to message" };
+
+function srcOverlapChip(c) {
+  var o = c.overlap || { status: "unchecked", reasons: [] };
+  var st = SRC_OVERLAP[o.status] || SRC_OVERLAP.unchecked;
+  var tip = (o.reasons || []).join("\n") || (o.status === "clear" ? "Nobody on the team has contacted them" : "");
+  return '<span class="src-chip" title="' + esc(tip) + '" style="background:' + st.bg + ';color:' + st.fg + '">' + st.label + '</span>';
+}
+
+function srcReviewButtons(c) {
+  if (c.overlap && c.overlap.status === "on_job") return '<span style="font-size:11px;color:#991b1b">Skip: already on this job</span>';
+  var a = c.reviewStatus === "approved", k = c.reviewStatus === "skipped";
+  return '<span class="src-review" onclick="event.stopPropagation()">' +
+    '<button class="btn-sm' + (a ? ' active' : '') + '" onclick="srcSetReview(' + c.id + ',\'' + (a ? 'pending' : 'approved') + '\')">' + (a ? '✓ Approved' : 'Approve') + '</button>' +
+    '<button class="btn-sm' + (k ? ' active' : '') + '" onclick="srcSetReview(' + c.id + ',\'' + (k ? 'pending' : 'skipped') + '\')">' + (k ? 'Skipped' : 'Skip') + '</button>' +
+    '</span>';
+}
+
+function srcReviewStrip() {
+  var r = _srcReview;
+  if (!r || !(_srcData || []).length) return "";
+  function pill(n, label, filterVal, color) {
+    return '<button class="src-pill" style="border-color:' + color + '" onclick="srcFilterOnly(\'review\',\'' + filterVal + '\')"><b style="color:' + color + '">' + n + '</b> ' + label + '</button>';
+  }
+  var html = '<div class="src-review-strip">';
+  html += pill(r.pending || 0, "to review", "pending", "#2563eb");
+  html += pill(r.ready || 0, "ready to message", "ready", "#16a34a");
+  html += pill(r.skipped || 0, "skipped", "skipped", "#64748b");
+  if (r.onJob) html += '<button class="src-pill" style="border-color:#dc2626" onclick="srcFilterOnly(\'overlap\',\'on_job\')"><b style="color:#dc2626">' + r.onJob + '</b> already on this job</button>';
+  html += '</div>';
+  return html;
+}
+
+function srcFilterOnly(key, val) {
+  _srcFilters = { stage:[], certs:[], role:[], source:[], grade:[], location:[], overlap:[], review:[] };
+  _srcFilters[key] = [val];
+  srcRerender();
+}
+
+function srcSetReview(id, val) {
+  apiFetch("sourcing/" + id, { method: "PUT", body: { reviewStatus: val } }).then(function() {
+    var c = _srcData.find(function(x) { return x.id === id; });
+    if (c) {
+      c.reviewStatus = val;
+      c.readyToMessage = val === "approved" && !(c.overlap && c.overlap.status === "on_job");
+    }
+    var r = { pending: 0, approved: 0, skipped: 0, ready: 0, onJob: 0 };
+    _srcData.forEach(function(x) {
+      r[x.reviewStatus || "pending"] = (r[x.reviewStatus || "pending"] || 0) + 1;
+      if (x.readyToMessage) r.ready++;
+      if (x.overlap && x.overlap.status === "on_job") r.onJob++;
+    });
+    _srcReview = r;
+    srcRerender();
+  });
 }
 
 function renderSourcingBoard() {
@@ -6748,8 +6823,11 @@ function renderSourcingBoard() {
     html += '<button class="btn-sm" onclick="srcAutoPopulate()">🎯 Auto-Populate</button>';
     html += '</div>';
     html += '</div>';
+    html += srcReviewStrip();
     // ── Multi-select filter bar ──
     html += '<div class="src-filter-bar">';
+    html += msFilterHTML("review", "Your call", srcGetFilterOptions("review"));
+    html += msFilterHTML("overlap", "Overlap", srcGetFilterOptions("overlap"));
     html += msFilterHTML("stage", "Stage", srcGetFilterOptions("stage"));
     html += msFilterHTML("certs", "Certs", srcGetFilterOptions("certs"));
     html += msFilterHTML("role", "Role", srcGetFilterOptions("role"));
@@ -6814,6 +6892,8 @@ function renderSrcBoard() {
       html += '</div>';
       if (c.title) html += '<div style="color:#6b7280;font-size:11px;margin-top:2px">' + esc(c.title) + '</div>';
       if (c.certs) html += '<div style="color:#176087;font-size:10px;margin-top:2px">' + esc(c.certs) + '</div>';
+      html += '<div style="margin-top:4px">' + srcOverlapChip(c) + '</div>';
+      html += '<div style="margin-top:6px">' + srcReviewButtons(c) + '</div>';
       html += '<div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px">';
       html += '<span style="cursor:pointer;font-size:13px" onclick="event.stopPropagation();srcToggleSelect(' + c.id + ',' + !c.isSelected + ')">' + selIcon + '</span>';
       if (c.linkedinUrl) html += '<a href="' + esc(c.linkedinUrl) + '" target="_blank" onclick="event.stopPropagation()" style="color:#0a66c2;font-size:10px;text-decoration:none">LI Profile</a>';
@@ -6850,7 +6930,7 @@ function renderSrcTable() {
 
   html += '<table class="data-table"><thead><tr>';
   html += '<th style="width:30px"><input type="checkbox" onchange="srcCheckAll(this.checked)"></th>';
-  html += '<th>Name</th><th>Source</th><th>Stage</th><th>Certs</th><th>Role</th><th>Location</th><th>Selected</th><th>Notes</th><th>Actions</th>';
+  html += '<th>Name</th><th>Your call</th><th>Overlap</th><th>Source</th><th>Stage</th><th>Certs</th><th>Role</th><th>Location</th><th>Selected</th><th>Notes</th><th>Actions</th>';
   html += '</tr></thead><tbody>';
   data.forEach(function(c) {
     var checked = _srcChecked[c.id] ? " checked" : "";
@@ -6859,6 +6939,8 @@ function renderSrcTable() {
     html += '<td><a href="#" onclick="srcShowDetail(' + c.id + ');return false" style="font-weight:600;color:#176087">' + esc(c.name) + '</a>';
     if (c.linkedinUrl) html += ' <a href="' + esc(c.linkedinUrl) + '" target="_blank" style="color:#0a66c2;font-size:10px">🔗</a>';
     html += '</td>';
+    html += '<td>' + srcReviewButtons(c) + '</td>';
+    html += '<td>' + srcOverlapChip(c) + ((c.overlap && c.overlap.reasons && c.overlap.reasons.length) ? '<div style="font-size:10px;color:#6b7280;margin-top:2px;max-width:220px">' + esc(c.overlap.reasons[0]) + '</div>' : '') + '</td>';
     html += '<td>' + srcBadge(c.source) + '</td>';
     html += '<td><select onchange="srcUpdateField(' + c.id + ',\'stage\',this.value)" style="padding:4px 6px;border:1px solid #d1d5db;border-radius:4px;font-size:11px">';
     _srcStages.forEach(function(s) {
@@ -6946,7 +7028,7 @@ function srcSelectJob(id, label) {
   _srcJobId = id;
   _srcJobLabel = label || "";
   _srcChecked = {};
-  _srcFilters = { stage:[], certs:[], role:[], source:[], grade:[], location:[] };
+  _srcFilters = { stage:[], certs:[], role:[], source:[], grade:[], location:[], overlap:[], review:[] };
   _srcOpenDropdown = null;
   document.getElementById("src-job-results").style.display = "none";
   var inp = document.getElementById("src-job-search");
@@ -6958,6 +7040,7 @@ function srcReload() {
   if (area) area.innerHTML = '<div style="padding:32px;text-align:center"><span class="loading-spinner"></span> Loading sourcing board...</div>';
   apiFetch("sourcing/" + _srcJobId).then(function(r) {
     _srcData = r.data || [];
+    _srcReview = r.review || null;
     _srcStages = r.stages || [];
     _srcStageLabels = r.stageLabels || {};
     _srcChecked = {};

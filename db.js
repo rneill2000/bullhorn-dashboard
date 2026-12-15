@@ -806,6 +806,12 @@ async function createTables() {
   await query(`CREATE INDEX IF NOT EXISTS idx_sourcing_candidate ON sourcing_candidates(candidate_id)`);
   await query(`CREATE INDEX IF NOT EXISTS idx_sourcing_stage ON sourcing_candidates(stage)`);
   await query(`CREATE INDEX IF NOT EXISTS idx_sourcing_source ON sourcing_candidates(source)`);
+  // Overlap check (Carex seat vs Anura team) and Rachel's review gate
+  await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS overlap_status TEXT`);
+  await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS overlap_detail TEXT DEFAULT ''`);
+  await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS overlap_checked_at TIMESTAMPTZ`);
+  await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS review_status TEXT DEFAULT 'pending'`);
+  await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS review_note TEXT DEFAULT ''`);
 
   // Sourcing outreach log — tracks when team members reach out to sourced candidates
   await query(`
@@ -3311,23 +3317,57 @@ async function dbGetSourcingForJob(jobId) {
       notes: r.notes || "",
       isSelected: r.is_selected,
       addedBy: r.added_by_name || "",
+      overlapStatus: r.overlap_status || "unchecked",
+      overlapDetail: r.overlap_detail || "",
+      overlapCheckedAt: r.overlap_checked_at || null,
+      reviewStatus: r.review_status || "pending",
+      reviewNote: r.review_note || "",
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     };
   });
 }
 
+// Context for the overlap check: Bullhorn submissions on this job, and
+// outreach on other jobs' sourcing boards for the same people.
+async function dbGetSourcingOverlapContext(jobId, rows) {
+  if (!dbReady) return { submissions: [], otherOutreach: [] };
+  var submissions = (await query(
+    "SELECT candidate_id, status, sending_user FROM submissions WHERE job_id=$1 AND COALESCE(is_deleted,false)=false", [jobId]
+  )).rows.map(function(r) { return { candidateId: r.candidate_id, status: r.status, sendingUser: r.sending_user }; });
+  var ids = rows.map(function(r) { return r.candidateId; }).filter(Boolean);
+  var urls = rows.map(function(r) { return (r.linkedinUrl || "").toLowerCase().split("?")[0].replace(/\/+$/, ""); }).filter(Boolean);
+  var otherOutreach = [];
+  if (ids.length || urls.length) {
+    otherOutreach = (await query(
+      `SELECT sc.candidate_id, sc.linkedin_url, sc.job_id, sc.stage, j.title AS job_title,
+              o.contacted_by_name, o.contacted_at
+       FROM sourcing_candidates sc
+       LEFT JOIN jobs j ON j.id = sc.job_id
+       LEFT JOIN LATERAL (SELECT contacted_by_name, contacted_at FROM sourcing_outreach WHERE sourcing_id = sc.id ORDER BY contacted_at DESC LIMIT 1) o ON true
+       WHERE sc.job_id <> $1
+         AND (sc.stage <> 'identified' OR o.contacted_at IS NOT NULL)
+         AND (sc.candidate_id = ANY($2::int[]) OR LOWER(RTRIM(SPLIT_PART(sc.linkedin_url,'?',1),'/')) = ANY($3::text[]))`,
+      [jobId, ids, urls]
+    )).rows.map(function(r) {
+      return { candidateId: r.candidate_id, linkedinUrl: r.linkedin_url, jobId: r.job_id, jobTitle: r.job_title, stage: r.stage, by: r.contacted_by_name, at: r.contacted_at };
+    });
+  }
+  return { submissions: submissions, otherOutreach: otherOutreach };
+}
+
 async function dbAddSourcingCandidate(jobId, data) {
   if (!dbReady) throw new Error("Database not enabled");
   var result = await query(
-    `INSERT INTO sourcing_candidates (job_id, candidate_id, source, stage, first_name, last_name, title, company, email, phone, linkedin_url, certs, epic_role, grade, location, notes, is_selected, added_by, added_by_name)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+    `INSERT INTO sourcing_candidates (job_id, candidate_id, source, stage, first_name, last_name, title, company, email, phone, linkedin_url, certs, epic_role, grade, location, notes, is_selected, added_by, added_by_name, overlap_status, overlap_detail, overlap_checked_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
      RETURNING id`,
     [jobId, data.candidateId || null, data.source || "manual", data.stage || "identified",
      data.firstName || "", data.lastName || "", data.title || "", data.company || "",
      data.email || "", data.phone || "", data.linkedinUrl || "",
      data.certs || "", data.epicRole || "", data.grade || "", data.location || "",
-     data.notes || "", data.isSelected !== false, data.addedBy || null, data.addedByName || ""]
+     data.notes || "", data.isSelected !== false, data.addedBy || null, data.addedByName || "",
+     data.overlapStatus || null, data.overlapDetail || "", data.overlapStatus ? new Date().toISOString() : null]
   );
   return result.rows[0];
 }
@@ -3361,8 +3401,9 @@ async function dbUpdateSourcingCandidate(id, updates) {
   var sets = [];
   var vals = [];
   var idx = 1;
-  var allowed = ["stage","first_name","last_name","title","company","email","phone","linkedin_url","certs","epic_role","grade","location","notes","is_selected","candidate_id","source"];
-  var camelToSnake = {firstName:"first_name",lastName:"last_name",linkedinUrl:"linkedin_url",epicRole:"epic_role",isSelected:"is_selected",candidateId:"candidate_id"};
+  var allowed = ["stage","first_name","last_name","title","company","email","phone","linkedin_url","certs","epic_role","grade","location","notes","is_selected","candidate_id","source","overlap_status","overlap_detail","overlap_checked_at","review_status","review_note"];
+  var camelToSnake = {firstName:"first_name",lastName:"last_name",linkedinUrl:"linkedin_url",epicRole:"epic_role",isSelected:"is_selected",candidateId:"candidate_id",overlapStatus:"overlap_status",overlapDetail:"overlap_detail",overlapCheckedAt:"overlap_checked_at",reviewStatus:"review_status",reviewNote:"review_note"};
+  if (updates.overlapStatus && !("overlapCheckedAt" in updates)) updates = Object.assign({}, updates, { overlapCheckedAt: new Date().toISOString() });
   Object.keys(updates).forEach(function(k) {
     var col = camelToSnake[k] || k;
     if (allowed.indexOf(col) >= 0) {
@@ -3548,6 +3589,7 @@ module.exports = {
   getStarredWithPlacements: dbGetStarredWithPlacements,
   // Sourcing board
   getSourcingForJob: dbGetSourcingForJob,
+  getSourcingOverlapContext: dbGetSourcingOverlapContext,
   addSourcingCandidate: dbAddSourcingCandidate,
   bulkAddSourcing: dbBulkAddSourcing,
   updateSourcingCandidate: dbUpdateSourcingCandidate,
