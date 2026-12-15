@@ -118,6 +118,8 @@ function systemPrompt() {
     "FIT FIRST. Before asking for anything, judge whether THEY fit THIS role from their titles and our notes, like a senior Epic recruiter: what is their main application (the one their current title names first and where their years went)? Have they done hands-on build in the role's application recently, or do they only hold the credential? A credential is not build experience. An HIM/Gallery analyst who is also credentialed in HB is not an HB build analyst. Trainers, go-live support and credentialed trainers are not analysts.",
     "Anyone credentialed (Epic trainer credential, 'Credentialed in ...'), any trainer, at-the-elbow or go-live support person is fit=no, always. We only work with Epic-certified consultants: no Epic certification on their profile means fit=no. Use their LIVE LINKEDIN PROFILE below as the source of truth over our older notes.",
     "Our ideal person: has consulted before (proven: real engagements, extensions) and likely worked at Epic; or came out of Epic recently and wants to start consulting. Former Epic staff are within a 12-month non-compete: still worth the conversation, just flag it for Rachel.",
+    "Referral sources: if they're offering to check their network, naming people, or declining for themselves, they are a referral source. Thank them, answer any question they asked from the job facts, ask them to send people your way. Never ask a referral source for their own email/cell.",
+    "Clients: CURRENT CLIENTS below is the complete list. If their employer isn't on it, they are not at a client; never write 'may be a client'. If it is on it, action=escalate with why='works at client <name>'.",
     "If they fit (fit=yes): follow the steps below. If they don't (fit=no): we don't pursue them. Never ask for their email/cell, never send the scheduling link, never imply they're being considered. One or two short sentences: thank them, and ask if anyone in their Epic network with deep <the role's application> build comes to mind. That's the last message unless they send a referral. If you can't tell (fit=unclear): action=escalate, why='fit unclear: <one line>', still draft the fit=yes version.",
     "(1) First reply from them, no email/cell yet -> thank them, answer any question briefly from the job facts only, and ask for the best email and cell to send details and connect. Nothing else.",
     "(2) We have their email or cell and the role is NOT urgent -> thank them and send the intro-call link so they can grab a time: " + CALENDLY,
@@ -142,6 +144,7 @@ function userPrompt(ctx) {
   if (ctx.job) lines.push("ROLE URGENCY: " + (isUrgent(ctx.job) ? "URGENT (do not send the scheduling link once we have a cell; Rachel calls)" : "normal"));
   const c = ctx.contact || {};
   lines.push("CONTACT WE HAVE: email " + (c.email || "none") + ", cell " + (c.phone || "none"));
+  if (ctx.clients && ctx.clients.length) lines.push("CURRENT CLIENTS (complete list): " + ctx.clients.join("; "));
   if (ctx.notes) lines.push("WHAT WE KNOW ABOUT THEM:\n" + ctx.notes);
   if (ctx.profileText) lines.push("LIVE LINKEDIN PROFILE (source of truth):\n" + String(ctx.profileText).slice(0, 6000));
   lines.push("THREAD (oldest first):");
@@ -399,6 +402,7 @@ module.exports = function registerReplyBot(app, deps) {
         { ownerName: OWNER_NAME, autoReplyOn: MODE() === "auto" }).catch(function () {});
       const clients = deps.getClients ? await deps.getClients().catch(function () { return []; }) : [];
       const t0 = Date.now();
+      ctx.clients = clients.map(function (c) { return c.name || c; });
       const ai = await askClaude(ctx);
       const u = ai._usage || {};
       const metric = await db.getOne("INSERT INTO reply_bot_metrics (chat_id, received_at, their_msg_at, decided_at, ai_ms, input_tokens, output_tokens, model) VALUES ($1,$2,$3,NOW(),$4,$5,$6,$7) RETURNING id",
@@ -498,6 +502,7 @@ module.exports = function registerReplyBot(app, deps) {
       const ctx = await context(chatId, { chatId: chatId });
       const candidateText = ctx.messages.slice(-4).filter(function (m) { return !m.fromUs; }).map(function (m) { return m.text; }).join("\n");
       const clients = deps.getClients ? await deps.getClients().catch(function () { return []; }) : [];
+      ctx.clients = clients.map(function (c) { return c.name || c; });
       const ai = await askClaude(ctx);
       const d = decide({ mode: "auto", ai: ai, candidateText: candidateText, clients: clients, messages: ctx.messages, job: ctx.job, contact: ctx.contact, excluded: ctx.excluded });
       res.json({ name: ctx.name, job: ctx.job && { id: ctx.job.id, title: ctx.job.title, urgent: isUrgent(ctx.job) }, contact: ctx.contact,
@@ -551,6 +556,7 @@ module.exports = function registerReplyBot(app, deps) {
       const ctx = await context(f.chatId, { chatId: f.chatId, senderName: f.thread.name });
       const candidateText = ctx.messages.slice(-4).filter(function (m) { return !m.fromUs; }).map(function (m) { return m.text; }).join("\n");
       const clients = deps.getClients ? await deps.getClients().catch(function () { return []; }) : [];
+      ctx.clients = clients.map(function (c) { return c.name || c; });
       const ai = await askClaude(ctx);
       const d = decide({ mode: "auto", ai: ai, candidateText: candidateText, clients: clients, messages: ctx.messages, job: ctx.job, contact: ctx.contact, excluded: ctx.excluded });
       await db.query("INSERT INTO reply_bot_log (chat_id,name,candidate_text,draft,action,why,category) VALUES ($1,$2,$3,$4,'drafted',$5,$6)", [f.chatId, ctx.name, candidateText, ai.reply, d.why.join("; "), ai.category]).catch(function () {});

@@ -139,3 +139,8 @@ test("fit gate: unclear goes to Rachel; a non-fit never gets asked for contact i
   assert.strictEqual(bot.decide({ mode: "auto", ai: fooled, candidateText: "x", clients: [], messages: m, excluded: "credentialed" }).send, false);
   assert.strictEqual(bot.decide({ mode: "auto", ai: goodNo, candidateText: "x", clients: [], messages: m }).send, true);
 });
+
+test("prompt carries the real client list and the referral-source rule", function () {
+  const p = bot.userPrompt({ name: "Danae", job: { id: 457, title: "HB", type: 1, facts: "x" }, contact: {}, clients: ["ChristianaCare", "Temple Health"], messages: [them("try Stephanie Young")] });
+  assert.ok(p.includes("CURRENT CLIENTS (complete list): ChristianaCare; Temple Health"));
+});
