@@ -9,7 +9,9 @@ const routine = { action: "send", reply: "Thanks Dana. Which Epic apps are you w
 
 test("routine reply is sent in auto mode", function () {
   const d = bot.decide({ mode: "auto", ai: routine, candidateText: "Hi, what is the role?", clients: [], messages: [us("hi"), them("Hi, what is the role?")] });
-  assert.deepStrictEqual(d, { send: true, why: [] });
+  assert.strictEqual(d.send, true);
+  assert.deepStrictEqual(d.why, []);
+  assert.strictEqual(d.callNow, false);
 });
 
 test("draft mode never sends", function () {
@@ -63,4 +65,26 @@ test("banned phrase is caught", function () {
 test("prompt carries job facts and thread", function () {
   const p = bot.userPrompt({ name: "Dana Lee", job: { id: 457, title: "HB Analyst", facts: "3-6 months, mostly remote" }, messages: [us("know anyone?"), them("me maybe")] });
   assert.ok(p.includes("#457 HB Analyst") && p.includes("mostly remote") && p.includes("THEM: me maybe"));
+});
+
+test("pulls email and cell from their messages, not ours", function () {
+  const c = bot.extractContact([us("reach me at rachel@anuraconnect.com"), them("Sure! dana.lee@gmail.com or (608) 555-0142")]);
+  assert.deepStrictEqual(c, { email: "dana.lee@gmail.com", phone: "(608) 555-0142" });
+  assert.deepStrictEqual(bot.extractContact([them("call 608.555.0142")]), { email: null, phone: "608.555.0142" });
+});
+
+test("urgent or hot role with a cell means call now; normal role doesn't", function () {
+  const msgs = [them("608-555-0142")];
+  const base = { mode: "auto", ai: routine, candidateText: "608-555-0142", clients: [], messages: msgs, contact: { phone: "608-555-0142" } };
+  assert.strictEqual(bot.decide(Object.assign({ job: { id: 1, type: 1 } }, base)).callNow, true);
+  assert.strictEqual(bot.decide(Object.assign({ job: { id: 1, type: 2 } }, base)).callNow, true);
+  assert.strictEqual(bot.decide(Object.assign({ job: { id: 1, type: 3 } }, base)).callNow, false);
+  assert.strictEqual(bot.decide(Object.assign({}, base, { job: { id: 1, type: 1 }, contact: { email: "a@b.co" } })).callNow, false);
+});
+
+test("prompt tells Bella the urgency and what contact we have", function () {
+  const p = bot.userPrompt({ name: "Dana", job: { id: 457, title: "HB Analyst", type: 1, facts: "x" }, contact: { phone: "608-555-0142" }, messages: [them("hi")] });
+  assert.ok(p.includes("URGENT") && p.includes("cell 608-555-0142"));
+  const q = bot.userPrompt({ name: "Dana", job: { id: 9, title: "PB", type: 3, facts: "x" }, contact: {}, messages: [them("hi")] });
+  assert.ok(q.includes("ROLE URGENCY: normal") && q.includes("email none, cell none"));
 });

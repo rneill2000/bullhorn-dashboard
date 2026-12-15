@@ -315,7 +315,7 @@ app.use(function (req, res, next) {
 
 require("./mobile")(app, { db: db, bhFetchAll: bhFetchAll, bhFetch: bhFetch });
 replyDesk(app, { db: db });
-replyBot(app, { db: db, getClients: function () { return db.getCurrentClients(); } });
+replyBot(app, { db: db, getUser: getUser, getClients: function () { return db.getCurrentClients(); } });
 app.use(express.static(path.join(__dirname, "public")));
 
 /* ═══ AUTH FLOW ═══ */
