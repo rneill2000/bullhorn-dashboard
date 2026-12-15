@@ -46,7 +46,7 @@ module.exports = function registerReplyDesk(app, deps) {
       await ready();
       const threads = (req.body && req.body.threads) || [];
       const since = new Date(reader.REPLY_DESK_START);
-      const counts = { saved: 0, skippedOld: 0, ignoredSales: 0 };
+      const counts = { saved: 0, skippedOld: 0, notCandidate: 0 };
       for (const t of threads) {
         if (!t || !t.source || !t.threadId || !t.name) continue;
         const msgs = (t.messages || []).map(function (m) {
@@ -57,7 +57,7 @@ module.exports = function registerReplyDesk(app, deps) {
         if (last && last.when && new Date(last.when) < since) { counts.skippedOld++; continue; }
         const col = await store.upsertThread(db, { source: t.source, threadId: t.threadId, name: t.name, messages: msgs },
           { ownerName: OWNER_NAME, autoReplyOn: AUTO_REPLY_ON });
-        if (col === null) counts.ignoredSales++; else counts.saved++;
+        if (col === null) counts.notCandidate++; else counts.saved++;
       }
       res.json(counts);
     } catch (e) { res.status(500).json({ error: e.message }); }

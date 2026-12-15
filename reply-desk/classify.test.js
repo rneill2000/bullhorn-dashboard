@@ -25,10 +25,18 @@ test("client contacts are sales and never show up", function () {
   assert.equal(c.columnFor(Object.assign({}, base, { relationship: "client_contact", lastSender: "Terri Couts" })), null);
 });
 
-test("strangers are never auto-answered", function () {
-  const t = Object.assign({}, base, { relationship: "unknown", autoReplyOn: true, lastSender: "Someone" });
+test("candidates not yet in Bullhorn show only when the thread is about a job, and are never auto-answered", function () {
+  const job = [{ sender: "Rachel Neill", text: "I have a Beaker PM contract role in Maine" }, { sender: "Someone", text: "Tell me more!" }];
+  const t = Object.assign({}, base, { relationship: "unknown", autoReplyOn: true, lastSender: "Someone", messages: job });
   assert.equal(c.columnFor(t), "needs_you");
-  assert.match(c.needsYouReason(t), /Not in Bullhorn/);
+  assert.match(c.needsYouReason(t), /not in Bullhorn yet/);
+});
+
+test("personal chats, client contacts and leads never show", function () {
+  const personal = [{ sender: "Rachel Neill", text: "Had such a lovely chat with Kim" }, { sender: "Amy Miller", text: "Aww I love that, she's awesome" }];
+  assert.equal(c.columnFor(Object.assign({}, base, { relationship: "unknown", lastSender: "Amy Miller", messages: personal })), null);
+  assert.equal(c.columnFor(Object.assign({}, base, { relationship: "lead", lastSender: "X", messages: [{ text: "Epic consulting?" }] })), null);
+  assert.equal(c.columnFor(Object.assign({}, base, { relationship: "client_contact", lastSender: "Terri Couts", messages: [{ text: "Epic" }] })), null);
 });
 
 test("with auto-reply on: routine goes to Claude, handoffs and ping rules go to Rachel", function () {

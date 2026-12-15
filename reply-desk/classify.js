@@ -27,7 +27,27 @@ function normalizeName(raw) {
 function relationship(match) {
   if (match && match.candidateId) return "candidate";
   if (match && match.contactId) return "client_contact";
+  if (match && match.leadId) return "lead";
   return "unknown";
+}
+
+// Words that show a thread is about a job: a role, Epic work, contract terms, a resume.
+const RECRUITING = /\b(epic|beaker|resolute|cadence|willow|prelude|ambulatory|inpatient|optime|cupid|radiant|beacon|clarity|caboodle|analyst|project manager|program manager|\bpm\b|role|position|opportunit|contract|consult|w-?2|1099|rate|hourly|onsite|on-site|remote|go-?live|job description|resume|r\u00e9sum\u00e9|certif|availab|start date|interview|recruit|anura)/i;
+
+/** True when the conversation itself is about a job, not a personal or sales chat. */
+function isRecruitingThread(messages) {
+  return (messages || []).some(function (m) { return RECRUITING.test(String(m.text || "")); });
+}
+
+/**
+ * Candidate exchanges only. Someone in Bullhorn as a candidate is in. Someone not in
+ * Bullhorn is in only when the thread is about a job. Client contacts, leads and
+ * personal chats never show.
+ */
+function isCandidateExchange(relationshipKind, messages) {
+  if (relationshipKind === "candidate") return true;
+  if (relationshipKind === "client_contact" || relationshipKind === "lead") return false;
+  return isRecruitingThread(messages);
 }
 
 /**
@@ -35,7 +55,7 @@ function relationship(match) {
  * @returns {string|null} a column, or null when the Reply Desk should not show it at all
  */
 function columnFor(t) {
-  if (t.relationship === "client_contact") return null;           // sales: not the Reply Desk's job
+  if (!isCandidateExchange(t.relationship, t.messages)) return null; // not a candidate exchange: never shown
   if (t.closed) return "closed";
   const theySpokeLast = !!t.lastSender && String(t.lastSender).indexOf(t.ownerName) !== 0;
   if (!theySpokeLast) return "waiting";
@@ -49,9 +69,9 @@ function columnFor(t) {
 function needsYouReason(t) {
   if (t.handoffReady) return "Semi-qualified — call them";
   if (t.pingReason) return t.pingReason;
-  if (t.relationship === "unknown") return "Not in Bullhorn — recruiting or not?";
+  if (t.relationship === "unknown") return "Candidate not in Bullhorn yet";
   if (!t.autoReplyOn) return "Replied — waiting on you";
   return "Needs a human";
 }
 
-module.exports = { COLUMNS, COLUMN_LABELS, normalizeName, relationship, columnFor, needsYouReason };
+module.exports = { COLUMNS, COLUMN_LABELS, normalizeName, relationship, columnFor, needsYouReason, isRecruitingThread, isCandidateExchange };

@@ -54,6 +54,10 @@ async function matchPerson(db, nameKey) {
   const con = await db.query(
     `SELECT id FROM client_contacts WHERE ${nameMatch} LIMIT 1`, [first, last, firstFull]);
   if (con.rows.length) return { contactId: con.rows[0].id };
+  try {
+    const lead = await db.query(`SELECT id FROM leads WHERE ${nameMatch} LIMIT 1`, [first, last, firstFull]);
+    if (lead.rows.length) return { leadId: lead.rows[0].id };
+  } catch (e) { /* leads table may not exist in every copy */ }
   return {};
 }
 
@@ -70,8 +74,13 @@ async function upsertThread(db, t, opts) {
   const last = msgs[msgs.length - 1] || {};
   const existing = await db.query(`SELECT id, closed FROM reply_desk_threads WHERE source=$1 AND thread_id=$2`, [t.source, t.threadId]);
   const closed = existing.rows[0] ? existing.rows[0].closed : false;
-  const facts = { relationship: rel, lastSender: last.sender, ownerName: ownerName, closed: closed, autoReplyOn: !!opts.autoReplyOn };
+  const facts = { relationship: rel, messages: msgs, lastSender: last.sender, ownerName: ownerName, closed: closed, autoReplyOn: !!opts.autoReplyOn };
   const column = classify.columnFor(facts);
+  if (column === null) {
+    // Not a candidate exchange: keep nothing, and drop it if an earlier rule had stored it.
+    await db.query(`DELETE FROM reply_desk_threads WHERE source=$1 AND thread_id=$2`, [t.source, t.threadId]);
+    return null;
+  }
   const reason = column === "needs_you" ? classify.needsYouReason(facts) + (match.ambiguous ? " (two Bullhorn records share this name)" : "") : null;
 
   const row = await db.query(`
