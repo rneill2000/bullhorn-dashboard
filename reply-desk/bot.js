@@ -154,12 +154,12 @@ async function askClaude(ctx) {
   const resp = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify({ model: process.env.REPLY_BOT_MODEL || "claude-sonnet-5-5", max_tokens: 1000, system: systemPrompt(),
+    body: JSON.stringify({ model: process.env.REPLY_BOT_MODEL || "claude-sonnet-5-5", max_tokens: 4000, system: systemPrompt(),
       messages: [{ role: "user", content: userPrompt(ctx) }] }),
   });
   if (!resp.ok) return { action: "escalate", reply: "", why: "AI error " + resp.status };
   const j = await resp.json();
-  const text = (j.content || []).map(function (c) { return c.text || ""; }).join("");
+  const text = (j.content || []).filter(function (c) { return c.type === "text"; }).map(function (c) { return c.text || ""; }).join("");
   const out = parseAi(text);
   Object.defineProperty(out, "_usage", { value: j.usage || {}, enumerable: false });
   return out;
