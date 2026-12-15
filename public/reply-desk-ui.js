@@ -37,7 +37,8 @@
     '.rd-msg span{color:#94a3b8;font-size:11px;margin-left:6px}' +
     '.rd-msg div{white-space:pre-wrap;margin-top:2px;line-height:1.45}' +
     '.rd-empty{text-align:center;padding:48px 16px;color:#64748b}' +
-    '.rd-empty b{display:block;font-size:16px;color:#0f172a;margin-bottom:4px}';
+    '.rd-empty b{display:block;font-size:16px;color:#0f172a;margin-bottom:4px}' +
+    '@media(max-width:600px){.rd-big{font-size:19px}.rd-row{padding:12px}.rd-btn{min-height:44px;padding:10px 14px;font-size:14px;flex:1 1 auto;justify-content:center}.rd-actions .primary{flex-basis:100%}}';
 
   function ensureCss() {
     if (document.getElementById("rd-css")) return;
@@ -77,7 +78,7 @@
     h += '<div class="rd-actions">';
     h += '<a class="rd-btn primary" href="' + threadUrl(t) + '" target="_blank" rel="noopener">' + ACTION_WORD[t.column_key] + '</a>';
     h += '<button class="rd-btn" onclick="rdToggle(' + t.id + ')">' + (_open[t.id] ? 'Hide conversation' : 'Show conversation') + '</button>';
-    if (t.candidate_id) h += '<button class="rd-btn" onclick="openDetail(' + t.candidate_id + ',{})">Bullhorn record</button>';
+    if (t.candidate_id) h += '<button class="rd-btn" onclick="rdRecord(' + t.candidate_id + ')">Bullhorn record</button>';
     if (t.column_key !== "closed") h += '<button class="rd-btn" onclick="rdDone(' + t.id + ')">Done</button>';
     else h += '<button class="rd-btn" onclick="rdReopen(' + t.id + ')">Reopen</button>';
     h += '</div>';
@@ -139,6 +140,12 @@
       if (root) root.innerHTML = '<div class="rd-empty"><b>Couldn\'t load the Reply Desk.</b>' + esc(e.message) + '</div>';
     });
   };
+  window.rdRecord = function (id) {
+    if (typeof openCandidate === "function") return openCandidate(id);   // phone view
+    if (typeof openDetail === "function") return openDetail(id, {});     // desktop
+  };
+  // A text alert links to /m#replies-<id>: open that person straight away.
+  window.rdFocus = function (id) { _tab = "needs_you"; _open[id] = true; };
   window.rdTab = function (c) { _tab = c; draw(); };
   window.rdToggle = function (id) { _open[id] = !_open[id]; draw(); };
   window.rdDone = function (id) { apiFetch("reply-desk/" + id + "/close", { method: "POST", body: { closed: true } }).then(window.rdLoad); };

@@ -111,7 +111,7 @@ nav.tabs button.on{color:var(--teal)}
 <div class="sheet" id="sheet"></div>
 <div id="toast"></div>
 <script>
-var API_BASE="", apiBase="/api", currentUser=null, tab="home";
+var API_BASE="", apiBase="/api", currentUser=null, tab="home", _rdFocusId=null;
 var _cache={};
 function esc(s){return s==null?"":String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");}
 async function apiFetch(endpoint,opts){
@@ -131,17 +131,21 @@ function initials(n){return (n||"?").split(" ").map(function(x){return x[0]||"";
 function dt(ms){if(!ms)return "";var d=new Date(+ms);return (d.getMonth()+1)+"/"+d.getDate();}
 
 /* ── tabs ── */
-var TABS=[{k:"home",l:"Home",i:"\u2302"},{k:"ask",l:"Ask",i:"\u2753"},{k:"search",l:"Search",i:"\u2315"},{k:"jobs",l:"Jobs",i:"\u2630"},{k:"tasks",l:"Tasks",i:"\u2713"},{k:"capture",l:"Capture",i:"\u26A1"}];
+var TABS=[{k:"home",l:"Home",i:"\u2302"},{k:"replies",l:"Replies",i:"\u2709"},{k:"ask",l:"Ask",i:"\u2753"},{k:"search",l:"Search",i:"\u2315"},{k:"jobs",l:"Jobs",i:"\u2630"},{k:"tasks",l:"Tasks",i:"\u2713"},{k:"capture",l:"Capture",i:"\u26A1"}];
 function renderTabs(){document.getElementById("tabs").innerHTML=TABS.map(function(t){return '<button class="'+(tab===t.k?"on":"")+'" onclick="go(\''+t.k+'\')"><span class="i">'+t.i+'</span>'+t.l+'</button>';}).join("");}
 function go(k){tab=k;location.hash=k;closeSheet();loadPage();}
 async function loadPage(){
   renderTabs();
   var m=document.getElementById("main");
-  var titles={home:"Anura",ask:"Ask Anura",search:"Search",jobs:"Open jobs",tasks:"Tasks",capture:"Quick Capture"};
+  var titles={replies:"Reply Desk",home:"Anura",ask:"Ask Anura",search:"Search",jobs:"Open jobs",tasks:"Tasks",capture:"Quick Capture"};
   document.getElementById("ttl").textContent=titles[tab]||"Anura";
   if(tab==="capture"){m.innerHTML=renderCapture();if(_cap.items)_capRenderItems();return;}
   if(tab==="search"){renderSearch();return;}
   if(tab==="ask"){renderAsk();return;}
+  if(tab==="replies"){
+    for(var w=0;w<100&&typeof renderReplyDesk!=="function";w++) await new Promise(function(r){setTimeout(r,50);});
+    if(_rdFocusId){rdFocus(_rdFocusId);_rdFocusId=null;}
+    m.innerHTML='<div style="padding:12px 14px">'+renderReplyDesk()+'</div>';rdLoad();return;}
   m.innerHTML='<div class="empty"><span class="spin"></span></div>';
   try{
     if(tab==="home") m.innerHTML=await renderHome();
@@ -371,10 +375,12 @@ async function openJob(id){
   var w=document.getElementById("who");
   w.innerHTML=currentUser?'<b>'+esc(currentUser.firstName||currentUser.name)+'</b><a href="/?view=desktop">Desktop view</a>':'<a href="/auth/login" style="color:#fff;font-weight:600;font-size:14px">Sign in</a><br><a href="/?view=desktop">Desktop view</a>';
   var hh=(location.hash||"").replace("#","");
+  var rf=hh.match(/^replies-(\d+)$/); if(rf){hh="replies";_rdFocusId=+rf[1];}
   if(TABS.some(function(t){return t.k===hh;})) tab=hh;
   loadPage();
 })();
 </script>
 <script src="/capture-ui.js"></script>
+<script src="/reply-desk-ui.js"></script>
 </body>
 </html>
