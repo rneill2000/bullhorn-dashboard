@@ -132,8 +132,9 @@ function initials(n){return (n||"?").split(" ").map(function(x){return x[0]||"";
 function dt(ms){if(!ms)return "";var d=new Date(+ms);return (d.getMonth()+1)+"/"+d.getDate();}
 
 /* ── tabs ── */
-var TABS=[{k:"home",l:"Home",i:"\u2302"},{k:"replies",l:"Replies",i:"\u2709"},{k:"ask",l:"Ask",i:"\u2753"},{k:"search",l:"Search",i:"\u2315"},{k:"jobs",l:"Jobs",i:"\u2630"},{k:"tasks",l:"Tasks",i:"\u2713"},{k:"capture",l:"Capture",i:"\u26A1"}];
-function renderTabs(){document.getElementById("tabs").innerHTML=TABS.map(function(t){return '<button class="'+(tab===t.k?"on":"")+'" onclick="go(\''+t.k+'\')"><span class="i">'+t.i+'</span>'+t.l+'</button>';}).join("");}
+var TABS=[{k:"home",l:"Today",i:"\u2713"},{k:"jobs",l:"Jobs",i:"\u2630"},{k:"search",l:"Search",i:"\u2315"},{k:"more",l:"More",i:"\u22EF"}];
+var MORE_TABS=["replies","ask","tasks","capture","business"];
+function renderTabs(){document.getElementById("tabs").innerHTML=TABS.map(function(t){return '<button class="'+(tab===t.k||(t.k==="more"&&MORE_TABS.indexOf(tab)>=0)?"on":"")+'" onclick="go(\''+t.k+'\')"><span class="i">'+t.i+'</span>'+t.l+'</button>';}).join("");}
 function go(k){tab=k;location.hash=k;closeSheet();loadPage();}
 var _rvJob=null, RV_OPEN_RECORD=function(id){openCandidate(id);};
 async function bellaTask(){var t=document.getElementById("bella-task");var v=(t&&t.value||"").trim();if(!v)return;try{await apiFetch("bella-tasks",{method:"POST",body:{text:v}});t.value="";showToast("Sent to Bella");loadPage();}catch(e){showToast("Didn't send: "+e.message,"error");}}
@@ -141,19 +142,21 @@ function openReview(jobId){_rvJob=jobId;tab="review";location.hash="review-"+job
 async function loadPage(){
   renderTabs();
   var m=document.getElementById("main");
-  var titles={replies:"Reply Desk",home:"Anura",ask:"Ask Anura",search:"Search",jobs:"Open jobs",tasks:"Tasks",capture:"Quick Capture"};
+  var titles={replies:"All conversations",home:"Today",more:"More",business:"Business",ask:"Ask Anura",search:"Search",jobs:"Open jobs",tasks:"Tasks",capture:"Quick Capture"};
   document.getElementById("ttl").textContent=titles[tab]||"Anura";
   if(tab==="capture"){m.innerHTML=renderCapture();if(_cap.items)_capRenderItems();return;}
   if(tab==="search"){renderSearch();return;}
   if(tab==="ask"){renderAsk();return;}
   if(tab==="review"){document.getElementById("ttl").textContent="Review pipeline";if(window.RV)RV.load(m,_rvJob);return;}
+  if(tab==="home"){if(window.TD){await TD.render();}else{m.innerHTML='<div class="empty">Loading…</div>';}return;}
+  if(tab==="more"){m.innerHTML='<div class="list">'+[["replies","All conversations","Every LinkedIn thread, by status"],["ask","Ask Anura","Questions about candidates, jobs, placements"],["tasks","Bullhorn tasks","Due and overdue"],["capture","Quick capture","Notes, cards, screenshots"],["business","Business numbers","Revenue, margin, jobs, contracts ending"]].map(function(x){return '<div class="row" onclick="go(\''+x[0]+'\')"><div class="t"><b>'+x[1]+'</b><span>'+x[2]+'</span></div><div class="r">\u203A</div></div>';}).join("")+'</div>';return;}
   if(tab==="replies"){
     for(var w=0;w<100&&typeof renderReplyDesk!=="function";w++) await new Promise(function(r){setTimeout(r,50);});
     if(_rdFocusId){rdFocus(_rdFocusId);_rdFocusId=null;}
     m.innerHTML='<div style="padding:12px 14px">'+renderReplyDesk()+'</div>';rdLoad();return;}
   m.innerHTML='<div class="empty"><span class="spin"></span></div>';
   try{
-    if(tab==="home") m.innerHTML=await renderHome();
+    if(tab==="business") m.innerHTML=await renderHome();
     else if(tab==="jobs") m.innerHTML=await renderJobs();
     else if(tab==="tasks") m.innerHTML=await renderTasks();
   }catch(e){m.innerHTML='<div class="empty">Couldn\'t load. '+esc(e.message)+'<br><br><button class="btn-outline" onclick="loadPage()">Try again</button></div>';}
@@ -390,12 +393,13 @@ async function openJob(id){
   w.innerHTML=currentUser?'<b>'+esc(currentUser.firstName||currentUser.name)+'</b><a href="/?view=desktop">Desktop view</a>':'<a href="/auth/login" style="color:#fff;font-weight:600;font-size:14px">Sign in</a><br><a href="/?view=desktop">Desktop view</a>';
   var hh=(location.hash||"").replace("#","");
   var rf=hh.match(/^replies-(\d+)$/); if(rf){hh="replies";_rdFocusId=+rf[1];}
-  if(TABS.some(function(t){return t.k===hh;})) tab=hh;
+  if(TABS.some(function(t){return t.k===hh;})||MORE_TABS.indexOf(hh)>=0) tab=hh;
   var rvm=hh.match(/^review-(\d+)$/); if(rvm){tab="review";_rvJob=+rvm[1];}
   loadPage();
 })();
 </script>
 <script src="/capture-ui.js"></script>
 <script src="/reply-desk-ui.js"></script>
+<script src="/today.js"></script>
 </body>
 </html>

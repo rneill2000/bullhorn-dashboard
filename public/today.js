@@ -1,0 +1,128 @@
+/* Today: one list of only what needs Rachel, each action on the card.
+   Order: urgent calls to claim → replies (Bella's draft + Send) → lists to review → Bella's questions → done.
+   Talk to Bella from the box at the bottom. Everything else lives under Jobs, Search and More. */
+(function () {
+  var S = { drafts: {}, data: null, loading: false };
+  var CSS = "" +
+    ".td-head{padding:16px 16px 4px;font-size:22px;font-weight:700}.td-sub{padding:0 16px 10px;color:#5b6b7a;font-size:14px}" +
+    ".td-card{margin:10px 12px;padding:14px;border-radius:14px;background:#fff;box-shadow:0 1px 3px rgba(15,35,55,.12)}" +
+    ".td-card.hot{border-left:5px solid #c2410c}.td-k{font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#5b6b7a;margin-bottom:6px}" +
+    ".td-name{font-size:17px;font-weight:700}.td-meta{font-size:13px;color:#5b6b7a;margin-top:2px}" +
+    ".td-quote{margin:10px 0;padding:10px 12px;background:#f2f4f7;border-radius:10px;font-size:15px;line-height:1.4}" +
+    ".td-card textarea{width:100%;box-sizing:border-box;font:16px/1.4 -apple-system,system-ui,sans-serif;padding:10px;border:1.5px solid #cfd8e3;border-radius:10px;resize:vertical}" +
+    ".td-flag{font-size:13px;color:#7a5200;background:#fff4dc;border-radius:8px;padding:6px 9px;margin:8px 0}.td-flag.no{color:#8a1c1c;background:#fde8e8}" +
+    ".td-btns{display:flex;gap:8px;margin-top:10px}.td-btns button,.td-btns a{flex:1;font:600 16px -apple-system,system-ui,sans-serif;padding:13px 0;border-radius:11px;border:1.5px solid #cfd8e3;background:#fff;color:#0b3a5b;text-align:center;text-decoration:none}" +
+    ".td-btns .go{background:#0b6b3a;border-color:#0b6b3a;color:#fff}.td-btns .call{background:#c2410c;border-color:#c2410c;color:#fff}" +
+    ".td-done{padding:40px 20px;text-align:center;color:#5b6b7a;font-size:16px}" +
+    ".td-ask{position:sticky;bottom:0;background:#f7f9fb;padding:10px 12px 12px;border-top:1px solid #e3e8ef;display:flex;gap:8px}" +
+    ".td-ask input{flex:1;font:16px -apple-system,system-ui,sans-serif;padding:12px;border:1.5px solid #cfd8e3;border-radius:11px}" +
+    ".td-ask button{font:600 16px -apple-system,system-ui,sans-serif;padding:0 16px;border-radius:11px;border:0;background:#0b3a5b;color:#fff}" +
+    ".td-sent{color:#0b6b3a;font-weight:700;padding:6px 0}";
+
+  function css() { if (!document.getElementById("td-css")) { var s = document.createElement("style"); s.id = "td-css"; s.textContent = CSS; document.head.appendChild(s); } }
+  function e(s) { return window.esc ? window.esc(s) : String(s == null ? "" : s); }
+  function first(n) { return String(n || "").split(",")[0].trim(); }
+
+  async function load() {
+    var r = await Promise.all([
+      apiFetch("reply-desk").catch(function () { return {}; }),
+      apiFetch("reply-bot/calls").catch(function () { return { calls: [] }; }),
+      window.RV ? RV.summary().catch(function () { return []; }) : Promise.resolve([]),
+      apiFetch("sourcing-requests").catch(function () { return { data: [] }; }),
+      apiFetch("jobs/not-started").catch(function () { return { jobs: [] }; }),
+    ]);
+    S.data = {
+      replies: (r[0].board && r[0].board.needs_you) || [],
+      calls: r[1].calls || [],
+      lists: (r[2] || []).filter(function (j) { return j.pending > 0; }),
+      asks: (r[3].data || []).filter(function (x) { return x.status === "failed"; }),
+      working: (r[3].data || []).filter(function (x) { return x.status === "queued" || x.status === "running"; }),
+      jobs: r[4].jobs || [],
+    };
+    S.data.replies.forEach(function (t) { if (!S.drafts[t.id]) draft(t.id); });
+  }
+
+  function draft(id, force) {
+    if (S.drafts[id] && !force) return;
+    S.drafts[id] = { loading: true };
+    apiFetch("reply-bot/draft", { method: "POST", body: { threadPk: id } })
+      .then(function (d) { S.drafts[id] = d; }).catch(function (err) { S.drafts[id] = { error: err.message }; }).then(paint);
+  }
+
+  function replyCard(t) {
+    var d = S.drafts[t.id] || { loading: true };
+    var h = '<div class="td-card"><div class="td-k">Reply</div><div class="td-name">' + e(first(t.name)) + '</div>';
+    h += '<div class="td-meta">' + e(d.job ? "#" + d.job.id + " " + d.job.title : "LinkedIn") + '</div>';
+    if (t.last_text) h += '<div class="td-quote">' + e(t.last_text.length > 320 ? t.last_text.slice(0, 320) + "…" : t.last_text) + '</div>';
+    if (d.sent) return h + '<div class="td-sent">Sent ✓</div></div>';
+    if (d.loading) return h + '<div class="td-meta">Bella is writing a reply…</div></div>';
+    if (d.error) return h + '<div class="td-flag no">' + e(d.error) + '</div><div class="td-btns"><button onclick="TD.redo(' + t.id + ')">Try again</button></div></div>';
+    if (d.fit === "no") h += '<div class="td-flag no">Not a target: ' + e(d.fitWhy || "") + '</div>';
+    else if (d.flags && d.flags.length) h += '<div class="td-flag">' + e(d.flags.join(" · ")) + '</div>';
+    h += '<textarea id="td-t-' + t.id + '" rows="4">' + e(d.draft || "") + '</textarea>';
+    h += '<div class="td-btns"><button class="go" id="td-s-' + t.id + '" onclick="TD.send(' + t.id + ')">Send</button><button onclick="TD.skip(' + t.id + ')">Done, no reply</button></div></div>';
+    return h;
+  }
+
+  function paint() {
+    var m = document.getElementById("main"); if (!m || window.tab !== "home") return;
+    var d = S.data;
+    if (!d) { m.innerHTML = '<div class="td-done">Loading…</div>'; return; }
+    var n = d.calls.length + d.replies.filter(function (t) { return !(S.drafts[t.id] && S.drafts[t.id].sent); }).length + d.lists.length + d.asks.length;
+    var h = '<div class="td-head">' + (n ? n + (n === 1 ? " thing needs you" : " things need you") : "You're clear") + '</div>';
+    h += '<div class="td-sub">' + (d.working.length ? "Bella is working on " + d.working.length + (d.working.length === 1 ? " task" : " tasks") + "." : "Tell Bella what to work on below.") + '</div>';
+    d.calls.forEach(function (c) {
+      h += '<div class="td-card hot"><div class="td-k">Urgent call · first tap takes it</div><div class="td-name">' + e(c.name) + '</div><div class="td-meta">#' + e(c.job_id) + (c.why ? " · " + e(c.why) : "") + '</div>' +
+        '<div class="td-btns"><a class="call" href="/reply-bot/claim/' + c.id + '">I\'ll call</a></div></div>';
+    });
+    d.replies.forEach(function (t) { h += replyCard(t); });
+    d.lists.forEach(function (j) {
+      h += '<div class="td-card"><div class="td-k">Review list</div><div class="td-name">' + e(j.title) + '</div><div class="td-meta">' + e(j.client || "") + '</div>' +
+        '<div class="td-quote"><b>' + j.pending + '</b> new ' + (j.pending === 1 ? "person" : "people") + ' to approve or skip</div><div class="td-btns"><button class="go" onclick="openReview(' + j.jobId + ')">Review</button></div></div>';
+    });
+    d.asks.forEach(function (a) {
+      h += '<div class="td-card"><div class="td-k">Bella has a question</div><div class="td-quote">' + e((a.note || "").replace(/^Needs you:\s*/, "")) + '</div>' +
+        '<div class="td-meta">' + e((a.mustHaves || "").slice(0, 120)) + '</div></div>';
+    });
+    d.jobs.forEach(function (j) {
+      h += '<div class="td-card"><div class="td-k">Open job · Bella hasn\'t started</div><div class="td-name">' + e(j.title) + '</div><div class="td-meta">#' + j.id + " · " + e(j.client_name || "") + (j.type === 1 || j.type === 2 ? " · urgent" : "") + '</div>' +
+        '<div class="td-btns"><button class="go" onclick="TD.start(' + j.id + ',this)">Start Bella on this job</button></div></div>';
+    });
+    if (!n && !d.jobs.length) h += '<div class="td-done">Nothing waiting on you. Bella will ping you when someone replies.</div>';
+    h += '<div class="td-ask"><input id="td-ask" placeholder="Tell Bella… e.g. find HB analysts for #458" onkeydown="if(event.key===\'Enter\')TD.ask()"><button onclick="TD.ask()">Send</button></div>';
+    var keep = {}; d.replies.forEach(function (t) { var el = document.getElementById("td-t-" + t.id); if (el) keep[t.id] = el.value; });
+    m.innerHTML = h;
+    Object.keys(keep).forEach(function (id) { var el = document.getElementById("td-t-" + id); if (el) el.value = keep[id]; });
+  }
+
+  window.TD = {
+    render: async function () { css(); if (!S.data) paint(); await load(); paint(); },
+    redo: function (id) { draft(id, true); paint(); },
+    send: function (id) {
+      var d = S.drafts[id], ta = document.getElementById("td-t-" + id), b = document.getElementById("td-s-" + id);
+      if (!d || !ta || !ta.value.trim()) return;
+      var t = S.data.replies.find(function (x) { return x.id === id; }) || {};
+      b.disabled = true; b.textContent = "Sending…";
+      apiFetch("reply-bot/send", { method: "POST", body: { chatId: d.chatId, text: ta.value.trim(), threadPk: id, name: t.name } })
+        .then(function () { d.sent = true; paint(); if (window.showToast) showToast("Sent to " + first(t.name)); })
+        .catch(function (err) { b.disabled = false; b.textContent = "Send"; if (window.showToast) showToast("Not sent: " + err.message, "error"); });
+    },
+    skip: function (id) {
+      apiFetch("reply-desk/" + id + "/close", { method: "POST", body: { closed: true } }).then(function () {
+        S.data.replies = S.data.replies.filter(function (t) { return t.id !== id; }); paint();
+      });
+    },
+    start: function (id, btn) {
+      btn.disabled = true; btn.textContent = "Starting…";
+      apiFetch("sourcing/" + id + "/find", { method: "POST", body: {} }).then(function () {
+        S.data.jobs = S.data.jobs.filter(function (j) { return j.id !== id; }); if (window.showToast) showToast("Bella's on it"); load().then(paint);
+      }).catch(function (err) { btn.disabled = false; btn.textContent = "Start Bella on this job"; if (window.showToast) showToast(err.message, "error"); });
+    },
+    ask: function () {
+      var el = document.getElementById("td-ask"); var v = (el && el.value || "").trim(); if (!v) return;
+      apiFetch("bella-tasks", { method: "POST", body: { text: v } }).then(function () { el.value = ""; if (window.showToast) showToast("Bella's on it"); load().then(paint); })
+        .catch(function (err) { if (window.showToast) showToast("Didn't send: " + err.message, "error"); });
+    },
+  };
+  if (window.tab === "home") window.TD.render(); // boot ran before this file loaded
+})();

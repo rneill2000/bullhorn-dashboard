@@ -586,6 +586,14 @@ module.exports = function registerReplyBot(app, deps) {
     } catch (e) { res.status(502).json({ error: e.message }); }
   });
 
+  // Urgent calls nobody has claimed yet (last 24h) for the Today screen.
+  app.get("/api/reply-bot/calls", async function (req, res) {
+    try {
+      await ready();
+      res.json({ calls: await db.getAll("SELECT id, name, job_id, why, created_at FROM reply_bot_log WHERE action = 'call_alert' AND claimed_by IS NULL AND created_at > NOW() - INTERVAL '24 hours' ORDER BY created_at") });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+
   app.get("/api/reply-bot/status", async function (req, res) {
     try {
       await ready();

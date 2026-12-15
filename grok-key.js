@@ -10,7 +10,7 @@ const ALLOWED = [
   ["GET", /^\/api\/reply-desk\/\d+$/],
   ["POST", /^\/api\/reply-bot\/draft$/],
   ["POST", /^\/api\/reply-bot\/send$/],
-  ["GET", /^\/api\/reply-bot\/(status|review)$/],
+  ["GET", /^\/api\/reply-bot\/(status|review|calls)$/],
   ["POST", /^\/api\/reply-desk\/ingest$/],
   ["GET", /^\/api\/sourcing-requests$/],
   ["POST", /^\/api\/bella-tasks$/],
