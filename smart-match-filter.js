@@ -5,6 +5,7 @@
 
 const DAY_MS = 86400000;
 const DEFAULT_GRACE_DAYS = 14;
+const STALE_DAYS = 90;   // a "free since" date older than this is probably out of date
 const NEVER_CONTACT_STATUSES = ["dnu", "do not use", "do not contact"];
 
 // Anura never staffs trainers or go-live surge. Judged on the current title and
@@ -22,7 +23,7 @@ const TRAINER_ABBREV = /\b(CTs?|PTs?|ATs?|ATE)\b/;
 // What Anura does staff: analysts (build), project/program managers, implementation
 // and application leadership. Anything else in the title is not a fit.
 const ALLOWED_ROLE = new RegExp([
-  "analyst", "\\bbuild", "architect",
+  "analyst", "\\bbuild", "architect", "\\bconsultant\\b", "\\bspecialist\\b",
   "project", "program", "\\bPg?Ms?\\b", "\\bPMO\\b", "\\bPMP\\b", "implementation",
   "\\b(application|applications|apps|IS|IT|EHR|EMR|Epic|clinical|ancillary|systems?|informatics|integration)\\b[^|]{0,40}\\b(manager|director|lead|executive)\\b",
   "\\b(manager|director|lead|executive)\\b[^|]{0,40}\\b(application|applications|apps|IS|IT|EHR|EMR|Epic|clinical systems|ancillary|informatics|integration)\\b",
@@ -44,6 +45,9 @@ const PM_PERSON = new RegExp([
   "project", "program", "\\bPg?Ms?\\b", "\\bPMO\\b", "\\bPMP\\b", "implementation (manager|lead|director|executive)",
   "\\b(director|manager|executive|vp|vice president|cio|cmio)\\b",
 ].join("|"), "i");
+
+// Someone whose title says hands-on analyst work.
+const ANALYST_PERSON = /analyst|\bbuild|builder|\bconsultant\b|specialist|architect|engineer\b.*epic|epic.*engineer/i;
 
 function roleFit(c) {
   const text = [c.title, c.preferredRole].filter(Boolean).join(" | ");
@@ -86,7 +90,7 @@ function applyJobFilters(candidates, opts) {
   const grace = (o.graceDays == null ? DEFAULT_GRACE_DAYS : o.graceDays) * DAY_MS;
   const kept = [];
   const excluded = [];
-  const counts = { onJob: 0, availableTooLate: 0, doNotContact: 0, trainerOrGoLive: 0, notAnalystOrPm: 0, analystForPmRole: 0, unknownAvailability: 0 };
+  const counts = { onJob: 0, availableTooLate: 0, doNotContact: 0, trainerOrGoLive: 0, notAnalystOrPm: 0, analystForPmRole: 0, pmForAnalystRole: 0, staleAvailability: 0, unknownAvailability: 0 };
   const wants = jobRoleType(o.jobTitle);
 
   (candidates || []).forEach(function (c) {
@@ -116,6 +120,14 @@ function applyJobFilters(candidates, opts) {
         return;
       }
     }
+    if (wants === "analyst" && fit === "fit") {
+      const t2 = [c.title, c.preferredRole].filter(Boolean).join(" | ");
+      if (!ANALYST_PERSON.test(t2)) {
+        counts.pmForAnalystRole++;
+        excluded.push(Object.assign({}, c, { excludedReason: "Not an analyst (" + (c.title || c.preferredRole) + ")" }));
+        return;
+      }
+    }
     if (onJob.has(c.id)) {
       counts.onJob++;
       excluded.push(Object.assign({}, c, { excludedReason: "Already on this job (" + onJob.get(c.id) + ")" }));
@@ -130,6 +142,12 @@ function applyJobFilters(candidates, opts) {
       return;
     }
     const row = Object.assign({}, c);
+    const nowMs = o.nowMs || Date.now();
+    if (avail && avail < nowMs - STALE_DAYS * DAY_MS) {
+      counts.staleAvailability++;
+      row.availabilityStale = true;
+      row.matchFactors = (row.matchFactors || []).concat(["⚠️ Availability date " + fmtDate(avail) + " is old — they may have been placed since; confirm"]);
+    }
     if (fit === "unknown") {
       row.matchFactors = (row.matchFactors || []).concat(["❓ Title too vague in Bullhorn — confirm analyst/PM role"]);
     }

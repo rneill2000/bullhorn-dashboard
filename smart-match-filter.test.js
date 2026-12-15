@@ -93,6 +93,7 @@ test("only analysts, PMs, program managers and application leadership fit", func
     "Epic Beaker Analyst", "Beaker/Aura/Integration PM", "Epic PM/PgM/Director",
     "Senior Implementation Program Manager", "Ancillary and Integration Applications Manager",
     "Director Clinical AND Ancillary Applications", "Epic Applications Team Lead", "IS Project Manager",
+    "Senior Epic Consultant Hospital Billing", "HB Consultant",
   ].forEach(function (t) { assert.equal(roleFit({ title: t }), "fit", t); });
   [
     "Case Manager Community Support", "Account Manager", "Medical Technologist Laboratory Manager",
@@ -100,7 +101,7 @@ test("only analysts, PMs, program managers and application leadership fit", func
   ].forEach(function (t) { assert.equal(roleFit({ title: t }), "no", t); });
   assert.equal(roleFit({ title: "" }), "unknown");
   assert.equal(roleFit({ title: "Director" }), "unknown");
-  assert.equal(roleFit({ title: "Senior Consultant" }), "unknown");
+  assert.equal(roleFit({ title: "Senior Consultant" }), "fit"); // consultants count as analyst-type
 });
 
 test("no title: kept, flagged to confirm role", function () {
@@ -136,4 +137,24 @@ test("a PM job drops analysts but keeps PMs and analyst-PM hybrids", function ()
 test("an analyst job keeps analysts", function () {
   const r = applyJobFilters([cand(1, { title: "Epic Beaker Lead Analyst" })], { startMs: START, jobTitle: "Epic Beaker Analyst" });
   assert.equal(r.kept.length, 1);
+});
+
+test("an analyst job drops PMs and product people, keeps consultants", function () {
+  const people = [
+    cand(1, { title: "Senior Epic Consultant Hospital Billing" }),
+    cand(2, { title: "Project Manager" }),
+    cand(3, { title: "HB Analyst" }),
+    cand(4, { title: "IT Manager Community Connect" }),
+    cand(5, { title: "Epic Claims Analyst/PM/Manager" }),
+  ];
+  const r = applyJobFilters(people, { startMs: START, jobTitle: "HB Analyst" });
+  assert.deepEqual(r.kept.map(c => c.id), [1, 3, 5]);
+  assert.equal(r.counts.pmForAnalystRole, 2);
+});
+
+test("an old 'available since' date is flagged, not trusted", function () {
+  const r = applyJobFilters([cand(1, { availMs: Date.UTC(2026, 4, 4) })], { startMs: START, nowMs: Date.UTC(2026, 11, 15) });
+  assert.equal(r.kept.length, 1);
+  assert.ok(r.kept[0].availabilityStale);
+  assert.equal(r.counts.staleAvailability, 1);
 });
