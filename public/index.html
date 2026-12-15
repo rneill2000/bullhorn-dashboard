@@ -6297,6 +6297,23 @@ function renderSmartMatchResults(r){
   h+='<div style="font-size:12px;color:#64748b;margin-top:2px">Matching on: <strong>'+esc(matchDesc.join(" • ")||"general match")+'</strong></div></div>';
   h+='<div style="font-size:13px;color:#176087;font-weight:600">'+r.totalMatched+' candidate'+(r.totalMatched!==1?'s':'')+' matched</div>';
   h+='</div>';
+  var xc=r.excludedCounts||{};
+  var xparts=[];
+  if(xc.onJob) xparts.push(xc.onJob+' already on this job');
+  if(xc.availableTooLate) xparts.push(xc.availableTooLate+' free only after the '+(r.startDate?new Date(r.startDate).toLocaleDateString('en-US',{timeZone:'America/New_York'})+' start':'start'));
+  if(xc.doNotContact) xparts.push(xc.doNotContact+' DNU');
+  if(xparts.length||xc.unknownAvailability){
+    h+='<div style="margin-top:8px;padding:6px 12px;border-radius:6px;background:#fff7ed;border:1px solid #fed7aa;font-size:12px;color:#9a3412">';
+    if(xparts.length) h+='Removed: '+esc(xparts.join(' \u2022 '))+'. ';
+    if(xc.unknownAvailability) h+='<strong>'+xc.unknownAvailability+'</strong> kept with no availability date \u2014 confirm before submitting.';
+    if(r.excluded&&r.excluded.length){
+      h+=' <a href="#" onclick="var e=document.getElementById(\'sm-excluded\');e.style.display=e.style.display===\'none\'?\'block\':\'none\';return false" style="color:#9a3412;text-decoration:underline">Show who</a>';
+      h+='<div id="sm-excluded" style="display:none;margin-top:6px">';
+      r.excluded.forEach(function(x){ h+='<div>'+esc(x.firstName+' '+x.lastName)+' \u2014 '+esc(x.reason)+'</div>'; });
+      h+='</div>';
+    }
+    h+='</div>';
+  }
   if (r.job.isLeadershipRole) {
     h+='<div style="margin-top:8px;padding:6px 12px;border-radius:6px;background:#f5f3ff;border:1px solid #ddd6fe;font-size:12px;color:#7c3aed;font-weight:500">👔 Leadership role detected — matching on role level, experience keywords, and profile depth in addition to certifications</div>';
   }
@@ -6324,7 +6341,7 @@ function renderSmartMatchResults(r){
     h+='<td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:#176087" title="'+esc(c.primaryCert)+'">'+esc(c.primaryCert||"\u2014")+'</td>';
     h+='<td style="font-size:12px">'+(c.preferredRole?'<span style="padding:2px 8px;border-radius:10px;background:#ede9fe;color:#7c3aed;font-size:11px;font-weight:600">'+esc(c.preferredRole)+'</span>':'<span class="muted">\u2014</span>')+'</td>';
     h+='<td>'+(c.grade?'<span class="fw600" style="color:'+(gc[c.grade]||"#64748b")+'">'+esc(c.grade)+'</span>':'<span class="muted">\u2014</span>')+'</td>';
-    h+='<td>'+(c.available&&c.available!=="\u2014"?'\uD83D\uDD52 '+esc(c.available):'<span class="muted">\u2014</span>')+'</td>';
+    h+='<td>'+(c.available&&c.available!=="\u2014"?'\uD83D\uDD52 '+esc(c.available):(c.availabilityUnknown?'<span style="color:#c2410c;font-weight:600">Confirm</span>':'<span class="muted">\u2014</span>'))+'</td>';
     // Why column — top 3 match factors
     var factors = (c.matchFactors || []).slice(0, 3);
     h+='<td style="font-size:11px;max-width:220px;line-height:1.4">';

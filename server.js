@@ -10,6 +10,7 @@
  */
 
 const express = require("express");
+const { applyJobFilters, realDate } = require("./smart-match-filter");
 const cors = require("cors");
 const path = require("path");
 const crypto = require("crypto");
@@ -4549,7 +4550,7 @@ app.get("/api/smart-match/:jobId", async (req, res) => {
 
     // 1. Get the job details (including full description)
     const jobData = await bhFetch(`entity/JobOrder/${jobId}`, {
-      fields: "id,title,customText1,customText2,customText3,customText4,customText5,customText6,customText7,description,publicDescription,employmentType,status,address",
+      fields: "id,title,customText1,customText2,customText3,customText4,customText5,customText6,customText7,description,publicDescription,employmentType,status,address,startDate",
     });
     const job = jobData.data || jobData;
 
@@ -4849,6 +4850,7 @@ app.get("/api/smart-match/:jobId", async (req, res) => {
         status: c.status || "",
         location: c.address ? [c.address.city, c.address.state].filter(Boolean).join(", ") : "",
         available: smAvailDate ? new Date(smAvailDate).toLocaleDateString() : "—",
+        availMs: smAvailDate,
         email: c.email || "",
         phone: c.phone || "",
         score: totalScore,
@@ -4865,9 +4867,22 @@ app.get("/api/smart-match/:jobId", async (req, res) => {
       };
     });
 
+    // Hard filters: already on this job, free only after the start, DNU (smart-match-filter.js)
+    var onJob = new Map();
+    try {
+      var subs = await bhFetchAll("query/JobSubmission", {
+        where: "isDeleted=false AND jobOrder.id=" + Number(jobId),
+        fields: "id,candidate(id),status",
+      });
+      (subs.data || []).forEach(function (s) { if (s.candidate) onJob.set(s.candidate.id, s.status || "on job"); });
+    } catch (e) {
+      console.error("[Smart Match] submissions lookup failed:", e.message);
+    }
+    var jobFilter = applyJobFilters(candidates, { startMs: job.startDate, onJob: onJob });
+
     // Filter out low scores — stricter for leadership roles to keep analysts out
     var minScore = isLeadershipRole ? 15 : 0;
-    var filtered = candidates.filter(function(c) { return c.score > minScore; });
+    var filtered = jobFilter.kept.filter(function(c) { return c.score > minScore; });
     // Sort by score descending
     filtered.sort((a, b) => b.score - a.score);
 
@@ -4880,6 +4895,11 @@ app.get("/api/smart-match/:jobId", async (req, res) => {
       },
       candidates: filtered.slice(0, 50),
       totalMatched: filtered.length,
+      startDate: realDate(job.startDate),
+      excludedCounts: jobFilter.counts,
+      excluded: jobFilter.excluded.filter(function (c) { return c.score > minScore; }).sort(function (a, b) { return b.score - a.score; }).slice(0, 50).map(function (c) {
+        return { id: c.id, firstName: c.firstName, lastName: c.lastName, title: c.title, score: c.score, reason: c.excludedReason };
+      }),
     });
   } catch (e) {
     console.error("[Smart Match]", e.message);
