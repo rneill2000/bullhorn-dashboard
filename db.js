@@ -3384,6 +3384,8 @@ async function dbGetSourcingReviewSummary() {
                 SELECT 1 FROM submissions sub WHERE sub.job_id = s.job_id AND sub.candidate_id = s.candidate_id
                   AND s.candidate_id IS NOT NULL AND COALESCE(sub.is_deleted,false)=false)) AS on_job
        FROM sourcing_candidates s
+       -- Only pipelines built with the overlap check; older team boards never went through review
+       WHERE s.overlap_status IS NOT NULL
      ) sc LEFT JOIN jobs j ON j.id = sc.job_id
      GROUP BY sc.job_id, j.title, j.client_name
      HAVING COUNT(*) FILTER (WHERE COALESCE(sc.review_status,'pending')='pending' AND NOT on_job) > 0
