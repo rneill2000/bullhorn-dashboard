@@ -20,13 +20,21 @@ function textOf(c) {
     a.summary, (a.concerns || []).join(" "), (a.strengths || []).join(" ")].filter(Boolean).join("\n");
 }
 
+/** Anura only works with Epic-certified consultants. Only judged when we have their full profile text. */
+function notCertified(c) {
+  const t = String((c && c.profileText) || "");
+  if (t.length < 300) return null; // too little to judge
+  return /\b(epic)\b[\s\S]{0,80}\bcertif|\bcertif(ied|ication)\b[\s\S]{0,80}\b(epic|resolute|ambulatory|inpatient|cadence|prelude|willow|beaker|optime|anesthesia|radiant|cupid|beacon|clarity|caboodle|bridges|tapestry|hb|pb|him)\b/i.test(t)
+    ? null : "no Epic certification on profile";
+}
+
 /** Returns the reason a person is out, or null. */
 function hardExclude(c) {
   const t = textOf(c || {});
   // "Credentialed" also shows up in phrases about OTHER people ("trained by credentialed trainers"):
   // only exclude when it's about them, i.e. it's in their own titles/profile, not our read's concerns.
   for (const r of RULES) if (r.re.test(t)) return r.why;
-  return null;
+  return notCertified(c);
 }
 
-module.exports = { hardExclude: hardExclude, RULES: RULES };
+module.exports = { hardExclude: hardExclude, notCertified: notCertified, RULES: RULES };

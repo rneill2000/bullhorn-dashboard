@@ -116,7 +116,7 @@ function systemPrompt() {
     "Voice: short, warm, direct, plain. 1-4 sentences. No emojis, no exclamation stacks, no corporate filler, no em dashes. Never 'if the timing works for you'. Sign nothing.",
     "Goal: get them off LinkedIn and onto a call fast. Every reply moves one step:",
     "FIT FIRST. Before asking for anything, judge whether THEY fit THIS role from their titles and our notes, like a senior Epic recruiter: what is their main application (the one their current title names first and where their years went)? Have they done hands-on build in the role's application recently, or do they only hold the credential? A credential is not build experience. An HIM/Gallery analyst who is also credentialed in HB is not an HB build analyst. Trainers, go-live support and credentialed trainers are not analysts.",
-    "Anyone credentialed (Epic trainer credential, 'Credentialed in ...'), any trainer, at-the-elbow or go-live support person is fit=no, always.",
+    "Anyone credentialed (Epic trainer credential, 'Credentialed in ...'), any trainer, at-the-elbow or go-live support person is fit=no, always. We only work with Epic-certified consultants: no Epic certification on their profile means fit=no. Use their LIVE LINKEDIN PROFILE below as the source of truth over our older notes.",
     "If they fit (fit=yes): follow the steps below. If they don't (fit=no): we don't pursue them. Never ask for their email/cell, never send the scheduling link, never imply they're being considered. One or two short sentences: thank them, and ask if anyone in their Epic network with deep <the role's application> build comes to mind. That's the last message unless they send a referral. If you can't tell (fit=unclear): action=escalate, why='fit unclear: <one line>', still draft the fit=yes version.",
     "(1) First reply from them, no email/cell yet -> thank them, answer any question briefly from the job facts only, and ask for the best email and cell to send details and connect. Nothing else.",
     "(2) We have their email or cell and the role is NOT urgent -> thank them and send the intro-call link so they can grab a time: " + CALENDLY,
@@ -142,6 +142,7 @@ function userPrompt(ctx) {
   const c = ctx.contact || {};
   lines.push("CONTACT WE HAVE: email " + (c.email || "none") + ", cell " + (c.phone || "none"));
   if (ctx.notes) lines.push("WHAT WE KNOW ABOUT THEM:\n" + ctx.notes);
+  if (ctx.profileText) lines.push("LIVE LINKEDIN PROFILE (source of truth):\n" + String(ctx.profileText).slice(0, 6000));
   lines.push("THREAD (oldest first):");
   for (const m of ctx.messages.slice(-14)) lines.push((m.fromUs ? "US: " : "THEM: ") + String(m.text || "").slice(0, 1500));
   lines.push("Write our next message.");
@@ -199,6 +200,45 @@ async function chatMessages(chatId) {
 async function chatInfo(chatId) {
   try { return await uni("/" + UNI_ACC() + "/chats/" + encodeURIComponent(chatId)); } catch (e) { return null; }
 }
+/** The other person in a 1:1 chat, then their full LinkedIn profile as plain text. */
+async function otherUserId(chatId) {
+  for (const path of ["/chats/" + encodeURIComponent(chatId) + "/participants", "/chats/" + encodeURIComponent(chatId)]) {
+    try {
+      const j = await uni("/" + UNI_ACC() + path);
+      const list = items(j).length ? items(j) : (j.attendees || j.participants || []);
+      const other = list.find(function (a) { return !(a.is_self || a.self || a.is_me || a.is_account_owner); });
+      const id = other && (other.provider_id || other.user_id || other.id || other.public_identifier);
+      if (id) return id;
+    } catch (e) { /* try the next shape */ }
+  }
+  return null;
+}
+function flattenProfile(p) {
+  if (!p) return "";
+  const out = [];
+  const push = function (v) { if (v != null && String(v).trim()) out.push(String(v).trim()); };
+  push(p.headline); push(p.summary || p.about);
+  (p.work_experience || p.experience || p.experiences || []).forEach(function (e) {
+    push([e.position || e.title, e.company || e.company_name, [e.start, e.end].filter(Boolean).join("-"), e.description].filter(Boolean).join(" | "));
+  });
+  (p.certifications || []).forEach(function (c) { push("Certification: " + [c.name, c.organization || c.authority].filter(Boolean).join(" - ")); });
+  (p.skills || []).slice(0, 40).forEach(function (k) { push("Skill: " + (k.name || k)); });
+  const text = out.join("\n");
+  return text.length > 200 ? text : JSON.stringify(p).slice(0, 12000);
+}
+async function liveProfile(db, chatId) {
+  const cached = await db.getOne("SELECT text FROM reply_bot_profiles WHERE chat_id = $1 AND fetched_at > NOW() - INTERVAL '7 days'", [chatId]).catch(function () { return null; });
+  if (cached) return cached.text;
+  const uid = await otherUserId(chatId);
+  if (!uid) return "";
+  let p = null;
+  try { p = await uni("/" + UNI_ACC() + "/users/" + encodeURIComponent(uid) + "?with_sections=linkedin_*"); }
+  catch (e) { try { p = await uni("/" + UNI_ACC() + "/users/" + encodeURIComponent(uid)); } catch (e2) { return ""; } }
+  const text = flattenProfile(p).slice(0, 12000);
+  await db.query("INSERT INTO reply_bot_profiles (chat_id, user_id, text, fetched_at) VALUES ($1,$2,$3,NOW()) ON CONFLICT (chat_id) DO UPDATE SET user_id=EXCLUDED.user_id, text=EXCLUDED.text, fetched_at=NOW()", [chatId, uid, text]).catch(function () {});
+  return text;
+}
+
 async function sendChat(chatId, text) {
   return uni("/" + UNI_ACC() + "/chats/" + encodeURIComponent(chatId) + "/messages/send", { method: "POST", body: JSON.stringify({ text: text }) });
 }
@@ -262,6 +302,7 @@ module.exports = function registerReplyBot(app, deps) {
       await db.query(`CREATE TABLE IF NOT EXISTS reply_bot_metrics (
         id SERIAL PRIMARY KEY, chat_id TEXT, received_at TIMESTAMPTZ, their_msg_at TIMESTAMPTZ, decided_at TIMESTAMPTZ,
         sent_at TIMESTAMPTZ, action TEXT, ai_ms INTEGER, input_tokens INTEGER, output_tokens INTEGER, model TEXT)`);
+      await db.query(`CREATE TABLE IF NOT EXISTS reply_bot_profiles (chat_id TEXT PRIMARY KEY, user_id TEXT, text TEXT, fetched_at TIMESTAMPTZ)`);
       await db.query(`CREATE TABLE IF NOT EXISTS reply_bot_sent (provider_message_id TEXT PRIMARY KEY, chat_id TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`);
     })().catch(function (e) { schema = null; throw e; });
     return schema;
@@ -291,9 +332,10 @@ module.exports = function registerReplyBot(app, deps) {
       notes = [row.cand_title && "Headline: " + row.cand_title, roles && "Current roles: " + roles, ai.verdict && "Sourcing verdict: " + ai.verdict,
         ai.summary, ai.lastInApp && "Last hands-on in role's app: " + ai.lastInApp, (ai.concerns || []).length && "Concerns: " + ai.concerns.join("; "), row.review_note && "Rachel's note: " + row.review_note].filter(Boolean).join("\n");
     }
-    const excluded = row ? sourcingRules.hardExclude({ cand_title: row.cand_title, current_roles: row.current_roles, ai_read: row.ai_read }) : null;
+    const profileText = await liveProfile(db, chatId);
+    const excluded = sourcingRules.hardExclude({ cand_title: row && row.cand_title, current_roles: row && row.current_roles, ai_read: row && row.ai_read, profileText: profileText });
     if (excluded) notes = "HARD NO: " + excluded + ". fit=no.\n" + notes;
-    return { name: name, messages: messages, job: job, notes: notes, contact: extractContact(messages), excluded: excluded };
+    return { name: name, messages: messages, job: job, notes: notes, profileText: profileText, contact: extractContact(messages), excluded: excluded };
   }
 
   const BASE = function () { return process.env.BASE_URL || "https://dashboard.anuraconnect.com"; };
@@ -477,6 +519,52 @@ module.exports = function registerReplyBot(app, deps) {
       res.json({ days: days, mode: MODE(), model: process.env.REPLY_BOT_MODEL || "claude-sonnet-5-5", replies: m, escalationReasons: why, urgentCalls: calls,
         cost: { aiUsd: Math.round(aiCost * 100) / 100, perDraftUsd: m.drafts ? Math.round(aiCost / m.drafts * 1000) / 1000 : 0, unipileUsdMonth: 55 } });
     } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+
+  // Reply Desk thread -> Unipile chat. Bot-made threads already use the chat id; older ones match by name.
+  async function chatForThread(pk) {
+    const t = await db.getOne("SELECT id, thread_id, name FROM reply_desk_threads WHERE id = $1", [pk]);
+    if (!t) throw new Error("thread not found");
+    if (/^RECRUITER_|^[A-Za-z0-9_-]{20,}$/.test(t.thread_id || "") && !/\//.test(t.thread_id)) {
+      try { await uni("/" + UNI_ACC() + "/chats/" + encodeURIComponent(t.thread_id) + "/messages?limit=1"); return { chatId: t.thread_id, thread: t }; } catch (e) { /* not a Unipile id */ }
+    }
+    const want = cleanName(t.name).toLowerCase();
+    for (const inbox of ["RECRUITER_PRIMARY", "CLASSIC_PRIMARY"]) {
+      const chats = items(await uni("/" + UNI_ACC() + "/inboxes/" + inbox + "/chats?limit=50").catch(function () { return {}; }));
+      const hit = chats.find(function (c) { return cleanName(c.name || c.title).toLowerCase() === want; });
+      if (hit) return { chatId: hit.id, thread: t };
+    }
+    throw new Error("Couldn't find " + t.name + " in your LinkedIn inboxes");
+  }
+
+  app.post("/api/reply-bot/draft", async function (req, res) {
+    try {
+      await ready();
+      const f = await chatForThread(Number(req.body && req.body.threadPk));
+      const ctx = await context(f.chatId, { chatId: f.chatId, senderName: f.thread.name });
+      const candidateText = ctx.messages.slice(-4).filter(function (m) { return !m.fromUs; }).map(function (m) { return m.text; }).join("\n");
+      const clients = deps.getClients ? await deps.getClients().catch(function () { return []; }) : [];
+      const ai = await askClaude(ctx);
+      const d = decide({ mode: "auto", ai: ai, candidateText: candidateText, clients: clients, messages: ctx.messages, job: ctx.job, contact: ctx.contact, excluded: ctx.excluded });
+      await db.query("INSERT INTO reply_bot_log (chat_id,name,candidate_text,draft,action,why,category) VALUES ($1,$2,$3,$4,'drafted',$5,$6)", [f.chatId, ctx.name, candidateText, ai.reply, d.why.join("; "), ai.category]).catch(function () {});
+      res.json({ chatId: f.chatId, draft: ai.reply || "", fit: ctx.excluded ? "no" : ai.fit, fitWhy: ctx.excluded || ai.fitWhy || "", flags: d.why.filter(function (w) { return w !== "draft mode"; }), job: ctx.job && { id: ctx.job.id, title: ctx.job.title } });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+
+  // Rachel taps Send: her approved words go out from her seat. Logged as hers, not the bot's.
+  app.post("/api/reply-bot/send", async function (req, res) {
+    try {
+      await ready();
+      const b = req.body || {};
+      const text = String(b.text || "").trim();
+      if (!b.chatId || !text) return res.status(400).json({ error: "chatId and text required" });
+      if (text.length > 1900) return res.status(400).json({ error: "Too long for LinkedIn" });
+      await sendChat(b.chatId, text);
+      const u = deps.getUser ? deps.getUser(req) : null;
+      await db.query("INSERT INTO reply_bot_log (chat_id,name,draft,action,why) VALUES ($1,$2,$3,'sent_by_rachel',$4)", [b.chatId, b.name || null, text, (u && (u.name || u.email)) || "dashboard"]).catch(function () {});
+      if (b.threadPk) await db.query("UPDATE reply_desk_threads SET last_sender=$2, last_text=$3, last_at=NOW(), column_key='waiting', reason=NULL, updated_at=NOW() WHERE id=$1", [Number(b.threadPk), OWNER_NAME, text.slice(0, 500)]).catch(function () {});
+      res.json({ ok: true });
+    } catch (e) { res.status(502).json({ error: e.message }); }
   });
 
   app.get("/api/reply-bot/status", async function (req, res) {
