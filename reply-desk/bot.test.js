@@ -73,9 +73,10 @@ test("pulls email and cell from their messages, not ours", function () {
   assert.deepStrictEqual(bot.extractContact([them("call 608.555.0142")]), { email: null, phone: "608.555.0142" });
 });
 
-test("urgent or hot role with a cell means call now; normal role doesn't", function () {
+test("urgent or hot role: team call only after they say they can talk today", function () {
   const msgs = [them("608-555-0142")];
-  const base = { mode: "auto", ai: routine, candidateText: "608-555-0142", clients: [], messages: msgs, contact: { phone: "608-555-0142" } };
+  assert.strictEqual(bot.decide({ mode: "auto", ai: routine, candidateText: "x", clients: [], messages: msgs, job: { id: 1, type: 1 }, contact: { phone: "608-555-0142" } }).callNow, false);
+  const base = { mode: "auto", ai: Object.assign({}, routine, { availableToday: true }), candidateText: "608-555-0142", clients: [], messages: msgs, contact: { phone: "608-555-0142" } };
   assert.strictEqual(bot.decide(Object.assign({ job: { id: 1, type: 1 } }, base)).callNow, true);
   assert.strictEqual(bot.decide(Object.assign({ job: { id: 1, type: 2 } }, base)).callNow, true);
   assert.strictEqual(bot.decide(Object.assign({ job: { id: 1, type: 3 } }, base)).callNow, false);

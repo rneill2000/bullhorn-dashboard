@@ -90,7 +90,8 @@ function decide(opts) {
   const last = (opts.messages || [])[(opts.messages || []).length - 1];
   if (last && last.fromUs) why.push("we already sent the last message");
   const contact = opts.contact || {};
-  const callNow = isUrgent(opts.job) && !!contact.phone;
+  // Team gets the call only once they've said they can talk today.
+  const callNow = isUrgent(opts.job) && !!contact.phone && ai.availableToday === true;
   return { send: why.length === 0, why: why, callNow: callNow };
 }
 
@@ -101,11 +102,11 @@ function systemPrompt() {
     "Goal: get them off LinkedIn and onto a call fast. Every reply moves one step:",
     "(1) First reply from them, no email/cell yet -> thank them, answer any question briefly from the job facts only, and ask for the best email and cell to send details and connect. Nothing else.",
     "(2) We have their email or cell and the role is NOT urgent -> thank them and send the intro-call link so they can grab a time: " + CALENDLY,
-    "(3) We have their cell and the role IS urgent -> do NOT send the link; say someone from our team will give them a call shortly (today) and ask if there is a better time window. Never promise a specific minute or name who will call.",
+    "(3) Role IS urgent and we have their cell -> do NOT send the link. Ask if they'd be available to chat today, and what time works. When they say yes (with or without a time), confirm someone from our team will call them today (at that time if given). If they can't today, ask for the soonest time that works. Never name who will call.",
     "(4) They are not available or say no -> gracious one line, ask if anyone in their Epic network comes to mind (we pay a referral bonus; never say the amount); if they sound like a strong analyst, add the intro-call link for future roles.",
     "(5) They ask about the role after the link is sent -> answer briefly from the job facts and point back to the call.",
     "Never: discuss pay, rates or splits (say Rachel will cover details on a quick call); confirm a client name unless the job facts include it and the candidate already knows it; promise an interview or submittal; invent job facts; ask outright 'are you interested in this role'.",
-    "Return ONLY JSON: {\"action\":\"send\"|\"escalate\",\"reply\":\"...\",\"category\":\"answer_question|screen|resume_ask|referral_ask|calendly|close|other\",\"qualified\":true|false,\"why\":\"one short line\"}.",
+    "Return ONLY JSON: {\"action\":\"send\"|\"escalate\",\"reply\":\"...\",\"category\":\"contact_ask|today_ask|call_confirm|answer_question|referral_ask|calendly|close|other\",\"qualified\":true|false,\"availableToday\":true|false|null,\"callTime\":\"their stated time today, or empty\",\"why\":\"one short line\"}. availableToday is true only if THEY said they can talk today.",
     "Use action=escalate when: they look like a real fit (also set qualified=true), they ask about pay/rate/contract terms/interviews, they mention a current employer that may be a client, they are upset, the message is not about recruiting, or you are not sure. Still write the best draft for Rachel.",
   ].join("\n");
 }
@@ -241,11 +242,11 @@ module.exports = function registerReplyBot(app, deps) {
   async function callAlert(id, ctx, lastThem, isRetry) {
     const claim = BASE() + "/reply-bot/claim/" + id;
     const head = (isRetry ? "STILL UNCLAIMED: " : "URGENT CALL: ") + ctx.name;
-    const body = "Role #" + ctx.job.id + " " + (ctx.job.title || "") + "\nCell: " + ctx.contact.phone + (ctx.contact.email ? "\nEmail: " + ctx.contact.email : "") +
+    const body = "Role #" + ctx.job.id + " " + (ctx.job.title || "") + "\nAvailable today" + (ctx.callTime ? ": " + ctx.callTime : "") + "\nCell: " + ctx.contact.phone + (ctx.contact.email ? "\nEmail: " + ctx.contact.email : "") +
       "\n\nThey said: \"" + String(lastThem ? lastThem.text : "").slice(0, 300) + "\"" + (ctx.notes ? "\n\nNotes: " + ctx.notes.slice(0, 400) : "") +
       "\n\nI've got it (first tap owns the call): " + claim;
     // First alert goes to the whole team; the retry goes to Rachel only.
-    await notifyRachel(head, body, { team: !isRetry, sms: head + " " + ctx.contact.phone + " (#" + ctx.job.id + "). Tap to take it: " + claim });
+    await notifyRachel(head, body, { team: !isRetry, sms: head + (ctx.callTime ? " @ " + ctx.callTime : " today") + " " + ctx.contact.phone + " (#" + ctx.job.id + "). Tap to take it: " + claim });
     if (!isRetry) setTimeout(async function () {
       try {
         const r = await db.getOne("SELECT claimed_by FROM reply_bot_log WHERE id = $1", [id]);
@@ -261,7 +262,7 @@ module.exports = function registerReplyBot(app, deps) {
       const u = deps.getUser ? deps.getUser(req) : null;
       const who = (u && (u.name || u.email)) || "someone";
       const r = await db.getOne("UPDATE reply_bot_log SET claimed_by = $2, claimed_at = NOW() WHERE id = $1 AND action = 'call_alert' AND claimed_by IS NULL RETURNING name, phone, email, job_id", [Number(req.params.id), who]);
-      const row = r || await db.getOne("SELECT name, phone, email, job_id, claimed_by FROM reply_bot_log WHERE id = $1", [Number(req.params.id)]);
+      const row = r || await db.getOne("SELECT name, phone, email, job_id, claimed_by, why FROM reply_bot_log WHERE id = $1", [Number(req.params.id)]);
       const esc = function (x) { return String(x == null ? "" : x).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
       if (!row) return res.status(404).send("Not found");
       const mine = !!r || row.claimed_by === who;
@@ -298,6 +299,7 @@ module.exports = function registerReplyBot(app, deps) {
         if (!already) {
           const row = await db.getOne("INSERT INTO reply_bot_log (chat_id,name,candidate_text,action,why,phone,email,job_id) VALUES ($1,$2,$3,'call_alert','urgent role',$4,$5,$6) RETURNING id",
             [chatId, ctx.name, candidateText, ctx.contact.phone, ctx.contact.email, ctx.job.id]);
+          ctx.callTime = ai.callTime || "";
           await callAlert(row.id, ctx, lastThem, false);
         }
       }
