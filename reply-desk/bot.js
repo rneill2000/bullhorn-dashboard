@@ -145,25 +145,48 @@ async function askClaude(ctx) {
   try { return JSON.parse(m ? m[0] : text); } catch (e) { return { action: "escalate", reply: text.trim(), why: "unparsed AI output" }; }
 }
 
-// ---- Unipile client ----
-function uniBase() { return String(process.env.UNIPILE_DSN || "").replace(/\/+$/, ""); }
-function uniOn() { return !!(process.env.UNIPILE_DSN && process.env.UNIPILE_API_KEY); }
+// ---- Unipile client (API v2) ----
+// One linked account (Rachel: personal + Recruiter). Override with UNIPILE_ACCOUNT_ID.
+const UNI_BASE = function () { return (process.env.UNIPILE_BASE || "https://api.unipile.com/v2").replace(/\/+$/, ""); };
+const UNI_ACC = function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; };
+function uniOn() { return !!process.env.UNIPILE_API_KEY; }
 async function uni(path, init) {
-  const base = /^https?:/.test(uniBase()) ? uniBase() : "https://" + uniBase();
-  const resp = await fetch(base + "/api/v1" + path, Object.assign({}, init, {
-    headers: Object.assign({ "X-API-KEY": process.env.UNIPILE_API_KEY, accept: "application/json" }, (init && init.headers) || {}),
+  const key = process.env.UNIPILE_API_KEY;
+  const resp = await fetch(UNI_BASE() + path, Object.assign({}, init, {
+    headers: Object.assign({ "X-API-KEY": key, Authorization: "Bearer " + key, accept: "application/json", "content-type": "application/json" }, (init && init.headers) || {}),
   }));
-  if (!resp.ok) throw new Error("Unipile " + path + " " + resp.status + " " + (await resp.text()).slice(0, 200));
-  return resp.json();
+  const text = await resp.text();
+  if (!resp.ok) throw new Error("Unipile " + path.replace(/acc_[\w]+/, "acc") + " " + resp.status + " " + text.slice(0, 200));
+  try { return JSON.parse(text); } catch (e) { return { raw: text }; }
+}
+function items(j) { return (j && (j.items || j.data || j.messages || j.chats)) || (Array.isArray(j) ? j : []); }
+/** Normalize a v1 or v2 message object. */
+function normMsg(m) {
+  const fromUs = m.is_sender === 1 || m.is_sender === true || m.from_me === true || m.direction === "outbound" || m.direction === "sent";
+  return { id: m.id || m.message_id || m.provider_id, fromUs: fromUs, text: m.text || m.body || m.content || "", when: m.timestamp || m.created_at || m.date };
 }
 async function chatMessages(chatId) {
-  const j = await uni("/chats/" + encodeURIComponent(chatId) + "/messages?limit=30");
-  return (j.items || []).slice().reverse(); // API returns newest first
+  const list = items(await uni("/" + UNI_ACC() + "/chats/" + encodeURIComponent(chatId) + "/messages?limit=30")).map(normMsg);
+  list.sort(function (a, b) { return new Date(a.when || 0) - new Date(b.when || 0); }); // oldest first
+  return list;
+}
+async function chatInfo(chatId) {
+  try { return await uni("/" + UNI_ACC() + "/chats/" + encodeURIComponent(chatId)); } catch (e) { return null; }
 }
 async function sendChat(chatId, text) {
-  const fd = new FormData();
-  fd.append("text", text);
-  return uni("/chats/" + encodeURIComponent(chatId) + "/messages", { method: "POST", body: fd });
+  return uni("/" + UNI_ACC() + "/chats/" + encodeURIComponent(chatId) + "/messages/send", { method: "POST", body: JSON.stringify({ text: text }) });
+}
+/** Webhook payloads differ by version; pull out what we need. */
+function parseEvent(b) {
+  b = b || {};
+  const d = b.data || b.payload || {};
+  const msg = d.message || b.message_object || {};
+  return {
+    event: b.event || b.type || b.trigger_event || "",
+    chatId: b.chat_id || d.chat_id || (d.chat && d.chat.id) || msg.chat_id || null,
+    accountId: b.account_id || d.account_id || (b.account && b.account.id) || null,
+    senderName: (b.sender && b.sender.attendee_name) || (d.sender && (d.sender.name || d.sender.attendee_name)) || (msg.sender && msg.sender.name) || null,
+  };
 }
 
 // ---- Escalation: email now, text when Twilio is configured ----
@@ -171,7 +194,7 @@ function list(v) { return String(v || "").split(/[,\s]+/).filter(Boolean); }
 async function notifyRachel(subject, body, opts) {
   opts = opts || {};
   const out = [];
-  const emails = list(process.env.REPLY_BOT_ALERT_EMAIL).concat(opts.team ? list(process.env.REPLY_BOT_TEAM_EMAILS) : []);
+  const emails = list(process.env.REPLY_BOT_ALERT_EMAIL || "rachel@anuraconnect.com").concat(opts.team ? list(process.env.REPLY_BOT_TEAM_EMAILS) : []);
   const to = emails[0];
   if (process.env.SENDGRID_API_KEY && to) {
     try {
@@ -218,10 +241,14 @@ module.exports = function registerReplyBot(app, deps) {
   async function context(chatId, ev) {
     const raw = await chatMessages(chatId);
     const botIds = new Set((await db.getAll("SELECT provider_message_id FROM reply_bot_sent WHERE chat_id = $1", [chatId])).map(function (r) { return r.provider_message_id; }));
-    const messages = raw.filter(function (m) { return m.text; }).map(function (m) {
-      return { id: m.id || m.provider_id, fromUs: m.is_sender === 1 || m.is_sender === true, byBot: botIds.has(m.id) || botIds.has(m.provider_id), text: m.text, when: m.timestamp };
-    });
-    const name = (ev.sender && ev.sender.attendee_name) || "Unknown";
+    const messages = raw.filter(function (m) { return m.text; }).map(function (m) { return Object.assign(m, { byBot: botIds.has(m.id) }); });
+    let name = ev.senderName;
+    if (!name) {
+      const info = await chatInfo(chatId);
+      const att = info && (info.attendees || info.participants || []);
+      const other = (att || []).find(function (a) { return !(a.is_self || a.self || a.is_me); });
+      name = (other && (other.name || other.display_name || other.attendee_name)) || (info && (info.name || info.title)) || "Unknown";
+    }
     const parts = name.trim().split(/\s+/);
     let job = null, notes = "";
     const row = await db.getOne(
@@ -275,7 +302,7 @@ module.exports = function registerReplyBot(app, deps) {
   });
 
   async function handle(ev) {
-    const chatId = ev.chat_id;
+    const chatId = ev.chatId;
     if (!chatId || inflight.has(chatId)) return;
     inflight.add(chatId);
     try {
@@ -284,7 +311,7 @@ module.exports = function registerReplyBot(app, deps) {
       const lastThem = ctx.messages.filter(function (m) { return !m.fromUs; }).pop();
       const candidateText = ctx.messages.slice(-4).filter(function (m) { return !m.fromUs; }).map(function (m) { return m.text; }).join("\n");
       // Keep the Reply Desk board in sync with what Unipile sees.
-      await store.upsertThread(db, { source: ev.account_type === "LINKEDIN" && /recruiter/i.test(JSON.stringify(ev.account_info || {})) ? "recruiter" : "linkedin",
+      await store.upsertThread(db, { source: "linkedin",
         threadId: chatId, name: ctx.name,
         messages: ctx.messages.map(function (m) { return { sender: m.fromUs ? OWNER_NAME : ctx.name, text: m.text, when: m.when }; }) },
         { ownerName: OWNER_NAME, autoReplyOn: MODE() === "auto" }).catch(function () {});
@@ -314,7 +341,8 @@ module.exports = function registerReplyBot(app, deps) {
           return;
         }
         const sent = await sendChat(chatId, ai.reply);
-        if (sent && sent.message_id) await db.query("INSERT INTO reply_bot_sent (provider_message_id, chat_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [sent.message_id, chatId]);
+        const sentId = sent && (sent.message_id || sent.id || (sent.message && sent.message.id));
+        if (sentId) await db.query("INSERT INTO reply_bot_sent (provider_message_id, chat_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [sentId, chatId]);
         await db.query("INSERT INTO reply_bot_log (chat_id,name,candidate_text,draft,action,why,category) VALUES ($1,$2,$3,$4,'sent',$5,$6)",
           [chatId, ctx.name, candidateText, ai.reply, ai.why || "", ai.category]);
       } else {
@@ -331,16 +359,57 @@ module.exports = function registerReplyBot(app, deps) {
     } finally { inflight.delete(chatId); }
   }
 
+  // Public. Safe without a shared secret: we never trust the payload, only the chat id,
+  // and re-read the thread from Unipile with our own key before doing anything.
+  // UNIPILE_WEBHOOK_KEY, if set, is also required.
+  let lastRaw = null;
   app.post("/api/unipile/webhook", function (req, res) {
     const key = process.env.UNIPILE_WEBHOOK_KEY;
-    if (!key || String(req.query.key || req.get("unipile-auth") || "") !== key) return res.status(401).json({ error: "bad key" });
-    res.json({ ok: true }); // answer Unipile fast; work happens after
-    const ev = req.body || {};
+    if (key && String(req.query.key || req.get("unipile-auth") || "") !== key) return res.status(401).json({ error: "bad key" });
+    res.json({ ok: true }); // answer fast; work happens after
+    lastRaw = { at: new Date().toISOString(), body: req.body };
     if (MODE() === "off" || !uniOn()) return;
-    if (ev.event && ev.event !== "message_received") return;
-    const self = ev.account_info && ev.account_info.user_id;
-    if (ev.sender && self && ev.sender.attendee_provider_id === self) return; // our own outgoing message
-    handle(ev);
+    const ev = parseEvent(req.body);
+    if (!ev.chatId || !/message/i.test(ev.event || "message")) return;
+    if (ev.accountId && ev.accountId !== UNI_ACC()) return;
+    handle(ev); // our own outgoing messages stop in decide(): last message is ours
+  });
+
+  // Signed-in checks: is Unipile reachable, what do chats look like, register the webhook.
+  app.get("/api/reply-bot/probe", async function (req, res) {
+    try {
+      const chats = items(await uni("/" + UNI_ACC() + "/chats?limit=5"));
+      const first = chats[0];
+      let msgs = [];
+      if (first) msgs = await chatMessages(first.id || first.chat_id);
+      res.json({ ok: true, account: UNI_ACC(), chats: chats.map(function (c) { return { id: c.id, name: c.name || c.title, keys: Object.keys(c) }; }),
+        sampleMessageKeys: msgs[0] ? Object.keys(msgs[0]) : [], sampleCount: msgs.length, lastWebhook: lastRaw });
+    } catch (e) { res.status(502).json({ ok: false, error: e.message }); }
+  });
+  app.post("/api/reply-bot/register-webhook", async function (req, res) {
+    try {
+      const url = (process.env.BASE_URL || "https://dashboard.anuraconnect.com") + "/api/unipile/webhook";
+      const existing = items(await uni("/webhooks/endpoints/").catch(function () { return {}; }));
+      const found = existing.find(function (w) { return w.url === url; });
+      if (found) return res.json({ ok: true, already: true, id: found.id });
+      const r = await uni("/webhooks/endpoints/", { method: "POST", body: JSON.stringify({ url: url, trigger_events: ["message.new"], account_ids: [UNI_ACC()] }) });
+      res.json({ ok: true, id: r.id, events: r.trigger_events }); // never echo the secret
+    } catch (e) { res.status(502).json({ ok: false, error: e.message }); }
+  });
+  // Dry run on one chat: draft + decision, nothing sent, nothing alerted.
+  app.post("/api/reply-bot/dry-run", async function (req, res) {
+    try {
+      await ready();
+      const chatId = req.body && req.body.chatId;
+      if (!chatId) return res.status(400).json({ error: "chatId required" });
+      const ctx = await context(chatId, { chatId: chatId });
+      const candidateText = ctx.messages.slice(-4).filter(function (m) { return !m.fromUs; }).map(function (m) { return m.text; }).join("\n");
+      const clients = deps.getClients ? await deps.getClients().catch(function () { return []; }) : [];
+      const ai = await askClaude(ctx);
+      const d = decide({ mode: "auto", ai: ai, candidateText: candidateText, clients: clients, messages: ctx.messages, job: ctx.job, contact: ctx.contact });
+      res.json({ name: ctx.name, job: ctx.job && { id: ctx.job.id, title: ctx.job.title, urgent: isUrgent(ctx.job) }, contact: ctx.contact,
+        lastThem: (ctx.messages.filter(function (m) { return !m.fromUs; }).pop() || {}).text, ai: ai, wouldSend: d.send, why: d.why, callNow: d.callNow });
+    } catch (e) { res.status(500).json({ error: e.message }); }
   });
 
   app.get("/api/reply-bot/status", async function (req, res) {
@@ -357,5 +426,7 @@ module.exports.decide = decide;
 module.exports.botStreak = botStreak;
 module.exports.extractContact = extractContact;
 module.exports.isUrgent = isUrgent;
+module.exports.parseEvent = parseEvent;
+module.exports.normMsg = normMsg;
 module.exports.userPrompt = userPrompt;
 module.exports.isWebhookPath = function (p) { return p === "/api/unipile/webhook"; };

@@ -89,3 +89,15 @@ test("prompt tells Bella the urgency and what contact we have", function () {
   const q = bot.userPrompt({ name: "Dana", job: { id: 9, title: "PB", type: 3, facts: "x" }, contact: {}, messages: [them("hi")] });
   assert.ok(q.includes("ROLE URGENCY: normal") && q.includes("email none, cell none"));
 });
+
+test("webhook payloads from v1 and v2 both give a chat id", function () {
+  assert.strictEqual(bot.parseEvent({ event: "message_received", chat_id: "c1", account_id: "acc_1", sender: { attendee_name: "Dana" } }).chatId, "c1");
+  const v2 = bot.parseEvent({ event: "message.new", data: { chat_id: "c2", account_id: "acc_2", sender: { name: "Kevin" } } });
+  assert.deepStrictEqual([v2.chatId, v2.accountId, v2.senderName], ["c2", "acc_2", "Kevin"]);
+  assert.strictEqual(bot.parseEvent({}).chatId, null);
+});
+
+test("messages normalize from either API version", function () {
+  assert.strictEqual(bot.normMsg({ id: "m", is_sender: 1, text: "hi", timestamp: "t" }).fromUs, true);
+  assert.strictEqual(bot.normMsg({ id: "m", from_me: false, body: "yo" }).text, "yo");
+});
