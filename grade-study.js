@@ -35,16 +35,23 @@ async function extract(c) {
   const user = "OUR GRADE: " + c.grade + "\nHEADLINE: " + (c.occupation || "") + (c.company_name ? " @ " + c.company_name : "") +
     "\nAVAILABLE: " + (c.date_available ? new Date(Number(c.date_available)).toISOString().slice(0, 10) : "unknown") +
     "\nHISTORY WITH US: " + hist + "\nOUR NOTES (newest first):\n" + (notes || "(none)") + "\nRESUME:\n" + (resume || "(no resume text)");
-  const resp = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: { "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify({ model: MODEL, max_tokens: 1200, system: SYSTEM, messages: [{ role: "user", content: user }] }),
-  });
-  if (!resp.ok) throw new Error("AI " + resp.status + " " + (await resp.text()).slice(0, 120));
-  const j = await resp.json();
-  const text = (j.content || []).map(function (x) { return x.text || ""; }).join("");
-  const m = text.match(/\{[\s\S]*\}/);
-  return { data: JSON.parse(m ? m[0] : text), usage: j.usage || {}, hasResume: resume.length > 200 };
+  let lastErr = null, usage = { input_tokens: 0, output_tokens: 0 };
+  for (const maxTok of [2500, 4000]) {
+    const resp = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+      body: JSON.stringify({ model: MODEL, max_tokens: maxTok, system: SYSTEM, messages: [{ role: "user", content: user }, { role: "assistant", content: "{" }] }),
+    });
+    if (resp.status === 429 || resp.status >= 500) { await new Promise(function (r) { setTimeout(r, 4000); }); lastErr = "AI " + resp.status; continue; }
+    if (!resp.ok) throw new Error("AI " + resp.status + " " + (await resp.text()).slice(0, 120));
+    const j = await resp.json();
+    usage.input_tokens += (j.usage && j.usage.input_tokens) || 0; usage.output_tokens += (j.usage && j.usage.output_tokens) || 0;
+    const text = "{" + (j.content || []).map(function (x) { return x.text || ""; }).join("");
+    const m = text.match(/\{[\s\S]*\}/);
+    try { return { data: JSON.parse(m ? m[0] : text), usage: usage, hasResume: resume.length > 200 }; }
+    catch (e) { lastErr = "parse (" + (j.stop_reason || "?") + ", " + text.length + " chars): " + text.slice(0, 160); }
+  }
+  throw new Error(lastErr || "no answer");
 }
 
 module.exports = function registerGradeStudy(app, deps) {
