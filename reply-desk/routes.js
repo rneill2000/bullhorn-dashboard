@@ -27,7 +27,7 @@ module.exports = function registerReplyDesk(app, deps) {
     try {
       await ready();
       res.json({ columns: classify.COLUMNS, labels: classify.COLUMN_LABELS, board: await store.listBoard(db),
-        autoReplyOn: AUTO_REPLY_ON, since: reader.REPLY_DESK_START });
+        autoReplyOn: AUTO_REPLY_ON, since: reader.REPLY_DESK_START, lastChecked: await store.lastChecked(db) });
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
 
@@ -37,7 +37,7 @@ module.exports = function registerReplyDesk(app, deps) {
   });
 
   app.post("/api/reply-desk/:id(\\d+)/close", async function (req, res) {
-    try { await ready(); await store.setClosed(db, Number(req.params.id), req.body && req.body.closed !== false); res.json({ ok: true }); }
+    try { await ready(); await store.setClosed(db, Number(req.params.id), req.body && req.body.closed !== false, OWNER_NAME); res.json({ ok: true }); }
     catch (e) { res.status(500).json({ error: e.message }); }
   });
 

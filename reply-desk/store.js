@@ -96,7 +96,7 @@ async function upsertThread(db, t, opts) {
 
 async function listBoard(db) {
   const r = await db.query(`
-    SELECT id, source, name, candidate_id, relationship, job_id, last_sender, last_at, last_text, column_key, reason, updated_at
+    SELECT id, source, thread_id, name, candidate_id, relationship, job_id, last_sender, last_at, last_text, column_key, reason, updated_at
     FROM reply_desk_threads WHERE column_key IS NOT NULL
     ORDER BY (column_key = 'needs_you') DESC, last_at DESC NULLS LAST LIMIT 300`);
   const board = {};
@@ -105,8 +105,21 @@ async function listBoard(db) {
   return board;
 }
 
-async function setClosed(db, id, closed) {
-  await db.query(`UPDATE reply_desk_threads SET closed=$2, column_key=CASE WHEN $2 THEN 'closed' ELSE column_key END, updated_at=NOW() WHERE id=$1`, [id, !!closed]);
+async function setClosed(db, id, closed, ownerName) {
+  // Reopening puts it back where it belongs: on Rachel if they spoke last, otherwise waiting on them.
+  await db.query(`UPDATE reply_desk_threads SET closed=$2,
+      column_key = CASE WHEN $2::boolean THEN 'closed'
+                        WHEN last_sender IS NOT NULL AND last_sender NOT LIKE $3 || '%' THEN 'needs_you'
+                        ELSE 'waiting' END,
+      reason = CASE WHEN $2::boolean THEN reason
+                    WHEN last_sender IS NOT NULL AND last_sender NOT LIKE $3 || '%' THEN 'Reopened'
+                    ELSE NULL END,
+      updated_at=NOW() WHERE id=$1`, [id, !!closed, ownerName || ""]);
+}
+
+async function lastChecked(db) {
+  const r = await db.query(`SELECT MAX(updated_at) AS t FROM reply_desk_threads`);
+  return r.rows[0] && r.rows[0].t;
 }
 
 async function threadMessages(db, id) {
@@ -114,4 +127,4 @@ async function threadMessages(db, id) {
   return r.rows;
 }
 
-module.exports = { ensureSchema, upsertThread, listBoard, setClosed, threadMessages, matchPerson };
+module.exports = { ensureSchema, upsertThread, listBoard, setClosed, threadMessages, matchPerson, lastChecked };
