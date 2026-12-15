@@ -378,11 +378,15 @@ module.exports = function registerReplyBot(app, deps) {
   // Signed-in checks: is Unipile reachable, what do chats look like, register the webhook.
   app.get("/api/reply-bot/probe", async function (req, res) {
     try {
-      const chats = items(await uni("/" + UNI_ACC() + "/chats?limit=5"));
+      // LinkedIn splits chats by inbox (CLASSIC, RECRUITER_PRIMARY, ...).
+      const inboxes = items(await uni("/" + UNI_ACC() + "/inboxes").catch(function (e) { return { items: [], error: e.message }; }));
+      const inboxIds = inboxes.map(function (i) { return i.id || i.inbox_id || i.type; }).filter(Boolean);
+      const want = String(req.query.inbox || inboxIds.find(function (i) { return /RECRUITER_PRIMARY/.test(i); }) || inboxIds.find(function (i) { return /RECRUITER/.test(i); }) || "RECRUITER_PRIMARY");
+      const chats = items(await uni("/" + UNI_ACC() + "/inboxes/" + encodeURIComponent(want) + "/chats?limit=5"));
       const first = chats[0];
       let msgs = [];
       if (first) msgs = await chatMessages(first.id || first.chat_id);
-      res.json({ ok: true, account: UNI_ACC(), chats: chats.map(function (c) { return { id: c.id, name: c.name || c.title, keys: Object.keys(c) }; }),
+      res.json({ ok: true, account: UNI_ACC(), inboxes: inboxIds, inbox: want, chats: chats.map(function (c) { return { id: c.id, name: c.name || c.title, keys: Object.keys(c) }; }),
         sampleMessageKeys: msgs[0] ? Object.keys(msgs[0]) : [], sampleCount: msgs.length, lastWebhook: lastRaw });
     } catch (e) { res.status(502).json({ ok: false, error: e.message }); }
   });
