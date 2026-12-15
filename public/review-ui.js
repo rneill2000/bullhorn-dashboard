@@ -23,7 +23,7 @@
     on_job: { cls: "bad", label: "Already on this job", note: "Someone is working them for this role. Skip." },
     team_touched: { cls: "warn", label: "Team has contacted them", note: "" },
     clear: { cls: "ok", label: "Clear", note: "No one on the team has contacted them." },
-    unchecked: { cls: "grey", label: "Not checked yet", note: "Overlap check hasn't run. Approve unlocks after it does." },
+    unchecked: { cls: "grey", label: "Not checked yet", note: "Bella hasn't run the overlap check yet. Approve unlocks after she does." },
   };
   var EMP = {
     competitor_consultant: ["comp", "Competitor"],
@@ -179,7 +179,7 @@
     if (!approved.length) return '<div class="rv-empty">Approve people first.</div>';
     var draftable = approved.filter(function (c) { return c.msgStatus === "drafted" && c.msgDraft; });
     var waiting = approved.filter(function (c) { return !c.msgDraft && c.msgStatus !== "sent"; });
-    x += '<div class="rv-next">Claude drafts each message in your style. Edit anything, then approve. Approved messages go out from your accounts, a few at a time.';
+    x += '<div class="rv-next">Bella drafts each message in your style. Edit anything, then approve. Approved messages go out from your accounts, a few at a time.';
     if (draftable.length > 1) x += '<br><button class="rv-btn go" style="margin-top:10px" onclick="RV.approveAllMsgs()">Approve all ' + draftable.length + " messages</button>";
     x += "</div>";
     var ORDER = { drafted: 0, hold: 1, none: 2, approved: 3, sent: 4 };
@@ -189,7 +189,7 @@
       x += '<span class="rv-pill ' + (st === "sent" ? "ok" : st === "approved" ? "ok" : st === "hold" ? "warn" : "grey") + '">' + ({ none: "Drafting", drafted: "Needs your OK", hold: "On hold", approved: "Approved, queued", sent: "Sent" }[st] || st) + "</span></div>";
       x += '<div class="rv-sub">' + CH[channel(c)] + "</div>";
       if (c.msgNote) x += '<div class="rv-ov warn" style="margin-top:10px"><b>Before sending</b><div>' + h(c.msgNote) + "</div></div>";
-      if (!c.msgDraft) { x += '<div class="rv-empty" style="padding:16px 0">Claude is writing this one.</div></article>'; return; }
+      if (!c.msgDraft) { x += '<div class="rv-empty" style="padding:16px 0">Bella is writing this one.</div></article>'; return; }
       var locked = st === "approved" || st === "sent";
       if (c.msgSubject && channel(c) === "recruiter") x += '<label class="rv-lbl">Subject</label><input class="rv-in" id="rv-sub-' + c.id + '" value="' + h(c.msgSubject) + '"' + (locked ? " disabled" : "") + ">";
       x += '<label class="rv-lbl">Message</label><textarea class="rv-ta" id="rv-msg-' + c.id + '" rows="' + Math.max(7, Math.ceil(c.msgDraft.length / 40) + (c.msgDraft.match(/\n/g) || []).length) + '"' + (locked ? " disabled" : "") + ">" + h(c.msgDraft) + "</textarea>";
@@ -220,8 +220,8 @@
   function reqLine(r) {
     if (!r) return "";
     var when = function (v) { if (!v) return ""; var d = new Date(v); return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); };
-    if (r.status === "queued") return "Search requested " + when(r.createdAt) + ". Claude picks it up within 30 minutes during work hours.";
-    if (r.status === "running") return "Claude is searching now (started " + when(r.startedAt) + ").";
+    if (r.status === "queued") return "Search requested " + when(r.createdAt) + ". Bella picks it up on her next run during work hours.";
+    if (r.status === "running") return "Bella is searching now (started " + when(r.startedAt) + ").";
     if (r.status === "done") return "Last search finished " + when(r.finishedAt) + (r.added != null ? ": " + r.added + " people added for review." : ".");
     if (r.status === "failed") return "Last search hit a problem" + (r.note ? ": " + r.note : "") + ". Tap Find people to try again.";
     return "";

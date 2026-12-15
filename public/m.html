@@ -136,6 +136,7 @@ var TABS=[{k:"home",l:"Home",i:"\u2302"},{k:"replies",l:"Replies",i:"\u2709"},{k
 function renderTabs(){document.getElementById("tabs").innerHTML=TABS.map(function(t){return '<button class="'+(tab===t.k?"on":"")+'" onclick="go(\''+t.k+'\')"><span class="i">'+t.i+'</span>'+t.l+'</button>';}).join("");}
 function go(k){tab=k;location.hash=k;closeSheet();loadPage();}
 var _rvJob=null, RV_OPEN_RECORD=function(id){openCandidate(id);};
+async function bellaTask(){var t=document.getElementById("bella-task");var v=(t&&t.value||"").trim();if(!v)return;try{await apiFetch("bella-tasks",{method:"POST",body:{text:v}});t.value="";showToast("Sent to Bella");loadPage();}catch(e){showToast("Didn't send: "+e.message,"error");}}
 function openReview(jobId){_rvJob=jobId;tab="review";location.hash="review-"+jobId;closeSheet();loadPage();window.scrollTo(0,0);}
 async function loadPage(){
   renderTabs();
@@ -163,6 +164,10 @@ async function renderHome(){
   var r=await Promise.all([apiFetch("dashboard"),apiFetch("interviews"),apiFetch("bh-tasks"),apiFetch("revenue").catch(function(){return null;})]);
   var d=r[0],iv=r[1],tk=r[2],rev=r[3];
   var h='';
+  h+='<div class="sec">Give Bella a task</div><div style="padding:0 16px 4px"><textarea id="bella-task" rows="3" style="width:100%;box-sizing:border-box;font:16px/1.4 inherit;font-family:inherit;padding:12px;border:1.5px solid var(--line);border-radius:12px" placeholder="e.g. Find HB analysts for #458. Or: follow up with everyone who hasn\'t replied on #457."></textarea><button class="btn-outline" style="margin-top:8px;width:100%;background:var(--teal);color:#fff;border-color:var(--teal)" onclick="bellaTask()">Send to Bella</button></div>';
+  var bt=await apiFetch("sourcing-requests").catch(function(){return {data:[]};});
+  var mine=(bt.data||[]).filter(function(r){return r.status==="queued"||r.status==="running"||(r.finishedAt&&Date.now()-new Date(r.finishedAt)<3*864e5);}).slice(0,6);
+  if(mine.length){h+='<div class="list">'+mine.map(function(r){var st={queued:"Waiting",running:"Working on it",done:"Done",failed:"Needs you",cancelled:"Cancelled"}[r.status]||r.status;return '<div class="row"'+(r.jobId?' onclick="openReview('+r.jobId+')"':'')+'><div class="t"><b>'+esc(r.jobId?(r.jobTitle||("Job "+r.jobId))+": find people":(r.mustHaves||"").slice(0,60))+'</b><span>'+esc(r.note||(r.jobId&&r.mustHaves?r.mustHaves:""))+'</span></div><div class="r"><span class="chip '+(r.status==="failed"?"hot":r.status==="done"?"ok":"")+'">'+esc(st)+'</span>'+(r.added!=null?'<br><b>'+r.added+'</b>added':'')+'</div></div>';}).join("")+'</div>';}
   var rvJobs=window.RV?await RV.summary().catch(function(){return [];}):[];
   if(rvJobs.length){h+='<div class="sec">Waiting on your review</div><div class="list">'+rvJobs.map(function(j){return '<div class="row" onclick="openReview('+j.jobId+')"><div class="t"><b>'+esc(j.title)+'</b><span>'+esc(j.client)+(j.approved?' · '+j.approved+' approved':'')+'</span></div><div class="r"><b>'+j.pending+'</b>to review</div></div>';}).join("")+'</div>';}
   h+='<div class="stats">';
