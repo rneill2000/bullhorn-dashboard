@@ -9,7 +9,12 @@
  *   4. Open http://localhost:3000
  */
 
+const sourcingOverlap = require("./sourcing-overlap");
+const employment = require("./employment");
 const express = require("express");
+const { applyJobFilters, realDate } = require("./smart-match-filter");
+const { readProfile, profileFactors, toText: resumeText } = require("./profile-reader");
+const replyDesk = require("./reply-desk/routes");
 const cors = require("cors");
 const path = require("path");
 const crypto = require("crypto");
@@ -298,6 +303,7 @@ function isMonitorRequest(req) {
 app.use(function (req, res, next) {
   if (isPublicPath(req.path)) return next();
   if (isMonitorRequest(req)) { res.setHeader("Cache-Control", "no-store"); return next(); }
+  if (replyDesk.isIngestRequest(req, crypto)) return next();
   const u = getUser(req);
   if (u) { res.setHeader("Cache-Control", "no-store"); return next(); }
   if (req.path.startsWith("/api/")) return res.status(401).json({ error: "Sign in required", login: "/login" });
@@ -306,6 +312,7 @@ app.use(function (req, res, next) {
 });
 
 require("./mobile")(app, { db: db, bhFetchAll: bhFetchAll, bhFetch: bhFetch });
+replyDesk(app, { db: db });
 app.use(express.static(path.join(__dirname, "public")));
 
 /* ═══ AUTH FLOW ═══ */
@@ -4549,7 +4556,7 @@ app.get("/api/smart-match/:jobId", async (req, res) => {
 
     // 1. Get the job details (including full description)
     const jobData = await bhFetch(`entity/JobOrder/${jobId}`, {
-      fields: "id,title,customText1,customText2,customText3,customText4,customText5,customText6,customText7,description,publicDescription,employmentType,status,address",
+      fields: "id,title,customText1,customText2,customText3,customText4,customText5,customText6,customText7,description,publicDescription,employmentType,status,address,startDate",
     });
     const job = jobData.data || jobData;
 
@@ -4849,6 +4856,8 @@ app.get("/api/smart-match/:jobId", async (req, res) => {
         status: c.status || "",
         location: c.address ? [c.address.city, c.address.state].filter(Boolean).join(", ") : "",
         available: smAvailDate ? new Date(smAvailDate).toLocaleDateString() : "—",
+        availMs: smAvailDate,
+        _desc: c.description || "",
         email: c.email || "",
         phone: c.phone || "",
         score: totalScore,
@@ -4865,9 +4874,31 @@ app.get("/api/smart-match/:jobId", async (req, res) => {
       };
     });
 
+    // Hard filters: already on this job, free only after the start, DNU (smart-match-filter.js)
+    var onJob = new Map();
+    try {
+      var subs = await bhFetchAll("query/JobSubmission", {
+        where: "isDeleted=false AND jobOrder.id=" + Number(jobId),
+        fields: "id,candidate(id),status",
+      });
+      (subs.data || []).forEach(function (s) { if (s.candidate) onJob.set(s.candidate.id, s.status || "on job"); });
+    } catch (e) {
+      console.error("[Smart Match] submissions lookup failed:", e.message);
+    }
+    var jobFilter = applyJobFilters(candidates, { startMs: job.startDate, onJob: onJob, jobTitle: job.title });
+
     // Filter out low scores — stricter for leadership roles to keep analysts out
     var minScore = isLeadershipRole ? 15 : 0;
-    var filtered = candidates.filter(function(c) { return c.score > minScore; });
+    // Read every remaining resume against Rachel's rules (short stints, Epic alumni, build, non-compete)
+    jobFilter.kept.forEach(function (c) {
+      var pr = profileFactors(readProfile(c._desc));
+      c.score += pr.score;
+      c.profileScore = (c.profileScore || 0) + pr.score;
+      c.matchFactors = pr.factors.concat(c.matchFactors || []);
+    });
+    jobFilter.kept.forEach(function (c) { delete c._desc; });
+    jobFilter.excluded.forEach(function (c) { delete c._desc; });
+    var filtered = jobFilter.kept.filter(function(c) { return c.score > minScore; });
     // Sort by score descending
     filtered.sort((a, b) => b.score - a.score);
 
@@ -4880,9 +4911,63 @@ app.get("/api/smart-match/:jobId", async (req, res) => {
       },
       candidates: filtered.slice(0, 50),
       totalMatched: filtered.length,
+      startDate: realDate(job.startDate),
+      excludedCounts: jobFilter.counts,
+      excluded: jobFilter.excluded.filter(function (c) { return c.score > minScore; }).sort(function (a, b) { return b.score - a.score; }).slice(0, 50).map(function (c) {
+        return { id: c.id, firstName: c.firstName, lastName: c.lastName, title: c.title, score: c.score, reason: c.excludedReason };
+      }),
     });
   } catch (e) {
     console.error("[Smart Match]", e.message);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/* Full-profile read with Claude for one candidate against one job, using Rachel's screening rules.
+ * On demand from Smart Match ("Read profile"), cached for the day so a second click costs nothing. */
+var _profileReadCache = new Map();
+app.post("/api/smart-match/:jobId/read/:candidateId", async (req, res) => {
+  try {
+    if (!process.env.ANTHROPIC_API_KEY) return res.status(503).json({ error: "ANTHROPIC_API_KEY not set" });
+    var jobId = Number(req.params.jobId), candId = Number(req.params.candidateId);
+    var key = jobId + ":" + candId + ":" + new Date().toISOString().slice(0, 10);
+    if (_profileReadCache.has(key)) return res.json(_profileReadCache.get(key));
+    var job = (await bhFetch("entity/JobOrder/" + jobId, { fields: "id,title,description,startDate,onSite,employmentType" })).data;
+    var cand = (await bhFetch("entity/Candidate/" + candId, { fields: "id,firstName,lastName,occupation,description,dateAvailable,customText1,customText2,customText3,status" })).data;
+    var resume = resumeText(cand.description || "").slice(0, 30000);
+    if (resume.length < 400) return res.json({ verdict: "unknown", summary: "No resume on file in Bullhorn. Read their LinkedIn before reaching out.", strengths: [], concerns: ["No resume on file"], ask: [] });
+    var rules = [
+      "Anura places Epic analysts with real hands-on build experience, and project/program managers. Never credentialed, principal or application trainers, ATE, at-the-elbow or go-live support.",
+      "Red flag: mostly short engagements (e.g. five 3-month stints). Want 6+ months at a client, or at least one or two longer stints.",
+      "Worked directly for Epic is a plus. Epic technical services or implementation is stronger than Epic QA.",
+      "Epic has a universal 12-month non-compete. Near the end of it: viable. Inside it: still worth talking to, but not for an imminent role.",
+      "A 'proficiency' is not a certification. Judge certifications the job requires.",
+      "Read the whole resume, every role and its dates. Do not assume from titles.",
+      "Epic alumni means Epic Systems was their EMPLOYER (Verona, WI). 'Epic Systems' in a skills list does not count.",
+      "Recency: a certification only counts if they have worked hands-on in that application recently. Say the month and year they last worked in it. Gap under ~2 years with deep experience (5+ years): maybe, and ask if they'd go back to it. Thin experience or a longer gap: no.",
+      "Say whether they are a full-time employee at a health system, a consultant (name the firm), or independent. Full-time employees have to resign to take a contract; ask about that.",
+      "Never recruit anyone who works at, or is on contract with, one of Anura's current clients. Flag it if you see it.",
+    ].join("\n- ");
+    var prompt = "You are screening a candidate for an Epic consulting role at Anura Connect.\n\nRules:\n- " + rules +
+      "\n\nJob: " + job.title + " (start " + (job.startDate ? new Date(job.startDate).toDateString() : "unknown") + ", " + (job.onSite || "") + ")\n" + resumeText(job.description || "").slice(0, 6000) +
+      "\n\nCandidate: " + cand.firstName + " " + cand.lastName + " — " + (cand.occupation || "") + "\nBullhorn availability: " + (cand.dateAvailable ? new Date(cand.dateAvailable).toDateString() : "none") +
+      "\nResume:\n" + resume +
+      "\n\nReturn ONLY JSON: {\"verdict\":\"strong|maybe|no\",\"summary\":\"two plain sentences\",\"strengths\":[\"...\"],\"concerns\":[\"...\"],\"ask\":[\"questions to ask them on the screen\"],\"lastInApp\":\"Mon YYYY they last worked hands-on in the job's main application, or null\"}. Cite years and employers from the resume. Never invent facts.";
+    var resp = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+      body: JSON.stringify({ model: process.env.PROFILE_READ_MODEL || "claude-sonnet-5-5", max_tokens: 900, messages: [{ role: "user", content: prompt }] }),
+    });
+    if (!resp.ok) return res.status(502).json({ error: "Claude API " + resp.status });
+    var data = await resp.json();
+    var text = data.content && data.content[0] ? data.content[0].text : "";
+    var m = text.match(/\{[\s\S]*\}/);
+    if (!m) return res.status(502).json({ error: "Could not read Claude's answer" });
+    var out = JSON.parse(m[0]);
+    _profileReadCache.set(key, out);
+    res.json(out);
+  } catch (e) {
+    console.error("[Profile read]", e.message);
     res.status(500).json({ error: e.message });
   }
 });
@@ -6309,8 +6394,35 @@ var SOURCING_STAGES = db.SOURCING_STAGES || ["identified","reached_out","talking
 var SOURCING_STAGE_LABELS = {
   identified: "ID'd", reached_out: "Reached Out", talking: "Talking to Us",
   interviewing: "Interviewing", collecting_refs: "Collecting Refs",
-  in_pipeline: "In Pipeline", submitted: "Submitted", passed: "Passed"
+  in_pipeline: "In Pipeline", submitted: "Submitted", passed: "Passed",
+  interested: "Interested", no_response: "No Response",
+  declined_internal: "We Passed", candidate_declined: "They Declined"
 };
+
+// Jobs with people waiting on Rachel's review
+app.get("/api/sourcing-review", async (req, res) => {
+  try {
+    if (!db.ready) return res.json({ data: [] });
+    // Recount in JS so people blocked by the client or on-job checks aren't counted as waiting.
+    var jobs = await db.getSourcingReviewSummary();
+    for (var i = 0; i < jobs.length; i++) {
+      var rows = await db.getSourcingForJob(jobs[i].jobId);
+      var ctx = await db.getSourcingOverlapContext(jobs[i].jobId, rows);
+      var pending = 0, approved = 0;
+      rows.forEach(function(c) {
+        var o = sourcingOverlap.overlapFor(c, ctx);
+        if (sourcingOverlap.blocked(o)) return;
+        if ((c.reviewStatus || "pending") === "pending") pending++;
+        else if (c.reviewStatus === "approved") approved++;
+      });
+      jobs[i].pending = pending; jobs[i].approved = approved;
+    }
+    res.json({ data: jobs.filter(function(j) { return j.pending > 0; }) });
+  } catch (e) {
+    console.error("[Sourcing] Review summary error:", e.message);
+    res.status(500).json({ error: e.message, data: [] });
+  }
+});
 
 // Get all sourcing candidates for a job
 app.get("/api/sourcing/:jobId", async (req, res) => {
@@ -6321,7 +6433,20 @@ app.get("/api/sourcing/:jobId", async (req, res) => {
     if (!db.ready) return res.status(503).json({ error: "Database not enabled", data: [], stages: SOURCING_STAGES });
 
     var candidates = await db.getSourcingForJob(jobId);
-    res.json({ data: candidates, total: candidates.length, stages: SOURCING_STAGES, stageLabels: SOURCING_STAGE_LABELS });
+    var overlapCtx = await db.getSourcingOverlapContext(jobId, candidates);
+    var review = { pending: 0, approved: 0, skipped: 0, ready: 0, onJob: 0 };
+    candidates.forEach(function(c) {
+      c.overlap = sourcingOverlap.overlapFor(c, overlapCtx);
+      c.employment = employment.classifyEmployment(c.currentRoles && c.currentRoles.length ? c.currentRoles : { title: c.title, company: c.company });
+      c.readyToMessage = sourcingOverlap.readyToMessage(c, c.overlap);
+      if (c.overlap.status === "on_job") review.onJob++;
+      else if (c.overlap.status === "client") review.client = (review.client || 0) + 1;
+      else review[c.reviewStatus] = (review[c.reviewStatus] || 0) + 1;
+      if (c.readyToMessage) review.ready++;
+    });
+    var jobRow = await db.getOne("SELECT id, title, client_name, start_date FROM jobs WHERE id=$1", [jobId]).catch(function() { return null; });
+    var job = jobRow ? { id: jobRow.id, title: jobRow.title, client: jobRow.client_name, startDate: jobRow.start_date ? Number(jobRow.start_date) : null } : { id: jobId };
+    res.json({ data: candidates, total: candidates.length, stages: SOURCING_STAGES, stageLabels: SOURCING_STAGE_LABELS, review: review, job: job });
   } catch (e) {
     console.error("[Sourcing] Get error:", e.message);
     res.status(500).json({ error: e.message, data: [] });
@@ -6434,7 +6559,10 @@ app.put("/api/sourcing/:id", async (req, res) => {
     if (!id) return res.status(400).json({ error: "Invalid id" });
     if (!db.ready) return res.status(503).json({ error: "Database not enabled" });
 
-    var result = await db.updateSourcingCandidate(id, req.body);
+    var body = req.body || {};
+    if (body.reviewStatus && sourcingOverlap.REVIEW.indexOf(body.reviewStatus) < 0) return res.status(400).json({ error: "Bad reviewStatus" });
+    if (body.overlapStatus && sourcingOverlap.RANK[body.overlapStatus] === undefined) return res.status(400).json({ error: "Bad overlapStatus" });
+    var result = await db.updateSourcingCandidate(id, body);
     if (!result) return res.status(404).json({ error: "Not found" });
     console.log("[Sourcing] Updated", id);
     res.json({ success: true });
@@ -6621,7 +6749,7 @@ async function aiExtractIntel(title, content) {
         "content-type": "application/json"
       },
       body: JSON.stringify({
-        model: "claude-sonnet-4-6",
+        model: process.env.INTEL_MODEL || "claude-sonnet-5-5",
         max_tokens: 500,
         messages: [{
           role: "user",

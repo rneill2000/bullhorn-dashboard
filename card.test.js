@@ -592,6 +592,8 @@ test("Card routes (Postgres)", { skip: DB_URL ? false : "set CARD_TEST_DATABASE_
       assert.deepEqual([blank.hasPhoto, blank.hasStory], [false, false]);
     });
 
+    // A month-and-day ~2 months out, so the test doesn't expire (it used "Dec 1", which passed in Dec 2026).
+    const FUTURE_DAY = (function () { const d = new Date(Date.now() + 60 * 864e5); return d.toLocaleString("en-US", { month: "short", timeZone: "UTC" }) + " 1"; })();
     await t.test("K27 recruiter edits Why, availability, location and reference wording; pay and contact details refused", async function () {
       const rec = { "x-test-user": "ben@anuraconnect.com" };
       const link = await h.db.getOne("SELECT id FROM card_links WHERE submission_id = 11 AND revoked_at IS NULL ORDER BY id LIMIT 1");
@@ -599,18 +601,18 @@ test("Card routes (Postgres)", { skip: DB_URL ? false : "set CARD_TEST_DATABASE_
       let pv = await req(h.port, "GET", "/api/cards/preview/" + link.id, { headers: rec });
       assert.equal(pv.json.editable.references.length, 1);
       assert.equal(pv.json.editable.candidateId, 1);
-      let r = await req(h.port, "PUT", "/api/cards/links/" + link.id + "/content", { headers: rec, body: { whyMe: "Two Beaker go-lives, both early.", availability: "Dec 1", location: "Remote", references: [{ text: "Best Beaker analyst I've managed.", role: "Director", organization: "Riverside Health" }] } });
+      let r = await req(h.port, "PUT", "/api/cards/links/" + link.id + "/content", { headers: rec, body: { whyMe: "Two Beaker go-lives, both early.", availability: FUTURE_DAY, location: "Remote", references: [{ text: "Best Beaker analyst I've managed.", role: "Director", organization: "Riverside Health" }] } });
       assert.equal(r.status, 200, r.text);
       const pub = await req(h.port, "GET", "/api/card-public/" + J);
       assert.equal(pub.json.card.whyMe, "Two Beaker go-lives, both early.");
-      assert.equal(pub.json.card.availability, "Dec 1");
+      assert.equal(pub.json.card.availability, forge.availabilityLabel(forge.availabilityDate(FUTURE_DAY)));
       assert.equal(pub.json.card.references[0].text, "Best Beaker analyst I've managed.");
       for (const bad of [{ whyMe: "Happy at 95/hr on W2" }, { whyMe: "Pay rate is flexible" }, { location: "Call 608-555-1212" }, { whyMe: "email jack@x.com" }]) {
         r = await req(h.port, "PUT", "/api/cards/links/" + link.id + "/content", { headers: rec, body: bad });
         assert.equal(r.status, 400, JSON.stringify(bad));
       }
-      // Availability is a date: stored as one, shown as "Dec 1"; a timeframe is refused.
-      assert.match((await h.db.getOne("SELECT availability FROM card_links WHERE id = $1", [link.id])).availability, /^\d{4}-12-01$/);
+      // Availability is a date: stored as one, shown like "Mar 1"; a timeframe is refused.
+      assert.equal((await h.db.getOne("SELECT availability FROM card_links WHERE id = $1", [link.id])).availability, forge.availabilityDate(FUTURE_DAY));
       r = await req(h.port, "PUT", "/api/cards/links/" + link.id + "/content", { headers: rec, body: { availability: "a few weeks" } });
       assert.equal(r.status, 400, "a timeframe isn't a date");
       assert.match(r.json.error, /pick a date/i);

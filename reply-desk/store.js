@@ -1,0 +1,139 @@
+"use strict";
+// Reply Desk storage in the Neon database the dashboard already uses.
+// One row per LinkedIn conversation; every message kept so nothing said is lost.
+
+const classify = require("./classify");
+
+async function ensureSchema(db) {
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS reply_desk_threads (
+      id SERIAL PRIMARY KEY,
+      source TEXT NOT NULL,                 -- 'recruiter' | 'linkedin'
+      thread_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      name_key TEXT NOT NULL,
+      candidate_id INTEGER,
+      contact_id INTEGER,
+      relationship TEXT NOT NULL DEFAULT 'unknown',
+      job_id INTEGER,
+      last_sender TEXT,
+      last_at TIMESTAMPTZ,
+      last_text TEXT,
+      column_key TEXT,
+      reason TEXT,
+      closed BOOLEAN NOT NULL DEFAULT false,
+      first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (source, thread_id)
+    )`);
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS reply_desk_messages (
+      id SERIAL PRIMARY KEY,
+      thread_pk INTEGER NOT NULL REFERENCES reply_desk_threads(id) ON DELETE CASCADE,
+      sender TEXT NOT NULL,
+      sent_at TIMESTAMPTZ,
+      when_raw TEXT,
+      text TEXT NOT NULL,
+      UNIQUE (thread_pk, sender, when_raw, text)
+    )`);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_reply_desk_column ON reply_desk_threads(column_key, last_at DESC)`);
+}
+
+/** Find the person in the Bullhorn mirror by name: candidate first, then client contact. */
+async function matchPerson(db, nameKey) {
+  const parts = nameKey.split(" ");
+  if (parts.length < 2) return {};
+  const first = parts[0], last = parts[parts.length - 1], firstFull = parts.slice(0, -1).join(" ");
+  // "Mary Elizabeth Hernandez" may be stored as first "Mary Elizabeth" or first "Mary".
+  const nameMatch = `lower(last_name) = $2 AND (lower(first_name) = $1 OR lower(first_name) = $3 OR lower(first_name) LIKE $1 || ' %')`;
+  const cand = await db.query(
+    `SELECT id FROM candidates WHERE ${nameMatch} ORDER BY date_last_modified DESC NULLS LAST LIMIT 2`,
+    [first, last, firstFull]);
+  if (cand.rows.length === 1) return { candidateId: cand.rows[0].id };
+  if (cand.rows.length > 1) return { candidateId: cand.rows[0].id, ambiguous: true };
+  const con = await db.query(
+    `SELECT id FROM client_contacts WHERE ${nameMatch} LIMIT 1`, [first, last, firstFull]);
+  if (con.rows.length) return { contactId: con.rows[0].id };
+  try {
+    const lead = await db.query(`SELECT id FROM leads WHERE ${nameMatch} LIMIT 1`, [first, last, firstFull]);
+    if (lead.rows.length) return { leadId: lead.rows[0].id };
+  } catch (e) { /* leads table may not exist in every copy */ }
+  return {};
+}
+
+/**
+ * Save what the inbox reader saw. `t` = { source, threadId, name, messages:[{sender, when, whenRaw, text}] }
+ * Returns the saved row's column, or null when it is a sales thread the desk ignores.
+ */
+async function upsertThread(db, t, opts) {
+  const ownerName = opts.ownerName;
+  const nameKey = classify.normalizeName(t.name);
+  const match = await matchPerson(db, nameKey);
+  const rel = classify.relationship(match);
+  const msgs = (t.messages || []).filter(function (m) { return m.text; });
+  const last = msgs[msgs.length - 1] || {};
+  const existing = await db.query(`SELECT id, closed FROM reply_desk_threads WHERE source=$1 AND thread_id=$2`, [t.source, t.threadId]);
+  const closed = existing.rows[0] ? existing.rows[0].closed : false;
+  const facts = { relationship: rel, messages: msgs, lastSender: last.sender, ownerName: ownerName, closed: closed, autoReplyOn: !!opts.autoReplyOn };
+  const column = classify.columnFor(facts);
+  if (column === null) {
+    // Not a candidate exchange: keep nothing, and drop it if an earlier rule had stored it.
+    await db.query(`DELETE FROM reply_desk_threads WHERE source=$1 AND thread_id=$2`, [t.source, t.threadId]);
+    return null;
+  }
+  const reason = column === "needs_you" ? classify.needsYouReason(facts) + (match.ambiguous ? " (two Bullhorn records share this name)" : "") : null;
+
+  const row = await db.query(`
+    INSERT INTO reply_desk_threads (source, thread_id, name, name_key, candidate_id, contact_id, relationship,
+      last_sender, last_at, last_text, column_key, reason, updated_at)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW())
+    ON CONFLICT (source, thread_id) DO UPDATE SET
+      name=EXCLUDED.name, name_key=EXCLUDED.name_key, candidate_id=EXCLUDED.candidate_id, contact_id=EXCLUDED.contact_id,
+      relationship=EXCLUDED.relationship, last_sender=EXCLUDED.last_sender, last_at=EXCLUDED.last_at,
+      last_text=EXCLUDED.last_text, column_key=EXCLUDED.column_key, reason=EXCLUDED.reason, updated_at=NOW()
+    RETURNING id`,
+    [t.source, t.threadId, t.name, nameKey, match.candidateId || null, match.contactId || null, rel,
+      last.sender || null, last.when || null, (last.text || "").slice(0, 500), column, reason]);
+  const pk = row.rows[0].id;
+  for (const m of msgs) {
+    await db.query(
+      `INSERT INTO reply_desk_messages (thread_pk, sender, sent_at, when_raw, text) VALUES ($1,$2,$3,$4,$5)
+       ON CONFLICT DO NOTHING`, [pk, m.sender || "", m.when || null, m.whenRaw || null, m.text]);
+  }
+  return column;
+}
+
+async function listBoard(db) {
+  const r = await db.query(`
+    SELECT id, source, thread_id, name, candidate_id, relationship, job_id, last_sender, last_at, last_text, column_key, reason, updated_at
+    FROM reply_desk_threads WHERE column_key IS NOT NULL
+    ORDER BY (column_key = 'needs_you') DESC, last_at DESC NULLS LAST LIMIT 300`);
+  const board = {};
+  classify.COLUMNS.forEach(function (c) { board[c] = []; });
+  r.rows.forEach(function (row) { (board[row.column_key] || (board[row.column_key] = [])).push(row); });
+  return board;
+}
+
+async function setClosed(db, id, closed, ownerName) {
+  // Reopening puts it back where it belongs: on Rachel if they spoke last, otherwise waiting on them.
+  await db.query(`UPDATE reply_desk_threads SET closed=$2,
+      column_key = CASE WHEN $2::boolean THEN 'closed'
+                        WHEN last_sender IS NOT NULL AND last_sender NOT LIKE $3 || '%' THEN 'needs_you'
+                        ELSE 'waiting' END,
+      reason = CASE WHEN $2::boolean THEN reason
+                    WHEN last_sender IS NOT NULL AND last_sender NOT LIKE $3 || '%' THEN 'Reopened'
+                    ELSE NULL END,
+      updated_at=NOW() WHERE id=$1`, [id, !!closed, ownerName || ""]);
+}
+
+async function lastChecked(db) {
+  const r = await db.query(`SELECT MAX(updated_at) AS t FROM reply_desk_threads`);
+  return r.rows[0] && r.rows[0].t;
+}
+
+async function threadMessages(db, id) {
+  const r = await db.query(`SELECT sender, sent_at, when_raw, text FROM reply_desk_messages WHERE thread_pk=$1 ORDER BY sent_at NULLS FIRST, id`, [id]);
+  return r.rows;
+}
+
+module.exports = { ensureSchema, upsertThread, listBoard, setClosed, threadMessages, matchPerson, lastChecked };
