@@ -84,10 +84,17 @@
       h += '<div class="td-card"><div class="td-k">Bella has a question</div><div class="td-quote">' + e((a.note || "").replace(/^Needs you:\s*/, "")) + '</div>' +
         '<div class="td-meta">' + e((a.mustHaves || "").slice(0, 120)) + '</div></div>';
     });
-    d.jobs.forEach(function (j) {
-      h += '<div class="td-card"><div class="td-k">Open job · Bella hasn\'t started</div><div class="td-name">' + e(j.title) + '</div><div class="td-meta">#' + j.id + " · " + e(j.client_name || "") + (j.type === 1 || j.type === 2 ? " · urgent" : "") + '</div>' +
-        '<div class="td-btns"><button class="go" onclick="TD.start(' + j.id + ',this)">Start Bella on this job</button></div></div>';
-    });
+    // Open jobs Bella hasn't started: one card, urgent first, not a wall of cards.
+    if (d.jobs.length) {
+      var show = S.allJobs ? d.jobs : d.jobs.slice(0, 3);
+      h += '<div class="td-card"><div class="td-k">' + d.jobs.length + ' open ' + (d.jobs.length === 1 ? 'job' : 'jobs') + ' Bella hasn\'t started</div>';
+      show.forEach(function (j) {
+        h += '<div style="display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid #eef1f5"><div style="flex:1"><div class="td-name" style="font-size:15px">' + e(j.title) + '</div><div class="td-meta">#' + j.id + " · " + e(j.client_name || "") + (j.type === 1 || j.type === 2 ? " · urgent" : "") + '</div></div>' +
+          '<button style="font:600 15px -apple-system,system-ui,sans-serif;padding:10px 14px;border-radius:10px;border:0;background:#0b6b3a;color:#fff" onclick="TD.start(' + j.id + ',this)">Start</button></div>';
+      });
+      if (d.jobs.length > 3) h += '<div class="td-btns"><button onclick="TD.toggleJobs()">' + (S.allJobs ? "Show fewer" : "Show all " + d.jobs.length) + '</button></div>';
+      h += '</div>';
+    }
     if (!n && !d.jobs.length) h += '<div class="td-done">Nothing waiting on you. Bella will ping you when someone replies.</div>';
     h += '<div class="td-ask"><input id="td-ask" placeholder="Tell Bella… e.g. find HB analysts for #458" onkeydown="if(event.key===\'Enter\')TD.ask()"><button onclick="TD.ask()">Send</button></div>';
     var keep = {}; d.replies.forEach(function (t) { var el = document.getElementById("td-t-" + t.id); if (el) keep[t.id] = el.value; });
@@ -112,11 +119,12 @@
         S.data.replies = S.data.replies.filter(function (t) { return t.id !== id; }); paint();
       });
     },
+    toggleJobs: function () { S.allJobs = !S.allJobs; paint(); },
     start: function (id, btn) {
       btn.disabled = true; btn.textContent = "Starting…";
       apiFetch("sourcing/" + id + "/find", { method: "POST", body: {} }).then(function () {
         S.data.jobs = S.data.jobs.filter(function (j) { return j.id !== id; }); if (window.showToast) showToast("Bella's on it"); load().then(paint);
-      }).catch(function (err) { btn.disabled = false; btn.textContent = "Start Bella on this job"; if (window.showToast) showToast(err.message, "error"); });
+      }).catch(function (err) { btn.disabled = false; btn.textContent = "Start"; if (window.showToast) showToast(err.message, "error"); });
     },
     ask: function () {
       var el = document.getElementById("td-ask"); var v = (el && el.value || "").trim(); if (!v) return;
