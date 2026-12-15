@@ -101,3 +101,24 @@ test("messages normalize from either API version", function () {
   assert.strictEqual(bot.normMsg({ id: "m", is_sender: 1, text: "hi", timestamp: "t" }).fromUs, true);
   assert.strictEqual(bot.normMsg({ id: "m", from_me: false, body: "yo" }).text, "yo");
 });
+
+test("referral bonus wording is not pay talk; real pay still is", function () {
+  assert.strictEqual(bot.guard("not looking", "If anyone comes to mind, we do pay a referral bonus.", []).ok, true);
+  assert.strictEqual(bot.guard("what's the referral bonus?", "Happy to share, we have a referral bonus.", []).ok, true);
+  assert.strictEqual(bot.guard("what does it pay?", "ok", []).ok, false);
+  assert.strictEqual(bot.guard("ok", "We pay $90/hr", []).ok, false);
+});
+
+test("names lose credentials and nicknames", function () {
+  assert.strictEqual(bot.cleanName("Ursula Bonner, MBA PMP"), "Ursula Bonner");
+  assert.strictEqual(bot.cleanName("Janay Bankhead, MPH"), "Janay Bankhead");
+  assert.strictEqual(bot.cleanName("Robert (Bob) Smith"), "Robert Smith");
+  assert.strictEqual(bot.cleanName("Dana Lee 🌟 RN"), "Dana Lee");
+});
+
+test("cut-off AI output is salvaged but never sent", function () {
+  const a = bot.parseAi('{"action":"send","reply":"Thanks, Ursula. What\'s the best email","category":');
+  assert.strictEqual(a.action, "escalate");
+  assert.ok(a.reply.startsWith("Thanks, Ursula"));
+  assert.strictEqual(bot.parseAi('x {"action":"send","reply":"hi"} y').reply, "hi");
+});

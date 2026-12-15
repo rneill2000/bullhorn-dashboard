@@ -32,10 +32,13 @@ const HARD_STOPS = [
   { re: /\b(non-?compete|noncompete)\b/i, why: "non-compete question" },
 ];
 
+// Referral-bonus wording is our standard ask, not pay talk.
+function scrubReferral(t) { return String(t || "").replace(/\b(we\s+)?(do\s+)?(also\s+)?(pay|offer|have)\s+(out\s+)?a\s+referral\s+bonus\b|\breferral\s+bonus(es)?\b/gi, " "); }
 function guard(candidateText, draft, clients) {
   const reasons = [];
+  const c = scrubReferral(candidateText), d = scrubReferral(draft);
   for (const h of HARD_STOPS) {
-    if (h.re.test(candidateText || "") || h.re.test(draft || "")) reasons.push(h.why);
+    if (h.re.test(c) || h.re.test(d)) reasons.push(h.why);
   }
   const hay = " " + clientMatch.core(candidateText || "") + " ";
   for (const c of clients || []) {
@@ -60,6 +63,14 @@ function extractContact(messages) {
     if (p) out.phone = p[0].trim();
   }
   return out;
+}
+
+/** "Ursula Bonner, MBA PMP" -> "Ursula Bonner"; drops credentials, emoji and nicknames in quotes/parens. */
+function cleanName(n) {
+  return String(n || "").split(",")[0].replace(/["“”(][^"“”)]*["“”)]/g, " ")
+    .replace(/[^\p{L}\p{M}' .-]/gu, " ")
+    .replace(/\b(MBA|PMP|MPH|MHA|MSN|BSN|RN|CPC|CHC|PhD|MD|MS|BS|CPHIMS|CSM|Jr|Sr|II|III)\b\.?/g, " ")
+    .replace(/\s+/g, " ").trim();
 }
 
 /** Bullhorn job priority 1 = Urgent, 2 = Hot: don't wait on self-scheduling. */
@@ -135,14 +146,22 @@ async function askClaude(ctx) {
   const resp = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify({ model: process.env.REPLY_BOT_MODEL || "claude-sonnet-5-5", max_tokens: 600, system: systemPrompt(),
+    body: JSON.stringify({ model: process.env.REPLY_BOT_MODEL || "claude-sonnet-5-5", max_tokens: 1000, system: systemPrompt(),
       messages: [{ role: "user", content: userPrompt(ctx) }] }),
   });
   if (!resp.ok) return { action: "escalate", reply: "", why: "AI error " + resp.status };
   const j = await resp.json();
   const text = (j.content || []).map(function (c) { return c.text || ""; }).join("");
-  const m = text.match(/\{[\s\S]*\}/);
-  try { return JSON.parse(m ? m[0] : text); } catch (e) { return { action: "escalate", reply: text.trim(), why: "unparsed AI output" }; }
+  const out = parseAi(text);
+  Object.defineProperty(out, "_usage", { value: j.usage || {}, enumerable: false });
+  return out;
+}
+function parseAi(text) {
+  const m = String(text || "").match(/\{[\s\S]*\}/);
+  try { return JSON.parse(m ? m[0] : text); } catch (e) {}
+  // Cut off or malformed: salvage the reply text if we can, but never auto-send it.
+  const r = String(text || "").match(/"reply"\s*:\s*"((?:[^"\\]|\\.)*)/);
+  return { action: "escalate", reply: r ? r[1].replace(/\\n/g, "\n").replace(/\\"/g, '"') : "", why: "draft incomplete" };
 }
 
 // ---- Unipile client (API v2) ----
@@ -233,6 +252,9 @@ module.exports = function registerReplyBot(app, deps) {
         id SERIAL PRIMARY KEY, chat_id TEXT NOT NULL, name TEXT, candidate_text TEXT, draft TEXT,
         action TEXT NOT NULL, why TEXT, category TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
       await db.query("ALTER TABLE reply_bot_log ADD COLUMN IF NOT EXISTS email TEXT, ADD COLUMN IF NOT EXISTS phone TEXT, ADD COLUMN IF NOT EXISTS job_id INTEGER, ADD COLUMN IF NOT EXISTS claimed_by TEXT, ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ");
+      await db.query(`CREATE TABLE IF NOT EXISTS reply_bot_metrics (
+        id SERIAL PRIMARY KEY, chat_id TEXT, received_at TIMESTAMPTZ, their_msg_at TIMESTAMPTZ, decided_at TIMESTAMPTZ,
+        sent_at TIMESTAMPTZ, action TEXT, ai_ms INTEGER, input_tokens INTEGER, output_tokens INTEGER, model TEXT)`);
       await db.query(`CREATE TABLE IF NOT EXISTS reply_bot_sent (provider_message_id TEXT PRIMARY KEY, chat_id TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`);
     })().catch(function (e) { schema = null; throw e; });
     return schema;
@@ -249,7 +271,7 @@ module.exports = function registerReplyBot(app, deps) {
       const other = (att || []).find(function (a) { return !(a.is_self || a.self || a.is_me); });
       name = (other && (other.name || other.display_name || other.attendee_name)) || (info && (info.name || info.title)) || "Unknown";
     }
-    const parts = name.trim().split(/\s+/);
+    const parts = cleanName(name).split(/\s+/);
     let job = null, notes = "";
     const row = await db.getOne(
       "SELECT sc.job_id, sc.review_note, sc.ai_read, j.title, j.type, j.public_description, j.description FROM sourcing_candidates sc LEFT JOIN jobs j ON j.id = sc.job_id " +
@@ -316,7 +338,11 @@ module.exports = function registerReplyBot(app, deps) {
         messages: ctx.messages.map(function (m) { return { sender: m.fromUs ? OWNER_NAME : ctx.name, text: m.text, when: m.when }; }) },
         { ownerName: OWNER_NAME, autoReplyOn: MODE() === "auto" }).catch(function () {});
       const clients = deps.getClients ? await deps.getClients().catch(function () { return []; }) : [];
+      const t0 = Date.now();
       const ai = await askClaude(ctx);
+      const u = ai._usage || {};
+      const metric = await db.getOne("INSERT INTO reply_bot_metrics (chat_id, received_at, their_msg_at, decided_at, ai_ms, input_tokens, output_tokens, model) VALUES ($1,$2,$3,NOW(),$4,$5,$6,$7) RETURNING id",
+        [chatId, ev.receivedAt || new Date().toISOString(), lastThem && lastThem.when ? new Date(lastThem.when).toISOString() : null, Date.now() - t0, u.input_tokens || null, u.output_tokens || null, process.env.REPLY_BOT_MODEL || "claude-sonnet-5-5"]).catch(function () { return null; });
       let d = decide({ mode: MODE(), ai: ai, candidateText: candidateText, clients: clients, messages: ctx.messages, job: ctx.job, contact: ctx.contact });
       if (ctx.contact.email || ctx.contact.phone) {
         await db.query("UPDATE reply_bot_log SET email = COALESCE(email,$2), phone = COALESCE(phone,$3), job_id = COALESCE(job_id,$4) WHERE chat_id = $1", [chatId, ctx.contact.email, ctx.contact.phone, ctx.job && ctx.job.id]);
@@ -343,9 +369,11 @@ module.exports = function registerReplyBot(app, deps) {
         const sent = await sendChat(chatId, ai.reply);
         const sentId = sent && (sent.message_id || sent.id || (sent.message && sent.message.id));
         if (sentId) await db.query("INSERT INTO reply_bot_sent (provider_message_id, chat_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [sentId, chatId]);
+        if (metric) await db.query("UPDATE reply_bot_metrics SET sent_at = NOW(), action = 'sent' WHERE id = $1", [metric.id]).catch(function () {});
         await db.query("INSERT INTO reply_bot_log (chat_id,name,candidate_text,draft,action,why,category) VALUES ($1,$2,$3,$4,'sent',$5,$6)",
           [chatId, ctx.name, candidateText, ai.reply, ai.why || "", ai.category]);
       } else {
+        if (metric) await db.query("UPDATE reply_bot_metrics SET action = 'escalated' WHERE id = $1", [metric.id]).catch(function () {});
         await db.query("INSERT INTO reply_bot_log (chat_id,name,candidate_text,draft,action,why,category) VALUES ($1,$2,$3,$4,'escalated',$5,$6)",
           [chatId, ctx.name, candidateText, ai.reply, d.why.join("; "), ai.category]);
         const base = process.env.BASE_URL || "https://dashboard.anuraconnect.com";
@@ -370,6 +398,7 @@ module.exports = function registerReplyBot(app, deps) {
     lastRaw = { at: new Date().toISOString(), body: req.body };
     if (MODE() === "off" || !uniOn()) return;
     const ev = parseEvent(req.body);
+    ev.receivedAt = new Date().toISOString();
     if (!ev.chatId || !/message/i.test(ev.event || "message")) return;
     if (ev.accountId && ev.accountId !== UNI_ACC()) return;
     handle(ev); // our own outgoing messages stop in decide(): last message is ours
@@ -416,6 +445,29 @@ module.exports = function registerReplyBot(app, deps) {
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
 
+  // Numbers for the weekly review: cost, speed, accuracy. Sonnet-class pricing per million tokens is configurable.
+  app.get("/api/reply-bot/review", async function (req, res) {
+    try {
+      await ready();
+      const days = Math.min(90, Number(req.query.days) || 7);
+      const m = await db.getOne(`SELECT COUNT(*)::int AS drafts, COUNT(*) FILTER (WHERE action='sent')::int AS sent,
+          COUNT(*) FILTER (WHERE action='escalated')::int AS escalated,
+          COALESCE(SUM(input_tokens),0)::bigint AS in_tok, COALESCE(SUM(output_tokens),0)::bigint AS out_tok,
+          ROUND(AVG(ai_ms))::int AS avg_ai_ms,
+          ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (sent_at - COALESCE(their_msg_at, received_at))))::numeric)::int AS median_reply_s,
+          ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (received_at - their_msg_at)))::numeric)::int AS median_detect_s
+        FROM reply_bot_metrics WHERE decided_at > NOW() - ($1 || ' days')::interval`, [String(days)]);
+      const why = await db.getAll(`SELECT why, COUNT(*)::int AS n FROM reply_bot_log WHERE action='escalated' AND created_at > NOW() - ($1 || ' days')::interval GROUP BY why ORDER BY n DESC LIMIT 10`, [String(days)]);
+      const calls = await db.getOne(`SELECT COUNT(*)::int AS alerts, COUNT(claimed_by)::int AS claimed,
+          ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (claimed_at - created_at))/60)::numeric,1) AS median_claim_min
+        FROM reply_bot_log WHERE action='call_alert' AND created_at > NOW() - ($1 || ' days')::interval`, [String(days)]);
+      const inP = Number(process.env.REPLY_BOT_PRICE_IN || 3), outP = Number(process.env.REPLY_BOT_PRICE_OUT || 15);
+      const aiCost = (Number(m.in_tok) * inP + Number(m.out_tok) * outP) / 1e6;
+      res.json({ days: days, mode: MODE(), model: process.env.REPLY_BOT_MODEL || "claude-sonnet-5-5", replies: m, escalationReasons: why, urgentCalls: calls,
+        cost: { aiUsd: Math.round(aiCost * 100) / 100, perDraftUsd: m.drafts ? Math.round(aiCost / m.drafts * 1000) / 1000 : 0, unipileUsdMonth: 55 } });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+
   app.get("/api/reply-bot/status", async function (req, res) {
     try {
       await ready();
@@ -431,6 +483,8 @@ module.exports.botStreak = botStreak;
 module.exports.extractContact = extractContact;
 module.exports.isUrgent = isUrgent;
 module.exports.parseEvent = parseEvent;
+module.exports.cleanName = cleanName;
+module.exports.parseAi = parseAi;
 module.exports.normMsg = normMsg;
 module.exports.userPrompt = userPrompt;
 module.exports.isWebhookPath = function (p) { return p === "/api/unipile/webhook"; };
