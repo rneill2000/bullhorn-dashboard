@@ -6309,7 +6309,9 @@ var SOURCING_STAGES = db.SOURCING_STAGES || ["identified","reached_out","talking
 var SOURCING_STAGE_LABELS = {
   identified: "ID'd", reached_out: "Reached Out", talking: "Talking to Us",
   interviewing: "Interviewing", collecting_refs: "Collecting Refs",
-  in_pipeline: "In Pipeline", submitted: "Submitted", passed: "Passed"
+  in_pipeline: "In Pipeline", submitted: "Submitted", passed: "Passed",
+  interested: "Interested", no_response: "No Response",
+  declined_internal: "We Passed", candidate_declined: "They Declined"
 };
 
 // Get all sourcing candidates for a job

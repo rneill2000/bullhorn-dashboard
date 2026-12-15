@@ -42,6 +42,9 @@ header.top-bar h1{font-size:18px;font-weight:700;color:#0f172a}
 .btn-primary{padding:8px 16px;border-radius:8px;border:none;background:#176087;font-size:13px;font-weight:600;color:#fff;cursor:pointer;font-family:inherit}
 .btn-primary:disabled,.btn-primary[disabled]{background:#cbd5e1;color:#64748b;cursor:not-allowed;opacity:1}
 .btn-primary:hover{background:#0E2E47}
+.btn-sm{padding:6px 12px;border-radius:8px;border:1px solid #e2e8f0;background:#fff;font-size:12px;font-weight:500;color:#475569;cursor:pointer;font-family:inherit;display:inline-flex;align-items:center;gap:4px;line-height:1.4;transition:background .15s,border-color .15s}
+.btn-sm:hover{background:#f8fafc;border-color:#cbd5e1}
+.btn-sm.active{background:#176087;border-color:#176087;color:#fff}
 .btn-export{padding:6px 12px;border-radius:8px;border:1px solid #e2e8f0;background:#fff;font-size:12px;font-weight:500;color:#475569;cursor:pointer;font-family:inherit;display:inline-flex;align-items:center;gap:4px}
 .btn-export:hover{background:#eff6ff;border-color:#53A2BE;color:#176087}
 .content{padding:24px;flex:1;overflow:auto}
@@ -6731,7 +6734,7 @@ function renderSourcingBoard() {
   var html = '<div class="src-top">';
   html += '<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">';
   html += '<label style="font-weight:600;font-size:14px">Job:</label>';
-  html += '<input id="src-job-search" type="text" placeholder="Search jobs by title or client..." style="flex:1;min-width:250px;padding:8px 12px;border:1px solid #d1d5db;border-radius:8px;font-size:13px" oninput="srcSearchJobs(this.value)">';
+  html += '<input id="src-job-search" type="text" placeholder="Search jobs by title or client..." value="' + esc(_srcJobLabel||"") + '" onfocus="this.select()" style="flex:1;min-width:250px;padding:8px 12px;border:1px solid #d1d5db;border-radius:8px;font-size:13px" oninput="srcSearchJobs(this.value)">';
   html += '<div id="src-job-results" style="display:none;position:absolute;z-index:100;background:white;border:1px solid #d1d5db;border-radius:8px;max-height:240px;overflow-y:auto;width:400px;box-shadow:0 4px 12px rgba(0,0,0,.12);margin-top:4px"></div>';
   html += '</div>';
   if (_srcJobId) {
@@ -6938,8 +6941,10 @@ function srcSearchJobs(q) {
     });
   }, 300);
 }
+var _srcJobLabel = "";
 function srcSelectJob(id, label) {
   _srcJobId = id;
+  _srcJobLabel = label || "";
   _srcChecked = {};
   _srcFilters = { stage:[], certs:[], role:[], source:[], grade:[], location:[] };
   _srcOpenDropdown = null;
