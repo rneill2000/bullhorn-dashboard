@@ -7,7 +7,7 @@ const START = Date.UTC(2027, 0, 4); // Jan 4, 2027
 const DAY = 86400000;
 
 function cand(id, extra) {
-  return Object.assign({ id: id, status: "Active", availMs: null, matchFactors: [] }, extra);
+  return Object.assign({ id: id, status: "Active", title: "Epic Beaker Analyst", availMs: null, matchFactors: [] }, extra);
 }
 
 test("drops people already on the job, with their submission status", function () {
@@ -45,4 +45,66 @@ test("never keeps DNU, whatever the score", function () {
 test("no start date on the job: availability filter is off", function () {
   const r = applyJobFilters([cand(1, { availMs: Date.UTC(2028, 0, 1) })], { startMs: null });
   assert.equal(r.kept.length, 1);
+});
+
+const { trainerOrGoLive } = require("./smart-match-filter");
+
+test("drops credentialed, principal and application trainers and go-live support", function () {
+  const titles = [
+    "Epic Cupid and Radiant Principal Trainer, Manager",
+    "Credentialed Trainer - Beaker",
+    "Epic CT / Beaker",
+    "Interim Epic Training Manager Enterprise Info",
+    "ATE - Go-Live Support",
+    "Go Live Support Consultant",
+    "At-the-Elbow Support Specialist",
+    "Command Center Lead",
+    "Epic Super User Coordinator",
+    "Principal Trainer",
+  ];
+  titles.forEach(function (t) { assert.ok(trainerOrGoLive({ title: t }), t); });
+  const r = applyJobFilters(titles.map((t, i) => cand(i + 1, { title: t })), { startMs: START });
+  assert.equal(r.kept.length, 0);
+  assert.equal(r.counts.trainerOrGoLive, titles.length);
+});
+
+test("keeps real PMs and analysts, including ones whose words only look close", function () {
+  const titles = [
+    "Epic Beaker Project Manager",
+    "Beaker/Aura/Integration PM",
+    "Senior Implementation Project Manager (Epic Beaker)",
+    "Epic Beaker Lead Analyst",
+    "Director Clinical AND Ancillary Applications",
+    "Patient Access Manager",
+    "Project Manager at UW Health",
+    "Go-Live Readiness Project Manager",
+  ];
+  titles.forEach(function (t) { assert.equal(trainerOrGoLive({ title: t }), null, t); });
+});
+
+test("preferred role counts too", function () {
+  assert.ok(trainerOrGoLive({ title: "Epic consultant", preferredRole: "Credentialed Trainer" }));
+});
+
+const { roleFit } = require("./smart-match-filter");
+
+test("only analysts, PMs, program managers and application leadership fit", function () {
+  [
+    "Epic Beaker Analyst", "Beaker/Aura/Integration PM", "Epic PM/PgM/Director",
+    "Senior Implementation Program Manager", "Ancillary and Integration Applications Manager",
+    "Director Clinical AND Ancillary Applications", "Epic Applications Team Lead", "IS Project Manager",
+  ].forEach(function (t) { assert.equal(roleFit({ title: t }), "fit", t); });
+  [
+    "Case Manager Community Support", "Account Manager", "Medical Technologist Laboratory Manager",
+    "Medical Laboratory Scientist Micro/Molecular", "Manager of Analytics and AI Imaging Services",
+  ].forEach(function (t) { assert.equal(roleFit({ title: t }), "no", t); });
+  assert.equal(roleFit({ title: "" }), "unknown");
+  assert.equal(roleFit({ title: "Director" }), "unknown");
+  assert.equal(roleFit({ title: "Senior Consultant" }), "unknown");
+});
+
+test("no title: kept, flagged to confirm role", function () {
+  const r = applyJobFilters([cand(1, { title: "" })], { startMs: START });
+  assert.equal(r.kept.length, 1);
+  assert.ok(r.kept[0].matchFactors.some(f => /confirm analyst\/PM role/.test(f)));
 });

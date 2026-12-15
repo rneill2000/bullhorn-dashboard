@@ -7,6 +7,43 @@ const DAY_MS = 86400000;
 const DEFAULT_GRACE_DAYS = 14;
 const NEVER_CONTACT_STATUSES = ["dnu", "do not use", "do not contact"];
 
+// Anura never staffs trainers or go-live surge. Judged on the current title and
+// preferred role, so a PM who started out as a CT years ago is not dropped.
+const TRAINER_OR_GO_LIVE = new RegExp([
+  "\\btrain(er|ers|ing)\\b",            // credentialed/principal/application trainer, training manager/lead
+  "credential", "\\binstructor\\b", "\\beducator\\b",
+  "go[- ]?live (support|surge|specialist|consultant|resource)",
+  "at[- ]the[- ]elbow", "command[- ]center", "super[- ]?user",
+  "\\bcutover support\\b", "\\bactivation support\\b",
+].join("|"), "i");
+// Trainer abbreviations only in capitals, so "at", "ct" and "pt" inside ordinary words never trip it.
+const TRAINER_ABBREV = /\b(CTs?|PTs?|ATs?|ATE)\b/;
+
+// What Anura does staff: analysts (build), project/program managers, implementation
+// and application leadership. Anything else in the title is not a fit.
+const ALLOWED_ROLE = new RegExp([
+  "analyst", "\\bbuild", "architect",
+  "project", "program", "\\bPg?Ms?\\b", "\\bPMO\\b", "\\bPMP\\b", "implementation",
+  "\\b(application|applications|apps|IS|IT|EHR|EMR|Epic|clinical|ancillary|systems?|informatics|integration)\\b[^|]{0,40}\\b(manager|director|lead|executive)\\b",
+  "\\b(manager|director|lead|executive)\\b[^|]{0,40}\\b(application|applications|apps|IS|IT|EHR|EMR|Epic|clinical systems|ancillary|informatics|integration)\\b",
+  "\\bCIO\\b", "\\bCMIO\\b", "\\bVP\\b", "vice president",
+].join("|"), "i");
+
+function roleFit(c) {
+  const text = [c.title, c.preferredRole].filter(Boolean).join(" | ");
+  if (!text.trim()) return "unknown";
+  if (ALLOWED_ROLE.test(text)) return "fit";
+  // A bare "Director" or "Manager" says nothing either way: keep and confirm.
+  if (/^\s*(senior |sr\.? |interim )?(manager|director|lead|consultant|executive)\s*$/i.test(text)) return "unknown";
+  return "no";
+}
+
+function trainerOrGoLive(c) {
+  const text = [c.title, c.preferredRole].filter(Boolean).join(" | ");
+  const m = text.match(TRAINER_OR_GO_LIVE) || text.match(TRAINER_ABBREV);
+  return m ? m[0] : null;
+}
+
 function fmtDate(ms) {
   const d = new Date(ms);
   return (d.getUTCMonth() + 1) + "/" + d.getUTCDate() + "/" + d.getUTCFullYear();
@@ -33,13 +70,25 @@ function applyJobFilters(candidates, opts) {
   const grace = (o.graceDays == null ? DEFAULT_GRACE_DAYS : o.graceDays) * DAY_MS;
   const kept = [];
   const excluded = [];
-  const counts = { onJob: 0, availableTooLate: 0, doNotContact: 0, unknownAvailability: 0 };
+  const counts = { onJob: 0, availableTooLate: 0, doNotContact: 0, trainerOrGoLive: 0, notAnalystOrPm: 0, unknownAvailability: 0 };
 
   (candidates || []).forEach(function (c) {
     const status = String(c.status || "").toLowerCase().trim();
     if (NEVER_CONTACT_STATUSES.indexOf(status) >= 0) {
       counts.doNotContact++;
       excluded.push(Object.assign({}, c, { excludedReason: "Status " + c.status }));
+      return;
+    }
+    const tr = trainerOrGoLive(c);
+    if (tr) {
+      counts.trainerOrGoLive++;
+      excluded.push(Object.assign({}, c, { excludedReason: "Trainer / go-live support (\"" + tr + "\" in title)" }));
+      return;
+    }
+    const fit = roleFit(c);
+    if (fit === "no") {
+      counts.notAnalystOrPm++;
+      excluded.push(Object.assign({}, c, { excludedReason: "Not an analyst or PM role (" + (c.title || c.preferredRole) + ")" }));
       return;
     }
     if (onJob.has(c.id)) {
@@ -56,10 +105,13 @@ function applyJobFilters(candidates, opts) {
       return;
     }
     const row = Object.assign({}, c);
+    if (fit === "unknown") {
+      row.matchFactors = (row.matchFactors || []).concat(["❓ Title too vague in Bullhorn — confirm analyst/PM role"]);
+    }
     if (!avail) {
       counts.unknownAvailability++;
       row.availabilityUnknown = true;
-      row.matchFactors = (c.matchFactors || []).concat(["❓ No availability date in Bullhorn — confirm before submitting"]);
+      row.matchFactors = (row.matchFactors || []).concat(["❓ No availability date in Bullhorn — confirm before submitting"]);
     }
     kept.push(row);
   });
@@ -67,4 +119,4 @@ function applyJobFilters(candidates, opts) {
   return { kept: kept, excluded: excluded, counts: counts };
 }
 
-module.exports = { applyJobFilters, realDate, DEFAULT_GRACE_DAYS };
+module.exports = { applyJobFilters, realDate, trainerOrGoLive, roleFit, DEFAULT_GRACE_DAYS };
