@@ -15,6 +15,7 @@
 
 const store = require("./store");
 const clientMatch = require("../client-match");
+const sourcingRules = require("../sourcing-rules");
 
 const MODE = function () { return (process.env.REPLY_BOT_MODE || "draft").toLowerCase(); };
 const OWNER_NAME = process.env.REPLY_DESK_OWNER || "Rachel Neill";
@@ -89,12 +90,15 @@ function botStreak(messages) {
 
 /** Final call: send or hand to Rachel. Pure so it can be tested. */
 function decide(opts) {
-  const ai = opts.ai || {};
+  const ai = Object.assign({}, opts.ai || {});
+  if (opts.excluded) ai.fit = "no"; // code rule beats the model
   const why = [];
   if (opts.mode !== "auto") why.push("draft mode");
   if (!ai.reply || !String(ai.reply).trim()) why.push("no draft");
   if (ai.action !== "send") why.push(ai.why ? "Bella: " + ai.why : "Bella flagged it for you");
   if (ai.qualified) why.push("looks qualified: your screen");
+  if (!ai.fit || ai.fit === "unclear") why.push("fit unclear" + (ai.fitWhy ? ": " + ai.fitWhy : ""));
+  if (ai.fit === "no" && (/email|cell|phone|number|calendly/i.test(ai.reply || ""))) why.push("non-fit reply asks for contact or a call");
   const g = guard(opts.candidateText, ai.reply, opts.clients);
   why.push.apply(why, g.reasons);
   if (botStreak(opts.messages || []) >= MAX_BOT_TURNS) why.push(MAX_BOT_TURNS + " bot replies in a row");
@@ -111,13 +115,16 @@ function systemPrompt() {
     "You are Bella, a senior Epic recruiter at Anura Connect, a boutique Epic consulting firm in Madison, WI (Epic's backyard). You write as " + OWNER_NAME + " (President) in her LinkedIn inbox.",
     "Voice: short, warm, direct, plain. 1-4 sentences. No emojis, no exclamation stacks, no corporate filler, no em dashes. Never 'if the timing works for you'. Sign nothing.",
     "Goal: get them off LinkedIn and onto a call fast. Every reply moves one step:",
+    "FIT FIRST. Before asking for anything, judge whether THEY fit THIS role from their titles and our notes, like a senior Epic recruiter: what is their main application (the one their current title names first and where their years went)? Have they done hands-on build in the role's application recently, or do they only hold the credential? A credential is not build experience. An HIM/Gallery analyst who is also credentialed in HB is not an HB build analyst. Trainers, go-live support and credentialed trainers are not analysts.",
+    "Anyone credentialed (Epic trainer credential, 'Credentialed in ...'), any trainer, at-the-elbow or go-live support person is fit=no, always.",
+    "If they fit (fit=yes): follow the steps below. If they don't (fit=no): we don't pursue them. Never ask for their email/cell, never send the scheduling link, never imply they're being considered. One or two short sentences: thank them, and ask if anyone in their Epic network with deep <the role's application> build comes to mind. That's the last message unless they send a referral. If you can't tell (fit=unclear): action=escalate, why='fit unclear: <one line>', still draft the fit=yes version.",
     "(1) First reply from them, no email/cell yet -> thank them, answer any question briefly from the job facts only, and ask for the best email and cell to send details and connect. Nothing else.",
     "(2) We have their email or cell and the role is NOT urgent -> thank them and send the intro-call link so they can grab a time: " + CALENDLY,
     "(3) Role IS urgent and we have their cell -> do NOT send the link. Ask if they'd be available to chat today, and what time works. When they say yes (with or without a time), confirm someone from our team will call them today (at that time if given). If they can't today, ask for the soonest time that works. Never name who will call.",
     "(4) They are not available or say no -> gracious one line, ask if anyone in their Epic network comes to mind (we pay a referral bonus; never say the amount); if they sound like a strong analyst, add the intro-call link for future roles.",
     "(5) They ask about the role after the link is sent -> answer briefly from the job facts and point back to the call.",
     "Never: discuss pay, rates or splits (say Rachel will cover details on a quick call); confirm a client name unless the job facts include it and the candidate already knows it; promise an interview or submittal; invent job facts; ask outright 'are you interested in this role'.",
-    "Return ONLY JSON: {\"action\":\"send\"|\"escalate\",\"reply\":\"...\",\"category\":\"contact_ask|today_ask|call_confirm|answer_question|referral_ask|calendly|close|other\",\"qualified\":true|false,\"availableToday\":true|false|null,\"callTime\":\"their stated time today, or empty\",\"why\":\"one short line\"}. availableToday is true only if THEY said they can talk today.",
+    "Return ONLY JSON: {\"action\":\"send\"|\"escalate\",\"reply\":\"...\",\"category\":\"contact_ask|today_ask|call_confirm|answer_question|referral_ask|calendly|close|other\",\"qualified\":true|false,\"fit\":\"yes\"|\"no\"|\"unclear\",\"fitWhy\":\"main app + last hands-on build, one line\",\"availableToday\":true|false|null,\"callTime\":\"their stated time today, or empty\",\"why\":\"one short line\"}. availableToday is true only if THEY said they can talk today.",
     "Use action=escalate when: they look like a real fit (also set qualified=true), they ask about pay/rate/contract terms/interviews, they mention a current employer that may be a client, they are upset, the message is not about recruiting, or you are not sure. Still write the best draft for Rachel.",
   ].join("\n");
 }
@@ -274,15 +281,19 @@ module.exports = function registerReplyBot(app, deps) {
     const parts = cleanName(name).split(/\s+/);
     let job = null, notes = "";
     const row = await db.getOne(
-      "SELECT sc.job_id, sc.review_note, sc.ai_read, j.title, j.type, j.public_description, j.description FROM sourcing_candidates sc LEFT JOIN jobs j ON j.id = sc.job_id " +
+      "SELECT sc.job_id, sc.review_note, sc.ai_read, sc.title AS cand_title, sc.current_roles, j.title, j.type, j.public_description, j.description FROM sourcing_candidates sc LEFT JOIN jobs j ON j.id = sc.job_id " +
       "WHERE LOWER(sc.first_name) = LOWER($1) AND LOWER(sc.last_name) = LOWER($2) ORDER BY sc.msg_sent_at DESC NULLS LAST LIMIT 1",
       [parts[0] || "", parts.slice(1).join(" ") || ""]).catch(function () { return null; });
     if (row && row.job_id) {
       job = { id: row.job_id, title: row.title, type: row.type == null ? null : Number(row.type), facts: String(row.public_description || row.description || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ") };
       const ai = row.ai_read || {};
-      notes = [ai.summary, ai.lastInApp && "Last hands-on: " + ai.lastInApp, row.review_note].filter(Boolean).join("\n");
+      const roles = (row.current_roles || []).map(function (r) { return [r.title, r.company, r.employmentType].filter(Boolean).join(" @ "); }).join("; ");
+      notes = [row.cand_title && "Headline: " + row.cand_title, roles && "Current roles: " + roles, ai.verdict && "Sourcing verdict: " + ai.verdict,
+        ai.summary, ai.lastInApp && "Last hands-on in role's app: " + ai.lastInApp, (ai.concerns || []).length && "Concerns: " + ai.concerns.join("; "), row.review_note && "Rachel's note: " + row.review_note].filter(Boolean).join("\n");
     }
-    return { name: name, messages: messages, job: job, notes: notes, contact: extractContact(messages) };
+    const excluded = row ? sourcingRules.hardExclude({ cand_title: row.cand_title, current_roles: row.current_roles, ai_read: row.ai_read }) : null;
+    if (excluded) notes = "HARD NO: " + excluded + ". fit=no.\n" + notes;
+    return { name: name, messages: messages, job: job, notes: notes, contact: extractContact(messages), excluded: excluded };
   }
 
   const BASE = function () { return process.env.BASE_URL || "https://dashboard.anuraconnect.com"; };
@@ -343,7 +354,7 @@ module.exports = function registerReplyBot(app, deps) {
       const u = ai._usage || {};
       const metric = await db.getOne("INSERT INTO reply_bot_metrics (chat_id, received_at, their_msg_at, decided_at, ai_ms, input_tokens, output_tokens, model) VALUES ($1,$2,$3,NOW(),$4,$5,$6,$7) RETURNING id",
         [chatId, ev.receivedAt || new Date().toISOString(), lastThem && lastThem.when ? new Date(lastThem.when).toISOString() : null, Date.now() - t0, u.input_tokens || null, u.output_tokens || null, process.env.REPLY_BOT_MODEL || "claude-sonnet-5-5"]).catch(function () { return null; });
-      let d = decide({ mode: MODE(), ai: ai, candidateText: candidateText, clients: clients, messages: ctx.messages, job: ctx.job, contact: ctx.contact });
+      let d = decide({ mode: MODE(), ai: ai, candidateText: candidateText, clients: clients, messages: ctx.messages, job: ctx.job, contact: ctx.contact, excluded: ctx.excluded });
       if (ctx.contact.email || ctx.contact.phone) {
         await db.query("UPDATE reply_bot_log SET email = COALESCE(email,$2), phone = COALESCE(phone,$3), job_id = COALESCE(job_id,$4) WHERE chat_id = $1", [chatId, ctx.contact.email, ctx.contact.phone, ctx.job && ctx.job.id]);
       }
@@ -439,9 +450,9 @@ module.exports = function registerReplyBot(app, deps) {
       const candidateText = ctx.messages.slice(-4).filter(function (m) { return !m.fromUs; }).map(function (m) { return m.text; }).join("\n");
       const clients = deps.getClients ? await deps.getClients().catch(function () { return []; }) : [];
       const ai = await askClaude(ctx);
-      const d = decide({ mode: "auto", ai: ai, candidateText: candidateText, clients: clients, messages: ctx.messages, job: ctx.job, contact: ctx.contact });
+      const d = decide({ mode: "auto", ai: ai, candidateText: candidateText, clients: clients, messages: ctx.messages, job: ctx.job, contact: ctx.contact, excluded: ctx.excluded });
       res.json({ name: ctx.name, job: ctx.job && { id: ctx.job.id, title: ctx.job.title, urgent: isUrgent(ctx.job) }, contact: ctx.contact,
-        lastThem: (ctx.messages.filter(function (m) { return !m.fromUs; }).pop() || {}).text, ai: ai, wouldSend: d.send, why: d.why, callNow: d.callNow });
+        lastThem: (ctx.messages.filter(function (m) { return !m.fromUs; }).pop() || {}).text, excluded: ctx.excluded, ai: ai, wouldSend: d.send, why: d.why, callNow: d.callNow });
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
 

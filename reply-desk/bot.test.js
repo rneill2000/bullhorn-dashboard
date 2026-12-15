@@ -5,7 +5,7 @@ const bot = require("./bot");
 
 const them = function (t) { return { fromUs: false, text: t }; };
 const us = function (t, byBot) { return { fromUs: true, byBot: !!byBot, text: t }; };
-const routine = { action: "send", reply: "Thanks Dana. Which Epic apps are you working in right now?", category: "screen", qualified: false };
+const routine = { action: "send", reply: "Thanks Dana. Which Epic apps are you working in right now?", category: "screen", qualified: false, fit: "yes" };
 
 test("routine reply is sent in auto mode", function () {
   const d = bot.decide({ mode: "auto", ai: routine, candidateText: "Hi, what is the role?", clients: [], messages: [us("hi"), them("Hi, what is the role?")] });
@@ -121,4 +121,21 @@ test("cut-off AI output is salvaged but never sent", function () {
   assert.strictEqual(a.action, "escalate");
   assert.ok(a.reply.startsWith("Thanks, Ursula"));
   assert.strictEqual(bot.parseAi('x {"action":"send","reply":"hi"} y').reply, "hi");
+});
+
+test("fit gate: unclear goes to Rachel; a non-fit never gets asked for contact info", function () {
+  const m = [them("I'd like to learn more")];
+  const unclear = Object.assign({}, routine, { fit: "unclear", fitWhy: "HIM first, HB credential only" });
+  const d1 = bot.decide({ mode: "auto", ai: unclear, candidateText: "x", clients: [], messages: m });
+  assert.strictEqual(d1.send, false);
+  assert.ok(d1.why.some(function (w) { return /fit unclear/.test(w); }));
+  const badAsk = Object.assign({}, routine, { fit: "no", reply: "Thanks Janay! What's the best email and cell?" });
+  assert.strictEqual(bot.decide({ mode: "auto", ai: badAsk, candidateText: "x", clients: [], messages: m }).send, false);
+  const goodNo = Object.assign({}, routine, { fit: "no", reply: "Thanks Janay! Anyone in your Epic network with deep HB build come to mind?" });
+  const calNo = Object.assign({}, routine, { fit: "no", reply: "Thanks! Grab a time on my calendly for future roles." });
+  assert.strictEqual(bot.decide({ mode: "auto", ai: calNo, candidateText: "x", clients: [], messages: m }).send, false);
+  // code exclusion overrides a model that said fit=yes
+  const fooled = Object.assign({}, routine, { fit: "yes", reply: "Great! What's the best email and cell?" });
+  assert.strictEqual(bot.decide({ mode: "auto", ai: fooled, candidateText: "x", clients: [], messages: m, excluded: "credentialed" }).send, false);
+  assert.strictEqual(bot.decide({ mode: "auto", ai: goodNo, candidateText: "x", clients: [], messages: m }).send, true);
 });

@@ -16,6 +16,7 @@ const { applyJobFilters, realDate } = require("./smart-match-filter");
 const { readProfile, profileFactors, toText: resumeText } = require("./profile-reader");
 const replyDesk = require("./reply-desk/routes");
 const replyBot = require("./reply-desk/bot");
+const sourcingRules = require("./sourcing-rules");
 const cors = require("cors");
 const path = require("path");
 const crypto = require("crypto");
@@ -315,6 +316,7 @@ app.use(function (req, res, next) {
 
 require("./mobile")(app, { db: db, bhFetchAll: bhFetchAll, bhFetch: bhFetch });
 replyDesk(app, { db: db });
+require("./grade-study")(app, { db: db });
 replyBot(app, { db: db, getUser: getUser, getClients: function () { return db.getCurrentClients(); } });
 app.use(express.static(path.join(__dirname, "public")));
 
@@ -4947,6 +4949,7 @@ app.post("/api/smart-match/:jobId/read/:candidateId", async (req, res) => {
       "A 'proficiency' is not a certification. Judge certifications the job requires.",
       "Read the whole resume, every role and its dates. Do not assume from titles.",
       "Epic alumni means Epic Systems was their EMPLOYER (Verona, WI). 'Epic Systems' in a skills list does not count.",
+      "Primary application: judge by what their current and recent job titles name FIRST and where most of their years went. 'Epic Applications Analyst HIM: Gallery & Hospital Billing' is an HIM analyst, not an HB analyst. A line like 'Credentialed in Resolute HB' is a credential, not build experience. For a role that needs deep build in one application, someone whose main application is different is 'no', even if they hold the credential, unless other roles show years of hands-on build in the role's application.",
       "Recency: a certification only counts if they have worked hands-on in that application recently. Say the month and year they last worked in it. Gap under ~2 years with deep experience (5+ years): maybe, and ask if they'd go back to it. Thin experience or a longer gap: no.",
       "Say whether they are a full-time employee at a health system, a consultant (name the firm), or independent. Full-time employees have to resign to take a contract; ask about that.",
       "Never recruit anyone who works at, or is on contract with, one of Anura's current clients. Flag it if you see it.",
@@ -6544,9 +6547,16 @@ app.post("/api/sourcing/:jobId/bulk-import", async (req, res) => {
       return res.status(400).json({ error: "No candidates provided" });
     }
 
-    var result = await db.bulkAddSourcing(jobId, candidates, user ? user.id : null, user ? user.name : "System");
-    console.log("[Sourcing] Bulk import to job", jobId, "— added:", result.added, "skipped:", result.skipped);
-    res.json({ success: true, added: result.added, skipped: result.skipped });
+    // Hard rules first (credentialed, trainers, ATE, go-live support): never loaded, never messaged.
+    var excluded = [];
+    candidates = candidates.filter(function (c) {
+      var why = sourcingRules.hardExclude(c);
+      if (why) excluded.push({ name: ((c.firstName || "") + " " + (c.lastName || "")).trim(), why: why });
+      return !why;
+    });
+    var result = candidates.length ? await db.bulkAddSourcing(jobId, candidates, user ? user.id : null, user ? user.name : "System") : { added: 0, skipped: 0 };
+    console.log("[Sourcing] Bulk import to job", jobId, "— added:", result.added, "skipped:", result.skipped, "excluded:", excluded.length);
+    res.json({ success: true, added: result.added, skipped: result.skipped, excluded: excluded });
   } catch (e) {
     console.error("[Sourcing] Bulk import error:", e.message);
     res.status(500).json({ error: e.message });
