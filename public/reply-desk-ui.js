@@ -40,10 +40,14 @@
     '.rd-empty b{display:block;font-size:16px;color:#0f172a;margin-bottom:4px}' +
     '@media(max-width:600px){.rd-big{font-size:19px}.rd-row{padding:12px}.rd-btn{min-height:44px;padding:10px 14px;font-size:14px;flex:1 1 auto;justify-content:center}.rd-actions .primary{flex-basis:100%}}';
 
+  var CSS2 = ".rd-draft{margin:10px 0 4px;padding:10px;border-radius:10px;background:#f3f7f5;border:1px solid #d6e6dd}" +
+    ".rd-draft textarea{width:100%;box-sizing:border-box;font:15px/1.4 -apple-system,system-ui,sans-serif;padding:10px;border:1px solid #c9d6cf;border-radius:8px;resize:vertical;background:#fff}" +
+    ".rd-flag{font-size:13px;color:#7a5200;background:#fff4dc;border-radius:6px;padding:6px 8px;margin-bottom:8px}.rd-flag.no{color:#8a1c1c;background:#fde8e8}" +
+    ".rd-sent{color:#0b6b3a;font-weight:600}";
   function ensureCss() {
     if (document.getElementById("rd-css")) return;
     var st = document.createElement("style");
-    st.id = "rd-css"; st.textContent = CSS;
+    st.id = "rd-css"; st.textContent = CSS + CSS2;
     document.head.appendChild(st);
   }
   function ago(iso) {
@@ -66,6 +70,22 @@
   }
   var ACTION_WORD = { needs_you: "Reply on LinkedIn", handling: "View on LinkedIn", waiting: "View on LinkedIn", closed: "View on LinkedIn" };
 
+  // Bella's draft for people who need you: edit if you want, tap Send, it goes from your LinkedIn seat.
+  var _drafts = {};
+  function draftBox(t) {
+    var d = _drafts[t.id];
+    if (!d || d.loading) return '<div class="rd-draft"><div class="rd-meta">Bella is drafting a reply…</div></div>';
+    if (d.error) return '<div class="rd-draft"><div class="rd-meta">Couldn\'t draft: ' + esc(d.error) + ' <a href="#" onclick="rdDraft(' + t.id + ',true);return false">Try again</a></div></div>';
+    if (d.sent) return '<div class="rd-draft rd-sent">Sent ✓</div>';
+    var h = '<div class="rd-draft">';
+    if (d.fit === "no") h += '<div class="rd-flag no">Not a target: ' + esc(d.fitWhy || "") + '</div>';
+    else if (d.flags && d.flags.length) h += '<div class="rd-flag">' + esc(d.flags.join(" · ")) + '</div>';
+    h += '<textarea id="rd-draft-' + t.id + '" rows="5">' + esc(d.draft || "") + '</textarea>';
+    h += '<div class="rd-actions"><button class="rd-btn primary" id="rd-send-' + t.id + '" onclick="rdSend(' + t.id + ')">Send</button>';
+    h += '<button class="rd-btn" onclick="rdDraft(' + t.id + ',true)">New draft</button></div></div>';
+    return h;
+  }
+
   function row(t) {
     var hot = t.column_key === "needs_you";
     var src = t.source === "recruiter" ? "Recruiter InMail" : "LinkedIn message";
@@ -75,8 +95,9 @@
     h += '<div class="rd-meta">' + src + (t.candidate_id ? '' : ' · not in Bullhorn yet') + '</div>';
     if (hot && t.reason) h += '<div class="rd-reason">' + esc(t.reason) + '</div>';
     if (t.last_text) h += '<div class="rd-quote">' + esc(t.last_text.length > 280 ? t.last_text.slice(0, 280) + "…" : t.last_text) + '</div>';
+    if (hot) h += draftBox(t);
     h += '<div class="rd-actions">';
-    h += '<a class="rd-btn primary" href="' + threadUrl(t) + '" target="_blank" rel="noopener">' + ACTION_WORD[t.column_key] + '</a>';
+    h += '<a class="rd-btn' + (hot ? '' : ' primary') + '" href="' + threadUrl(t) + '" target="_blank" rel="noopener">' + (hot ? 'Open in LinkedIn' : ACTION_WORD[t.column_key]) + '</a>';
     h += '<button class="rd-btn" onclick="rdToggle(' + t.id + ')">' + (_open[t.id] ? 'Hide conversation' : 'Show conversation') + '</button>';
     if (t.candidate_id) h += '<button class="rd-btn" onclick="rdRecord(' + t.candidate_id + ')">Bullhorn record</button>';
     if (t.column_key !== "closed") h += '<button class="rd-btn" onclick="rdDone(' + t.id + ')">Done</button>';
@@ -115,6 +136,7 @@
     }
     root.innerHTML = h + '</div>';
     Object.keys(_open).forEach(function (id) { if (_open[id]) fillThread(id); });
+    ((_rd.board && _rd.board.needs_you) || []).forEach(function (t) { if (!_drafts[t.id]) window.rdDraft(t.id); });
   }
 
   function fillThread(id) {
@@ -146,6 +168,23 @@
   };
   // A text alert links to /m#replies-<id>: open that person straight away.
   window.rdFocus = function (id) { _tab = "needs_you"; _open[id] = true; };
+  window.rdDraft = function (id, force) {
+    if (_drafts[id] && _drafts[id].loading) return;
+    if (_drafts[id] && !force) return;
+    _drafts[id] = { loading: true }; draw();
+    apiFetch("reply-bot/draft", { method: "POST", body: { threadPk: id } })
+      .then(function (r) { _drafts[id] = r; }).catch(function (e) { _drafts[id] = { error: e.message }; }).then(draw);
+  };
+  window.rdSend = function (id) {
+    var d = _drafts[id]; var ta = document.getElementById("rd-draft-" + id); var btn = document.getElementById("rd-send-" + id);
+    if (!d || !ta || !ta.value.trim()) return;
+    var t = ((_rd.board && _rd.board.needs_you) || []).find(function (x) { return x.id === id; }) || {};
+    btn.disabled = true; btn.textContent = "Sending…"; d.draft = ta.value;
+    apiFetch("reply-bot/send", { method: "POST", body: { chatId: d.chatId, text: ta.value.trim(), threadPk: id, name: t.name } })
+      .then(function () { d.sent = true; draw(); setTimeout(window.rdLoad, 1500); })
+      .catch(function (e) { btn.disabled = false; btn.textContent = "Send"; alertBox(e.message); });
+  };
+  function alertBox(msg) { var el = document.getElementById("rd-root"); if (el) el.insertAdjacentHTML("afterbegin", '<div class="rd-flag no">Not sent: ' + esc(msg) + '</div>'); }
   window.rdTab = function (c) { _tab = c; draw(); };
   window.rdToggle = function (id) { _open[id] = !_open[id]; draw(); };
   window.rdDone = function (id) { apiFetch("reply-desk/" + id + "/close", { method: "POST", body: { closed: true } }).then(window.rdLoad); };
