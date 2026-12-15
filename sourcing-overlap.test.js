@@ -57,3 +57,12 @@ test("current-client employees are a hard stop", () => {
   assert.equal(maybe.clientFlag, "maybe");
   assert.match(maybe.reasons[0], /confirm before approving/);
 });
+
+test("no reply from the team means try again; 1st-degree goes through Rachel's LinkedIn", () => {
+  const a = overlapFor({ overlapStatus: "team_touched", overlapDetail: "Suzie InMailed 6/24 for UPH. No reply.", liDegree: 1 });
+  assert.deepEqual(a.retouch, { channel: "personal" });
+  const b = overlapFor({ overlapStatus: "team_touched", overlapDetail: "Jen InMailed 8/10; they declined." });
+  assert.equal(b.retouch, null);
+  const c = overlapFor({ overlapStatus: "team_touched", overlapDetail: "Suzie InMailed 7/10, no response yet", liDegree: 2 });
+  assert.deepEqual(c.retouch, { channel: "recruiter" });
+});

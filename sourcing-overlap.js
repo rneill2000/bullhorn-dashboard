@@ -92,8 +92,13 @@ function overlapFor(row, ctx) {
   var seen = {};
   reasons = reasons.filter(function (r) { if (seen[r]) return false; seen[r] = 1; return true; });
 
+  // Team reached out and never heard back: worth another try, and from
+  // Rachel's personal LinkedIn when they're a 1st-degree connection.
+  var retouch = status === "team_touched" && reasons.some(function (r) { return /no (reply|response)|no response yet|never (replied|responded)/i.test(r); }) &&
+    !reasons.some(function (r) { return /declined|replied|accepted/i.test(r.replace(/no reply|never replied|no response( yet)?/ig, "")); });
   return { status: status, label: LABELS[status], reasons: reasons, checkedAt: row.overlapCheckedAt || null,
-    clientFlag: clientFlag ? clientFlag.strength : null };
+    clientFlag: clientFlag ? clientFlag.strength : null,
+    retouch: retouch ? { channel: row.liDegree === 1 ? "personal" : "recruiter" } : null };
 }
 
 // Hard stops: already on this job, or works at a current client.

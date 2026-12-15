@@ -819,6 +819,8 @@ async function createTables() {
   await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS current_roles JSONB`);
   // Rachel confirmed a 'maybe' client-name match is not actually a client
   await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS client_ok BOOLEAN DEFAULT false`);
+  // LinkedIn connection degree to Rachel's personal account (1 = 1st-degree)
+  await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS li_degree INTEGER`);
 
   // Sourcing outreach log — tracks when team members reach out to sourced candidates
   await query(`
@@ -3335,6 +3337,7 @@ async function dbGetSourcingForJob(jobId) {
       recruiterUrl: /linkedin\.com\/talent\//i.test(r.linkedin_url || "") ? r.linkedin_url : "",
       currentRoles: r.current_roles || null,
       clientOk: !!r.client_ok,
+      liDegree: r.li_degree || null,
       bhStatus: r.bh_status || "",
       availableMs: r.bh_available ? Number(r.bh_available) : null,
       createdAt: r.created_at,
@@ -3452,8 +3455,8 @@ async function dbUpdateSourcingCandidate(id, updates) {
   var sets = [];
   var vals = [];
   var idx = 1;
-  var allowed = ["stage","first_name","last_name","title","company","email","phone","linkedin_url","certs","epic_role","grade","location","notes","is_selected","candidate_id","source","overlap_status","overlap_detail","overlap_checked_at","review_status","review_note","ai_read","public_linkedin_url","current_roles","client_ok"];
-  var camelToSnake = {firstName:"first_name",lastName:"last_name",linkedinUrl:"linkedin_url",epicRole:"epic_role",isSelected:"is_selected",candidateId:"candidate_id",overlapStatus:"overlap_status",overlapDetail:"overlap_detail",overlapCheckedAt:"overlap_checked_at",reviewStatus:"review_status",reviewNote:"review_note",aiRead:"ai_read",publicLinkedinUrl:"public_linkedin_url",currentRoles:"current_roles",clientOk:"client_ok"};
+  var allowed = ["stage","first_name","last_name","title","company","email","phone","linkedin_url","certs","epic_role","grade","location","notes","is_selected","candidate_id","source","overlap_status","overlap_detail","overlap_checked_at","review_status","review_note","ai_read","public_linkedin_url","current_roles","client_ok","li_degree"];
+  var camelToSnake = {firstName:"first_name",lastName:"last_name",linkedinUrl:"linkedin_url",epicRole:"epic_role",isSelected:"is_selected",candidateId:"candidate_id",overlapStatus:"overlap_status",overlapDetail:"overlap_detail",overlapCheckedAt:"overlap_checked_at",reviewStatus:"review_status",reviewNote:"review_note",aiRead:"ai_read",publicLinkedinUrl:"public_linkedin_url",currentRoles:"current_roles",clientOk:"client_ok",liDegree:"li_degree"};
   if (updates.currentRoles && typeof updates.currentRoles === "object") updates = Object.assign({}, updates, { currentRoles: JSON.stringify(updates.currentRoles) });
   if (updates.aiRead && typeof updates.aiRead === "object") updates = Object.assign({}, updates, { aiRead: JSON.stringify(updates.aiRead) });
   if (updates.overlapStatus && !("overlapCheckedAt" in updates)) updates = Object.assign({}, updates, { overlapCheckedAt: new Date().toISOString() });

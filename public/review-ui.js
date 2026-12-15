@@ -85,6 +85,8 @@
     var stale = c.availableMs && c.availableMs < Date.now() - 90 * 86400000;
     x += "<span><i>Available</i>" + (c.availableMs ? h(day(c.availableMs)) + (stale ? ' <em class="rv-stale">old date, confirm</em>' : "") : "Ask") + "</span>";
     if (c.certs) x += "<span><i>Certs</i>" + h(c.certs) + "</span>";
+    if (r && r.lastInApp) x += "<span><i>Last hands-on</i>" + h(r.lastInApp) + "</span>";
+    if (c.liDegree) x += "<span><i>Your LinkedIn</i>" + (c.liDegree === 1 ? "1st connection" : c.liDegree === 2 ? "2nd" : "3rd+") + "</span>";
     if (c.location) x += "<span><i>Location</i>" + h(c.location) + "</span>";
     x += "<span><i>Bullhorn</i>" + (c.candidateId ? "In Bullhorn" + (c.bhStatus ? " · " + h(c.bhStatus) : "") : "Not in Bullhorn") + "</span>";
     x += "</div>";
@@ -92,6 +94,7 @@
     x += '<div class="rv-ov ' + o.cls + '"><b>' + o.label + "</b>";
     if (reasons.length) x += "<ul>" + reasons.map(function (t) { return "<li>" + h(t) + "</li>"; }).join("") + "</ul>";
     else if (o.note) x += "<div>" + o.note + "</div>";
+    if (c.overlap && c.overlap.retouch) x += '<div class="rv-retry">No reply, so it\'s worth another try' + (c.overlap.retouch.channel === "personal" ? ", from your personal LinkedIn (1st connection)." : ".") + "</div>";
     if (c.overlap && c.overlap.checkedAt) x += '<div class="rv-when">Checked ' + ago(c.overlap.checkedAt) + "</div>";
     x += "</div>";
 
@@ -210,7 +213,7 @@
     ".rv-facts{display:flex;flex-wrap:wrap;gap:6px 18px;margin:12px 0;font-size:14px}.rv-facts i{display:block;font-style:normal;font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:.04em}" +
     ".rv-ov{border-radius:10px;padding:10px 12px;font-size:13px;line-height:1.45}.rv-ov b{font-size:13px}.rv-ov ul{margin:4px 0 0;padding-left:18px}" +
     ".rv-ov.ok{background:#f0fdf4;color:#166534}.rv-ov.warn{background:#fffbeb;color:#92400e}.rv-ov.bad{background:#fef2f2;color:#991b1b}.rv-ov.grey{background:#f1f5f9;color:#475569}" +
-    ".rv-emp{margin-top:8px;font-size:14px;color:#0f172a}.rv-empd{color:#64748b}.rv-tag{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:6px;margin-right:4px;vertical-align:1px}.rv-tag.comp{background:#ede9fe;color:#5b21b6}.rv-tag.cons{background:#dcfce7;color:#166534}.rv-tag.fte{background:#dbeafe;color:#1e40af}.rv-tag.grey{background:#eef2f6;color:#475569}.rv-tag.warn{background:#fef3c7;color:#92400e}.rv-links{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:14px;font-size:14px;font-weight:600}.rv-links a{color:#176087;text-decoration:none;padding:6px 0}.rv-links a:hover{text-decoration:underline}.rv-stale{font-style:normal;font-size:12px;color:#b45309;font-weight:600}.rv-when{font-size:11px;opacity:.75;margin-top:4px}" +
+    ".rv-emp{margin-top:8px;font-size:14px;color:#0f172a}.rv-empd{color:#64748b}.rv-tag{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:6px;margin-right:4px;vertical-align:1px}.rv-tag.comp{background:#ede9fe;color:#5b21b6}.rv-tag.cons{background:#dcfce7;color:#166534}.rv-tag.fte{background:#dbeafe;color:#1e40af}.rv-tag.grey{background:#eef2f6;color:#475569}.rv-tag.warn{background:#fef3c7;color:#92400e}.rv-links{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:14px;font-size:14px;font-weight:600}.rv-links a{color:#176087;text-decoration:none;padding:6px 0}.rv-links a:hover{text-decoration:underline}.rv-retry{margin-top:6px;font-weight:600;color:#166534}.rv-stale{font-style:normal;font-size:12px;color:#b45309;font-weight:600}.rv-when{font-size:11px;opacity:.75;margin-top:4px}" +
     ".rv-sum{margin:12px 0 4px;line-height:1.5}" +
     ".rv-b{font-size:14px;margin-top:8px}.rv-b b{font-size:12px;color:#64748b;text-transform:uppercase;letter-spacing:.04em}.rv-b ul{margin:2px 0 0;padding-left:18px;line-height:1.5}" +
     ".rv-act{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px}" +
