@@ -6562,6 +6562,11 @@ app.put("/api/sourcing/:id", async (req, res) => {
     var body = req.body || {};
     if (body.reviewStatus && sourcingOverlap.REVIEW.indexOf(body.reviewStatus) < 0) return res.status(400).json({ error: "Bad reviewStatus" });
     if (body.overlapStatus && sourcingOverlap.RANK[body.overlapStatus] === undefined) return res.status(400).json({ error: "Bad overlapStatus" });
+    // Message flow: none -> drafted -> approved (Rachel) -> sent (Claude). 'hold' = waiting on something.
+    if (body.msgStatus && ["none", "drafted", "hold", "approved", "sent"].indexOf(body.msgStatus) < 0) return res.status(400).json({ error: "Bad msgStatus" });
+    if (body.msgStatus === "sent" && !body.msgSentAt) body.msgSentAt = new Date().toISOString();
+    // Editing an approved message sends it back to Rachel.
+    if (body.msgDraft != null && !body.msgStatus) body.msgStatus = "drafted";
     var result = await db.updateSourcingCandidate(id, body);
     if (!result) return res.status(404).json({ error: "Not found" });
     console.log("[Sourcing] Updated", id);
