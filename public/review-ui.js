@@ -141,6 +141,7 @@
     x += '<div class="rv-top"><div><div class="rv-job">' + h(j.title || "Job " + S.jobId) + "</div>";
     x += '<div class="rv-jobsub">' + h([j.client, j.startDate ? "starts " + day(j.startDate) : ""].filter(Boolean).join(" · ")) + "</div></div>";
     x += '<div class="rv-count"><b>' + pending.length + "</b> to review<br><b>" + approved.length + "</b> approved</div></div>";
+    x += '<div id="rv-find-host" style="margin:0 12px 12px"></div>';
 
     var tab = S.tab || (pending.length ? "people" : approved.length ? "messages" : "people");
     S.tab = tab;
@@ -167,6 +168,7 @@
     }
     x += "</div>";
     S.el.innerHTML = x;
+    RV.find(document.getElementById("rv-find-host"), S.jobId);
   }
 
   var CH = { recruiter: "InMail from your Recruiter seat", personal: "Message from your personal LinkedIn (1st connection)" };
@@ -212,6 +214,28 @@
       if (typeof showToast === "function") showToast("Didn't save: " + e.message, "error");
       throw e;
     });
+  }
+
+  // ── Find people: Rachel requests a search; Claude's scheduled run picks it up ──
+  function reqLine(r) {
+    if (!r) return "";
+    var when = function (v) { if (!v) return ""; var d = new Date(v); return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); };
+    if (r.status === "queued") return "Search requested " + when(r.createdAt) + ". Claude picks it up within 30 minutes during work hours.";
+    if (r.status === "running") return "Claude is searching now (started " + when(r.startedAt) + ").";
+    if (r.status === "done") return "Last search finished " + when(r.finishedAt) + (r.added != null ? ": " + r.added + " people added for review." : ".");
+    if (r.status === "failed") return "Last search hit a problem" + (r.note ? ": " + r.note : "") + ". Tap Find people to try again.";
+    return "";
+  }
+  function findHtml(jobId, r) {
+    var open = r && (r.status === "queued" || r.status === "running");
+    var x = '<div class="rv-find" id="rv-find-' + jobId + '">';
+    x += '<div class="rv-find-row"><button class="rv-btn go" ' + (open ? "disabled" : "") + ' onclick="RV.findOpen(' + jobId + ')">' + (open ? (r.status === "running" ? "Searching…" : "Search requested") : "Find people") + "</button>";
+    x += '<span class="rv-find-st">' + h(reqLine(r)) + "</span></div>";
+    x += '<div class="rv-find-form" id="rv-find-form-' + jobId + '" style="display:none"><label class="rv-lbl">Must-haves (optional)</label>' +
+      '<textarea class="rv-ta" id="rv-find-mh-' + jobId + '" rows="3" placeholder="e.g. current HB cert, 3+ yrs build, one go-live, W-2 preferred"></textarea>' +
+      '<div class="rv-act"><button class="rv-btn go" onclick="RV.findGo(' + jobId + ')">Start search</button><button class="rv-btn ghost" onclick="RV.findCancel(' + jobId + ')">Cancel</button></div></div>';
+    x += "</div>";
+    return x;
   }
 
   var RV = {
@@ -273,6 +297,24 @@
         draw();
       });
     },
+    // Renders the Find people control into el for a job, with the latest request's status.
+    find: function (el, jobId) {
+      if (!el) return;
+      el.innerHTML = findHtml(jobId, null);
+      apiFetch("sourcing-requests", { jobId: jobId }).then(function (r) {
+        el.innerHTML = findHtml(jobId, (r.data || [])[0] || null);
+      }).catch(function () {});
+    },
+    findOpen: function (jobId) { var f = document.getElementById("rv-find-form-" + jobId); if (f) f.style.display = "block"; },
+    findCancel: function (jobId) { var f = document.getElementById("rv-find-form-" + jobId); if (f) f.style.display = "none"; },
+    findGo: function (jobId) {
+      var mh = (document.getElementById("rv-find-mh-" + jobId) || {}).value || "";
+      apiFetch("sourcing/" + jobId + "/find", { method: "POST", body: { mustHaves: mh } }).then(function (r) {
+        var box = document.getElementById("rv-find-" + jobId);
+        if (box) box.outerHTML = findHtml(jobId, r.request);
+        if (typeof showToast === "function") showToast(r.existing ? "Already requested for this job" : "Search requested. You'll see people here when it's done.");
+      }).catch(function (e) { if (typeof showToast === "function") showToast("Didn't save: " + e.message, "error"); });
+    },
     toggleSkipped: function () { S.showSkipped = !S.showSkipped; draw(); },
     // Small list of jobs waiting on review, for home screens.
     summary: function () { return apiFetch("sourcing-review").then(function (r) { return r.data || []; }); },
@@ -293,7 +335,7 @@
     ".rv-facts{display:flex;flex-wrap:wrap;gap:6px 18px;margin:12px 0;font-size:14px}.rv-facts i{display:block;font-style:normal;font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:.04em}" +
     ".rv-ov{border-radius:10px;padding:10px 12px;font-size:13px;line-height:1.45}.rv-ov b{font-size:13px}.rv-ov ul{margin:4px 0 0;padding-left:18px}" +
     ".rv-ov.ok{background:#f0fdf4;color:#166534}.rv-ov.warn{background:#fffbeb;color:#92400e}.rv-ov.bad{background:#fef2f2;color:#991b1b}.rv-ov.grey{background:#f1f5f9;color:#475569}" +
-    ".rv-emp{margin-top:8px;font-size:14px;color:#0f172a}.rv-empd{color:#64748b}.rv-tag{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:6px;margin-right:4px;vertical-align:1px}.rv-tag.comp{background:#ede9fe;color:#5b21b6}.rv-tag.cons{background:#dcfce7;color:#166534}.rv-tag.fte{background:#dbeafe;color:#1e40af}.rv-tag.grey{background:#eef2f6;color:#475569}.rv-tag.warn{background:#fef3c7;color:#92400e}.rv-links{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:14px;font-size:14px;font-weight:600}.rv-links a{color:#176087;text-decoration:none;padding:6px 0}.rv-links a:hover{text-decoration:underline}.rv-retry{margin-top:6px;font-weight:600;color:#166534}.rv-steps{display:flex;gap:8px;margin:0 12px 14px}.rv-step{flex:1;min-height:44px;border:1.5px solid #cbd5e1;background:#fff;border-radius:10px;font:600 15px inherit;font-family:inherit;color:#475569;cursor:pointer}.rv-step b{display:inline-block;width:22px;height:22px;line-height:22px;border-radius:50%;background:#e2e8f0;color:#334155;margin-right:6px;font-size:12px}.rv-step.on{border-color:#176087;color:#0E2E47;background:#f0f7fb}.rv-step.on b{background:#176087;color:#fff}.rv-step:disabled{opacity:.5;cursor:not-allowed}.rv-badge{background:#dc2626;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px;margin-left:4px}.rv-next{background:#f0f7fb;border:1px solid #cfe3ee;border-radius:12px;margin:0 12px 12px;padding:14px 16px;line-height:1.5}.rv-next .rv-btn{margin-left:6px}.rv-bulk{margin:0 12px 8px;text-align:right}.rv-lbl{display:block;font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:.04em;margin:12px 0 4px}.rv-in,.rv-ta{width:100%;box-sizing:border-box;border:1.5px solid #cbd5e1;border-radius:10px;padding:10px 12px;font:15px/1.5 inherit;font-family:inherit;color:#0f172a;background:#fff}.rv-ta{resize:vertical;min-height:150px}.rv-in:disabled,.rv-ta:disabled{background:#f8fafc;color:#475569}.rv-stale{font-style:normal;font-size:12px;color:#b45309;font-weight:600}.rv-when{font-size:11px;opacity:.75;margin-top:4px}" +
+    ".rv-emp{margin-top:8px;font-size:14px;color:#0f172a}.rv-empd{color:#64748b}.rv-tag{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:6px;margin-right:4px;vertical-align:1px}.rv-tag.comp{background:#ede9fe;color:#5b21b6}.rv-tag.cons{background:#dcfce7;color:#166534}.rv-tag.fte{background:#dbeafe;color:#1e40af}.rv-tag.grey{background:#eef2f6;color:#475569}.rv-tag.warn{background:#fef3c7;color:#92400e}.rv-links{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:14px;font-size:14px;font-weight:600}.rv-links a{color:#176087;text-decoration:none;padding:6px 0}.rv-links a:hover{text-decoration:underline}.rv-retry{margin-top:6px;font-weight:600;color:#166534}.rv-steps{display:flex;gap:8px;margin:0 12px 14px}.rv-step{flex:1;min-height:44px;border:1.5px solid #cbd5e1;background:#fff;border-radius:10px;font:600 15px inherit;font-family:inherit;color:#475569;cursor:pointer}.rv-step b{display:inline-block;width:22px;height:22px;line-height:22px;border-radius:50%;background:#e2e8f0;color:#334155;margin-right:6px;font-size:12px}.rv-step.on{border-color:#176087;color:#0E2E47;background:#f0f7fb}.rv-step.on b{background:#176087;color:#fff}.rv-step:disabled{opacity:.5;cursor:not-allowed}.rv-badge{background:#dc2626;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px;margin-left:4px}.rv-next{background:#f0f7fb;border:1px solid #cfe3ee;border-radius:12px;margin:0 12px 12px;padding:14px 16px;line-height:1.5}.rv-next .rv-btn{margin-left:6px}.rv-bulk{margin:0 12px 8px;text-align:right}.rv-lbl{display:block;font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:.04em;margin:12px 0 4px}.rv-in,.rv-ta{width:100%;box-sizing:border-box;border:1.5px solid #cbd5e1;border-radius:10px;padding:10px 12px;font:15px/1.5 inherit;font-family:inherit;color:#0f172a;background:#fff}.rv-ta{resize:vertical;min-height:150px}.rv-in:disabled,.rv-ta:disabled{background:#f8fafc;color:#475569}.rv-find{background:#fff;border:1px solid #e5e9ef;border-radius:12px;padding:12px 14px}.rv-find-row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.rv-find-st{color:#475569;font-size:14px;flex:1;min-width:200px}.rv-stale{font-style:normal;font-size:12px;color:#b45309;font-weight:600}.rv-when{font-size:11px;opacity:.75;margin-top:4px}" +
     ".rv-sum{margin:12px 0 4px;line-height:1.5}" +
     ".rv-b{font-size:14px;margin-top:8px}.rv-b b{font-size:12px;color:#64748b;text-transform:uppercase;letter-spacing:.04em}.rv-b ul{margin:2px 0 0;padding-left:18px;line-height:1.5}" +
     ".rv-act{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px}" +
