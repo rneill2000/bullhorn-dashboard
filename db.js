@@ -814,6 +814,9 @@ async function createTables() {
   await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS review_note TEXT DEFAULT ''`);
   // Claude's read of the full profile: {verdict, summary, strengths[], concerns[], ask[]}
   await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS ai_read JSONB`);
+  // Public linkedin.com/in/ URL (linkedin_url may be a Recruiter-only link) and current roles [{title, company, employmentType}]
+  await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS public_linkedin_url TEXT`);
+  await query(`ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS current_roles JSONB`);
 
   // Sourcing outreach log — tracks when team members reach out to sourced candidates
   await query(`
@@ -3326,6 +3329,9 @@ async function dbGetSourcingForJob(jobId) {
       reviewStatus: r.review_status || "pending",
       reviewNote: r.review_note || "",
       aiRead: r.ai_read || null,
+      publicLinkedinUrl: r.public_linkedin_url || (/linkedin\.com\/in\//i.test(r.linkedin_url || "") ? r.linkedin_url : ""),
+      recruiterUrl: /linkedin\.com\/talent\//i.test(r.linkedin_url || "") ? r.linkedin_url : "",
+      currentRoles: r.current_roles || null,
       bhStatus: r.bh_status || "",
       availableMs: r.bh_available ? Number(r.bh_available) : null,
       createdAt: r.created_at,
@@ -3384,8 +3390,8 @@ async function dbGetSourcingOverlapContext(jobId, rows) {
 async function dbAddSourcingCandidate(jobId, data) {
   if (!dbReady) throw new Error("Database not enabled");
   var result = await query(
-    `INSERT INTO sourcing_candidates (job_id, candidate_id, source, stage, first_name, last_name, title, company, email, phone, linkedin_url, certs, epic_role, grade, location, notes, is_selected, added_by, added_by_name, overlap_status, overlap_detail, overlap_checked_at, ai_read)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
+    `INSERT INTO sourcing_candidates (job_id, candidate_id, source, stage, first_name, last_name, title, company, email, phone, linkedin_url, certs, epic_role, grade, location, notes, is_selected, added_by, added_by_name, overlap_status, overlap_detail, overlap_checked_at, ai_read, public_linkedin_url, current_roles)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
      RETURNING id`,
     [jobId, data.candidateId || null, data.source || "manual", data.stage || "identified",
      data.firstName || "", data.lastName || "", data.title || "", data.company || "",
@@ -3393,7 +3399,8 @@ async function dbAddSourcingCandidate(jobId, data) {
      data.certs || "", data.epicRole || "", data.grade || "", data.location || "",
      data.notes || "", data.isSelected !== false, data.addedBy || null, data.addedByName || "",
      data.overlapStatus || null, data.overlapDetail || "", data.overlapStatus ? new Date().toISOString() : null,
-     data.aiRead ? JSON.stringify(data.aiRead) : null]
+     data.aiRead ? JSON.stringify(data.aiRead) : null,
+     data.publicLinkedinUrl || null, data.currentRoles ? JSON.stringify(data.currentRoles) : null]
   );
   return result.rows[0];
 }
@@ -3427,8 +3434,9 @@ async function dbUpdateSourcingCandidate(id, updates) {
   var sets = [];
   var vals = [];
   var idx = 1;
-  var allowed = ["stage","first_name","last_name","title","company","email","phone","linkedin_url","certs","epic_role","grade","location","notes","is_selected","candidate_id","source","overlap_status","overlap_detail","overlap_checked_at","review_status","review_note","ai_read"];
-  var camelToSnake = {firstName:"first_name",lastName:"last_name",linkedinUrl:"linkedin_url",epicRole:"epic_role",isSelected:"is_selected",candidateId:"candidate_id",overlapStatus:"overlap_status",overlapDetail:"overlap_detail",overlapCheckedAt:"overlap_checked_at",reviewStatus:"review_status",reviewNote:"review_note",aiRead:"ai_read"};
+  var allowed = ["stage","first_name","last_name","title","company","email","phone","linkedin_url","certs","epic_role","grade","location","notes","is_selected","candidate_id","source","overlap_status","overlap_detail","overlap_checked_at","review_status","review_note","ai_read","public_linkedin_url","current_roles"];
+  var camelToSnake = {firstName:"first_name",lastName:"last_name",linkedinUrl:"linkedin_url",epicRole:"epic_role",isSelected:"is_selected",candidateId:"candidate_id",overlapStatus:"overlap_status",overlapDetail:"overlap_detail",overlapCheckedAt:"overlap_checked_at",reviewStatus:"review_status",reviewNote:"review_note",aiRead:"ai_read",publicLinkedinUrl:"public_linkedin_url",currentRoles:"current_roles"};
+  if (updates.currentRoles && typeof updates.currentRoles === "object") updates = Object.assign({}, updates, { currentRoles: JSON.stringify(updates.currentRoles) });
   if (updates.aiRead && typeof updates.aiRead === "object") updates = Object.assign({}, updates, { aiRead: JSON.stringify(updates.aiRead) });
   if (updates.overlapStatus && !("overlapCheckedAt" in updates)) updates = Object.assign({}, updates, { overlapCheckedAt: new Date().toISOString() });
   Object.keys(updates).forEach(function(k) {

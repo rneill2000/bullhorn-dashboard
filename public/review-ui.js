@@ -24,6 +24,21 @@
     clear: { cls: "ok", label: "Clear", note: "No one on the team has contacted them." },
     unchecked: { cls: "grey", label: "Not checked yet", note: "Overlap check hasn't run. Approve unlocks after it does." },
   };
+  var EMP = {
+    competitor_consultant: ["comp", "Competitor"],
+    consultant: ["cons", "Consultant"],
+    independent: ["cons", "Independent"],
+    health_system_fte: ["fte", "Health system FTE"],
+    other_fte: ["grey", "Full-time"],
+    unknown: ["warn", "Ask"],
+  };
+  function where(em) {
+    var l = em.label || "";
+    if (em.type === "consultant") return /^Consultant at /.test(l) ? "at " + l.slice(14) : l.replace(/^Consultant( · )?/, "");
+    if (em.type === "competitor_consultant") return em.employer || em.competitor || "";
+    if (em.type === "independent") return "";
+    return l.replace(/^Full-time at /, "");
+  }
   var VERDICT = { strong: ["ok", "Strong"], maybe: ["warn", "Maybe"], no: ["bad", "Weak"], unknown: ["grey", "No resume"] };
   var RANK = { strong: 0, maybe: 1, unknown: 2, no: 3 };
 
@@ -49,12 +64,18 @@
     var x = '<article class="rv-card rv-' + status + '" id="rv-' + c.id + '">';
 
     x += '<div class="rv-head"><div class="rv-name">';
-    x += c.linkedinUrl ? '<a href="' + h(c.linkedinUrl) + '" target="_blank" rel="noopener">' + h(c.name) + "</a>" : h(c.name);
+    var pub = c.publicLinkedinUrl || "";
+    x += pub ? '<a href="' + h(pub) + '" target="_blank" rel="noopener">' + h(c.name) + "</a>" : h(c.name);
     x += "</div>";
     if (v) x += '<span class="rv-pill ' + v[0] + '">' + v[1] + "</span>";
     x += "</div>";
     var sub = [c.title, c.company].filter(Boolean).join(" · ");
     if (sub) x += '<div class="rv-sub">' + h(sub) + "</div>";
+    var em = c.employment;
+    if (em) {
+      var ek = EMP[em.type] || EMP.unknown;
+      x += '<div class="rv-emp"><span class="rv-tag ' + ek[0] + '">' + ek[1] + "</span> " + h(where(em)) + (em.detail ? '<span class="rv-empd"> · ' + h(em.detail) + "</span>" : "") + "</div>";
+    }
 
     x += '<div class="rv-facts">';
     var stale = c.availableMs && c.availableMs < Date.now() - 90 * 86400000;
@@ -75,6 +96,12 @@
       x += bullets("Strengths", r.strengths) + bullets("Watch", r.concerns) + bullets("Ask them", r.ask);
     }
 
+    var links = [];
+    if (c.publicLinkedinUrl) links.push('<a href="' + h(c.publicLinkedinUrl) + '" target="_blank" rel="noopener">LinkedIn profile ↗</a>');
+    if (c.recruiterUrl) links.push('<a href="' + h(c.recruiterUrl) + '" target="_blank" rel="noopener">Recruiter ↗</a>');
+    if (!c.publicLinkedinUrl && !c.recruiterUrl && c.linkedinUrl) links.push('<a href="' + h(c.linkedinUrl) + '" target="_blank" rel="noopener">LinkedIn ↗</a>');
+    if (c.candidateId && window.RV_OPEN_RECORD) links.push('<a href="#" onclick="RV_OPEN_RECORD(' + c.candidateId + ');return false">Bullhorn record</a>');
+    if (links.length) x += '<div class="rv-links">' + links.join("") + "</div>";
     x += '<div class="rv-act">';
     if (ov === "on_job") {
       x += '<span class="rv-done">Skipped automatically</span>';
@@ -87,7 +114,6 @@
       x += '<button class="rv-btn go"' + (locked ? ' disabled title="Overlap check hasn\'t run yet"' : "") + ' onclick="RV.set(' + c.id + ',\'approved\')">Approve</button>';
       x += '<button class="rv-btn" onclick="RV.set(' + c.id + ',\'skipped\')">Skip</button>';
     }
-    if (c.candidateId && window.RV_OPEN_RECORD) x += '<button class="rv-btn ghost" onclick="RV_OPEN_RECORD(' + c.candidateId + ')">Bullhorn</button>';
     x += "</div></article>";
     return x;
   }
@@ -163,7 +189,7 @@
     ".rv-facts{display:flex;flex-wrap:wrap;gap:6px 18px;margin:12px 0;font-size:14px}.rv-facts i{display:block;font-style:normal;font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:.04em}" +
     ".rv-ov{border-radius:10px;padding:10px 12px;font-size:13px;line-height:1.45}.rv-ov b{font-size:13px}.rv-ov ul{margin:4px 0 0;padding-left:18px}" +
     ".rv-ov.ok{background:#f0fdf4;color:#166534}.rv-ov.warn{background:#fffbeb;color:#92400e}.rv-ov.bad{background:#fef2f2;color:#991b1b}.rv-ov.grey{background:#f1f5f9;color:#475569}" +
-    ".rv-stale{font-style:normal;font-size:12px;color:#b45309;font-weight:600}.rv-when{font-size:11px;opacity:.75;margin-top:4px}" +
+    ".rv-emp{margin-top:8px;font-size:14px;color:#0f172a}.rv-empd{color:#64748b}.rv-tag{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:6px;margin-right:4px;vertical-align:1px}.rv-tag.comp{background:#ede9fe;color:#5b21b6}.rv-tag.cons{background:#dcfce7;color:#166534}.rv-tag.fte{background:#dbeafe;color:#1e40af}.rv-tag.grey{background:#eef2f6;color:#475569}.rv-tag.warn{background:#fef3c7;color:#92400e}.rv-links{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:14px;font-size:14px;font-weight:600}.rv-links a{color:#176087;text-decoration:none;padding:6px 0}.rv-links a:hover{text-decoration:underline}.rv-stale{font-style:normal;font-size:12px;color:#b45309;font-weight:600}.rv-when{font-size:11px;opacity:.75;margin-top:4px}" +
     ".rv-sum{margin:12px 0 4px;line-height:1.5}" +
     ".rv-b{font-size:14px;margin-top:8px}.rv-b b{font-size:12px;color:#64748b;text-transform:uppercase;letter-spacing:.04em}.rv-b ul{margin:2px 0 0;padding-left:18px;line-height:1.5}" +
     ".rv-act{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px}" +

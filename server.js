@@ -10,6 +10,7 @@
  */
 
 const sourcingOverlap = require("./sourcing-overlap");
+const employment = require("./employment");
 const express = require("express");
 const cors = require("cors");
 const path = require("path");
@@ -6339,6 +6340,7 @@ app.get("/api/sourcing/:jobId", async (req, res) => {
     var review = { pending: 0, approved: 0, skipped: 0, ready: 0, onJob: 0 };
     candidates.forEach(function(c) {
       c.overlap = sourcingOverlap.overlapFor(c, overlapCtx);
+      c.employment = employment.classifyEmployment(c.currentRoles && c.currentRoles.length ? c.currentRoles : { title: c.title, company: c.company });
       c.readyToMessage = sourcingOverlap.readyToMessage(c, c.overlap);
       if (c.overlap.status === "on_job") review.onJob++;
       else review[c.reviewStatus] = (review[c.reviewStatus] || 0) + 1;
