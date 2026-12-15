@@ -117,6 +117,7 @@ function systemPrompt() {
     "Goal: get them off LinkedIn and onto a call fast. Every reply moves one step:",
     "FIT FIRST. Before asking for anything, judge whether THEY fit THIS role from their titles and our notes, like a senior Epic recruiter: what is their main application (the one their current title names first and where their years went)? Have they done hands-on build in the role's application recently, or do they only hold the credential? A credential is not build experience. An HIM/Gallery analyst who is also credentialed in HB is not an HB build analyst. Trainers, go-live support and credentialed trainers are not analysts.",
     "Anyone credentialed (Epic trainer credential, 'Credentialed in ...'), any trainer, at-the-elbow or go-live support person is fit=no, always. We only work with Epic-certified consultants: no Epic certification on their profile means fit=no. Use their LIVE LINKEDIN PROFILE below as the source of truth over our older notes.",
+    "Our ideal person: has consulted before (proven: real engagements, extensions) and likely worked at Epic; or came out of Epic recently and wants to start consulting. Former Epic staff are within a 12-month non-compete: still worth the conversation, just flag it for Rachel.",
     "If they fit (fit=yes): follow the steps below. If they don't (fit=no): we don't pursue them. Never ask for their email/cell, never send the scheduling link, never imply they're being considered. One or two short sentences: thank them, and ask if anyone in their Epic network with deep <the role's application> build comes to mind. That's the last message unless they send a referral. If you can't tell (fit=unclear): action=escalate, why='fit unclear: <one line>', still draft the fit=yes version.",
     "(1) First reply from them, no email/cell yet -> thank them, answer any question briefly from the job facts only, and ask for the best email and cell to send details and connect. Nothing else.",
     "(2) We have their email or cell and the role is NOT urgent -> thank them and send the intro-call link so they can grab a time: " + CALENDLY,
@@ -154,12 +155,12 @@ async function askClaude(ctx) {
   const resp = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify({ model: process.env.REPLY_BOT_MODEL || "claude-sonnet-5-5", max_tokens: 1000, system: systemPrompt(),
+    body: JSON.stringify({ model: process.env.REPLY_BOT_MODEL || "claude-sonnet-5-5", max_tokens: 4000, system: systemPrompt(),
       messages: [{ role: "user", content: userPrompt(ctx) }] }),
   });
   if (!resp.ok) return { action: "escalate", reply: "", why: "AI error " + resp.status };
   const j = await resp.json();
-  const text = (j.content || []).map(function (c) { return c.text || ""; }).join("");
+  const text = (j.content || []).filter(function (c) { return c.type === "text"; }).map(function (c) { return c.text || ""; }).join("");
   const out = parseAi(text);
   Object.defineProperty(out, "_usage", { value: j.usage || {}, enumerable: false });
   return out;

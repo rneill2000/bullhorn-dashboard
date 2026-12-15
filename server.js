@@ -17,6 +17,7 @@ const { readProfile, profileFactors, toText: resumeText } = require("./profile-r
 const replyDesk = require("./reply-desk/routes");
 const replyBot = require("./reply-desk/bot");
 const sourcingRules = require("./sourcing-rules");
+const grokKey = require("./grok-key");
 const cors = require("cors");
 const path = require("path");
 const crypto = require("crypto");
@@ -302,8 +303,9 @@ function isMonitorRequest(req) {
   const want = Buffer.from(key);
   return got.length === want.length && crypto.timingSafeEqual(got, want);
 }
-app.use(function (req, res, next) {
+app.use(async function (req, res, next) {
   if (isPublicPath(req.path)) return next();
+  try { if (grokKey.isAgentRequest && await grokKey.isAgentRequest(req)) { res.setHeader("Cache-Control", "no-store"); return next(); } } catch (e) {}
   if (isMonitorRequest(req)) { res.setHeader("Cache-Control", "no-store"); return next(); }
   if (replyDesk.isIngestRequest(req, crypto)) return next();
   if (replyBot.isWebhookPath(req.path) && req.method === "POST") return next(); // key-checked in the route
@@ -317,6 +319,7 @@ app.use(function (req, res, next) {
 require("./mobile")(app, { db: db, bhFetchAll: bhFetchAll, bhFetch: bhFetch });
 replyDesk(app, { db: db });
 require("./grade-study")(app, { db: db });
+grokKey(app, { db: db });
 replyBot(app, { db: db, getUser: getUser, getClients: function () { return db.getCurrentClients(); } });
 app.use(express.static(path.join(__dirname, "public")));
 
@@ -4949,6 +4952,7 @@ app.post("/api/smart-match/:jobId/read/:candidateId", async (req, res) => {
       "A 'proficiency' is not a certification. Judge certifications the job requires.",
       "Read the whole resume, every role and its dates. Do not assume from titles.",
       "Epic alumni means Epic Systems was their EMPLOYER (Verona, WI). 'Epic Systems' in a skills list does not count.",
+      "Ideal candidate (Rachel): has consulted before, a proven entity with real engagements and extensions, and likely worked at Epic; or came out of Epic recently and wants to start consulting. Anura only works with Epic-certified consultants: no Epic certification means 'no'. 'Credentialed' (trainer credential) is always 'no'.",
       "Primary application: judge by what their current and recent job titles name FIRST and where most of their years went. 'Epic Applications Analyst HIM: Gallery & Hospital Billing' is an HIM analyst, not an HB analyst. A line like 'Credentialed in Resolute HB' is a credential, not build experience. For a role that needs deep build in one application, someone whose main application is different is 'no', even if they hold the credential, unless other roles show years of hands-on build in the role's application.",
       "Recency: a certification only counts if they have worked hands-on in that application recently. Say the month and year they last worked in it. Gap under ~2 years with deep experience (5+ years): maybe, and ask if they'd go back to it. Thin experience or a longer gap: no.",
       "Say whether they are a full-time employee at a health system, a consultant (name the firm), or independent. Full-time employees have to resign to take a contract; ask about that.",
