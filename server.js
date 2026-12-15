@@ -6409,6 +6409,19 @@ app.post("/api/sourcing/:jobId/find", async (req, res) => {
     res.json(out);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
+// Give Bella a task: free-text work order (job_id 0 = not tied to one job)
+app.post("/api/bella-tasks", async (req, res) => {
+  try {
+    if (!db.ready) return res.status(503).json({ error: "Database not enabled" });
+    var text = String((req.body || {}).text || "").trim().slice(0, 2000);
+    if (!text) return res.status(400).json({ error: "Tell Bella what to do" });
+    var jobId = parseInt((req.body || {}).jobId) || 0;
+    var row = (await db.query("INSERT INTO sourcing_requests (job_id, must_haves, requested_by, requested_by_name) VALUES ($1,$2,$3,$4) RETURNING id",
+      [jobId, text, (getUser(req) || {}).email || null, (getUser(req) || {}).name || ""])).rows[0];
+    res.json({ id: row.id });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.get("/api/sourcing-requests", async (req, res) => {
   try {
     if (!db.ready) return res.json({ data: [] });
