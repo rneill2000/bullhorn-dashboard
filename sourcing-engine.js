@@ -16,17 +16,22 @@ const aScore = require("./a-score");
 const rules = require("./sourcing-rules");
 const overlap = require("./sourcing-overlap");
 const unipile = require("./unipile");
+const blurbs = require("./blurb-triage");
+const clientMatch = require("./client-match");
 
 const MODEL = process.env.SOURCING_MODEL || "claude-sonnet-5-5";
 const UNI = function () { return (process.env.UNIPILE_BASE || "https://api.unipile.com/v2").replace(/\/+$/, ""); };
 const ACC = function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; };
-const MAX_PROFILES = 40;   // LinkedIn reads per job; keeps us well under human-scale limits
+const MAX_PROFILES = 40;   // profiles opened per job, best blurbs first (LinkedIn-safe: about 100 a day for the account)
+const MAX_HITS = 400;      // blurbs skimmed per job; these don't count as profile reads
+const ENOUGH = 20;         // stop opening profiles once this many good people are found
 const KEEP = 25;           // people put in front of Rachel per run
 
 const client = unipile.create({ base: UNI, account: ACC, key: function () { return process.env.UNIPILE_API_KEY; } });
 const uni = function (path, init) { return client.call(path, init, { takeSeat: true }); };
 // All jobs share one line for profile reads: Unipile allows 10 a minute on that route.
 const paced = unipile.pacer(6500, 3000);
+const pacedSearch = unipile.pacer(6500, 2000);
 const items = function (j) { return (j && (j.items || j.data || j.results)) || (Array.isArray(j) ? j : []); };
 
 async function claude(system, user, maxTokens) {
@@ -43,7 +48,7 @@ async function claude(system, user, maxTokens) {
 }
 const strip = function (s) { return String(s || "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim(); };
 
-const JOB_SYS = "You read an Epic healthcare IT job for a senior Epic recruiter. The title and the internal notes win when the public posting disagrees with them (postings get copied from other jobs). Rachel's must-haves win over everything. Return ONLY JSON: {\"app\":\"the one Epic application this role needs, e.g. Resolute HB\",\"apps\":[\"every Epic application the notes say would fit, e.g. Resolute HB, Resolute PB, Cadence, Prelude, HIM for a revenue cycle PM; just the one when only one fits\"],\"role\":\"analyst|pm|architect|lead|other\",\"searches\":[\"2-3 short LinkedIn Recruiter keyword searches, e.g. 'Epic Resolute Hospital Billing analyst certified'; for a pm role every search must say project manager or program manager\"],\"mustHave\":[\"short list\"],\"facts\":\"2-3 lines a recruiter can say to a candidate: work, remote/onsite, start, length. Ignore rate.\"}";
+const JOB_SYS = "You read an Epic healthcare IT job for a senior Epic recruiter. The title and the internal notes win when the public posting disagrees with them (postings get copied from other jobs). Rachel's must-haves win over everything. Return ONLY JSON: {\"app\":\"the one Epic application this role needs, e.g. Resolute HB\",\"apps\":[\"every Epic application the notes say would fit, e.g. Resolute HB, Resolute PB, Cadence, Prelude, HIM for a revenue cycle PM; just the one when only one fits\"],\"role\":\"analyst|pm|architect|lead|other\",\"searches\":[\"5-6 different LinkedIn Recruiter boolean keyword searches, broad to narrow, each covering people the others miss: other names for the app, each app that fits, other titles for the role, consulting firms. Short, e.g. 'Epic AND (\\\"Resolute HB\\\" OR \\\"Hospital Billing\\\") AND (analyst OR consultant)'. For a pm role every search must include (\\\"project manager\\\" OR \\\"program manager\\\")\"],\"mustHave\":[\"short list\"],\"facts\":\"2-3 lines a recruiter can say to a candidate: work, remote/onsite, start, length. Ignore rate.\"}";
 const PERSON_SYS = [
   "You read one LinkedIn profile for Anura Connect, an Epic consulting firm, and extract facts only from the text. Never guess; use null when unknown.",
   "'Credentialed' (e.g. 'Credentialed in Resolute HB') is a TRAINER credential, not certification. Trainer, ATE, go-live support and super user are not analyst roles. Epic alumni = Epic Systems was their employer.",
@@ -63,7 +68,8 @@ function jobText(j, mustHaves) {
 function doneNote(r) {
   const a = r.people.filter(function (c) { return c.band === "A"; }).length;
   const li = (r.stats && r.stats.linkedin) || {};
-  const n = "Read " + r.considered + ", kept " + r.people.length + " (" + a + " look like your A's). App: " + (r.job.app || "?") + ".";
+  const n = (li.found ? "LinkedIn: " + li.found + " found, " + (li.skipped || 0) + " skipped from the blurb, " + (li.read || 0) + " profiles read" + (li.cached ? " (plus " + li.cached + " read before)" : "") + (li.left ? ", " + li.left + " more worth reading" : "") + ". " : "") +
+    "Kept " + r.people.length + " (" + a + " look like your A's). App: " + (r.job.app || "?") + ".";
   if (!li.problem) return n;
   return (li.read ? "LinkedIn stopped after " + li.read + " profiles: " : "LinkedIn search didn't work, so these are Bullhorn people only: ") + li.problem + ". " + n;
 }
@@ -121,35 +127,70 @@ module.exports = function registerSourcingEngine(app, deps) {
     return out.sort(function (a, b) { return b.score - a.score; }).slice(0, 15);
   }
 
-  async function linkedinCandidates(job, clients, budget, onProgress) {
-    const seen = new Set(); const hits = [];
-    const st = linkedinCandidates.stats = { searches: [], read: 0, failed: 0, out: {}, aiFail: 0, client: 0, problem: "" };
+  async function cachedProfile(id) {
+    await db.query("CREATE TABLE IF NOT EXISTS li_profile_cache (li_id TEXT PRIMARY KEY, data JSONB NOT NULL, fetched_at TIMESTAMPTZ DEFAULT NOW())");
+    const r = await db.getOne("SELECT data FROM li_profile_cache WHERE li_id = $1 AND fetched_at > NOW() - INTERVAL '60 days'", [id]);
+    return r ? r.data : null;
+  }
+
+  // Search wide, skim every blurb, open only the people who could fit.
+  async function linkedinCandidates(job, clients, budget, tell) {
+    const seen = new Set(); let hits = [];
+    const st = linkedinCandidates.stats = { searches: [], found: 0, skipped: 0, skipWhy: {}, skipSample: [], worth: 0, read: 0, cached: 0, left: 0, failed: 0, out: {}, aiFail: 0, client: 0, problem: "" };
     let stop = false;
-    for (const q of (job.searches || []).slice(0, 3)) {
+    const say = function (text, d, t) { if (tell) tell(text, d, t); };
+    const searches = (job.searches || []).slice(0, 6);
+    for (let i = 0; i < searches.length && hits.length < MAX_HITS; i++) {
+      const q = searches[i], rec = { q: q, hits: 0, fresh: 0 }; st.searches.push(rec);
+      say("Searching LinkedIn", i + 1, searches.length);
       try {
-        const j = await uni("/" + ACC() + "/linkedin/recruiter/search/people?limit=50", { method: "POST", body: JSON.stringify({ keywords: q }) });
-        const list = items(j);
-        st.searches.push({ q: q, hits: list.length, total: j.paging && (j.paging.total_count || j.paging.total), keys: list[0] ? Object.keys(list[0]).slice(0, 12) : Object.keys(j).slice(0, 8) });
-        for (const p of list) { const id = p.id || p.provider_id || p.member_id || p.public_identifier; if (id && !seen.has(id)) { seen.add(id); hits.push(p); } }
-      } catch (e) { st.searches.push({ q: q, error: e.message.slice(0, 300) }); st.lastError = unipile.explain(e); }
+        let cursor = null;
+        for (let page = 0; page < 2 && hits.length < MAX_HITS; page++) {
+          const j = await pacedSearch(function () { return uni("/" + ACC() + "/linkedin/recruiter/search/people?limit=100" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""), { method: "POST", body: JSON.stringify({ keywords: q }) }); });
+          const list = items(j); rec.hits += list.length;
+          if (list[0] && !st.keys) st.keys = Object.keys(list[0]).slice(0, 30);
+          for (const p of list) { const id = blurbs.id(p); if (id && !seen.has(id)) { seen.add(id); hits.push(p); rec.fresh++; } }
+          cursor = j.next_cursor || j.cursor || (j.paging && (j.paging.next_cursor || j.paging.cursor)) || null;
+          if (!cursor || !list.length) break;
+        }
+      } catch (e) { rec.error = e.message.slice(0, 300); st.lastError = unipile.explain(e); if (e.rateLimited || e.status === 401) break; }
     }
+    hits = hits.slice(0, MAX_HITS); st.found = hits.length;
     if (!hits.length && st.lastError) st.problem = st.lastError;
+
+    const drop = function (p, why) { st.skipped++; st.skipWhy[why] = (st.skipWhy[why] || 0) + 1; };
+    const onList = new Set((await db.getSourcingForJob(job.id).catch(function () { return []; })).map(function (c) { return blurbs.nameKey((c.firstName || "") + " " + (c.lastName || "")); }));
+    const maybe = hits.filter(function (p) {
+      const why = blurbs.rulesOut(p, { clients: clients, onList: onList, clientConflict: clientMatch.clientConflict });
+      if (why) drop(p, why);
+      return !why;
+    });
+    const t = await blurbs.triage(maybe, job, claude, function (d, n) { say("Skimming LinkedIn blurbs", d, n); });
+    t.skipped.forEach(function (x) { drop(x.p, "not a fit from the blurb"); if (st.skipSample.length < 15) st.skipSample.push(String(x.p.headline || x.p.title || "").slice(0, 70) + " -> " + x.why); });
+    st.unjudged = t.unjudged;
+    const queue = t.open.map(function (x) { return x.p; });
+    st.worth = queue.length; st.topBlurbs = t.open.slice(0, 5).map(function (x) { return x.score + " " + x.why; });
+
     const out = [];
-    const queue = hits.slice(0, budget);
     let k = 0, finished = 0;
-    await Promise.all([0, 1, 2, 3].map(async function () { while (k < queue.length && !stop) { const p = queue[k++]; await one(p); finished++; if (onProgress) onProgress(finished, queue.length); } }));
+    const goal = Math.min(budget, queue.length);
+    const good = function () { return out.filter(function (c) { return c.band !== "C"; }).length; };
+    await Promise.all([0, 1, 2, 3].map(async function () { while (k < queue.length && st.read < budget && !stop && good() < ENOUGH) { const p = queue[k++]; await one(p); finished++; say("Reading the best profiles", Math.min(finished, goal), goal); } }));
+    st.left = Math.max(0, queue.length - k);
     return out;
     async function one(p) {
-      const id = p.id || p.provider_id || p.member_id || p.public_identifier;
-      let full = null;
+      const id = blurbs.id(p);
+      let full = await cachedProfile(id).catch(function () { return null; });
+      const fromCache = !!full;
       // No full profile, no judgment: a search stub has no certifications, so it would read as "not certified".
-      try { full = await paced(function () { if (stop) throw new Error("stopped"); return uni("/" + ACC() + "/users/" + encodeURIComponent(id) + "?with_sections=linkedin_*"); }); }
+      if (!full) try { full = await paced(function () { if (stop) throw new Error("stopped"); return uni("/" + ACC() + "/users/" + encodeURIComponent(id) + "?with_sections=linkedin_*"); }); }
       catch (e) {
         if (!stop && (e.rateLimited || e.sessionConflict || e.status === 401)) { stop = true; st.problem = unipile.explain(e); }
         st.failed++; return;
       }
+      if (fromCache) st.cached++;
+      else { st.read++; await db.query("INSERT INTO li_profile_cache (li_id, data) VALUES ($1,$2) ON CONFLICT (li_id) DO UPDATE SET data=EXCLUDED.data, fetched_at=NOW()", [id, JSON.stringify(full)]).catch(function () {}); }
       const text = flatten(full || p).slice(0, 9000);
-      st.read++;
       const quick = rules.hardExclude({ profileText: text, headline: p.headline || p.title });
       if (quick) { st.out[quick] = (st.out[quick] || 0) + 1; return; }
       let f;
@@ -171,7 +212,7 @@ module.exports = function registerSourcingEngine(app, deps) {
     step(jobId, "Checking your A/B people for " + (job.app || "this role"));
     const pool = await poolCandidates(job, clients);
     step(jobId, "Searching LinkedIn Recruiter");
-    const li = process.env.UNIPILE_API_KEY ? await linkedinCandidates(job, clients, MAX_PROFILES, function (d, t) { step(jobId, "Reading LinkedIn profiles", d, t); }) : [];
+    const li = process.env.UNIPILE_API_KEY ? await linkedinCandidates(job, clients, MAX_PROFILES, function (text, d, t) { step(jobId, text, d, t); }) : [];
     step(jobId, "Checking who the team already contacted");
     let all = pool.concat(li).sort(function (a, b) { return b.score - a.score; });
     // Overlap: on this job already / team already reached out (Bullhorn submissions + other jobs' outreach).

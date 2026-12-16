@@ -1160,7 +1160,13 @@ test("Card routes (Postgres)", { skip: DB_URL ? false : "set CARD_TEST_DATABASE_
       assert.match(v.headers["x-robots-tag"], /noindex/);
       await new Promise(function (ok) { setTimeout(ok, 100); });
       assert.equal(h.sent.length, before, "no alert emails");
-      const row = (await req(h.port, "GET", "/api/cards/demo-links", { headers: rec })).json.demos[0];
+      // The view is saved after the page is served, so wait for it instead of guessing how long it takes.
+      let row = null;
+      for (let i = 0; i < 40; i++) {
+        row = (await req(h.port, "GET", "/api/cards/demo-links", { headers: rec })).json.demos[0];
+        if (row && row.views > 0) break;
+        await new Promise(function (ok) { setTimeout(ok, 50); });
+      }
       assert.equal(row.permanent, true);
       assert.equal(row.expiresAt, null);
       assert.ok(row.url.endsWith("/demo/b/" + T), row.url);

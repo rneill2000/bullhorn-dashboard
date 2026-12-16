@@ -96,7 +96,7 @@
         h += '<div style="padding:10px 0;border-top:1px solid #eef1f5"><div class="td-name" style="font-size:15px">#' + b.jobId + " " + e(b.title || "") + '</div><div class="td-meta">' + e(b.client || "") + " · " + e(line) + '</div>' +
           (b.status === "running" ? '<div style="height:6px;background:#eef1f5;border-radius:3px;margin-top:6px"><div style="height:6px;width:' + Math.max(pct, 6) + '%;background:#0b6b3a;border-radius:3px"></div></div>' : "") + '</div>';
       });
-      h += '<div class="td-meta" style="margin-top:6px">Takes about 2–3 minutes per job. The list shows up here when she\'s done.</div></div>';
+      h += '<div class="td-meta" style="margin-top:6px">Takes about 10 minutes per job. The list shows up here when she\'s done.</div></div>';
       if (!S.poll) S.poll = setInterval(function () { if (window.tab !== "home") return; load().then(paint); }, 15000);
     }
     d.calls.forEach(function (c) {
