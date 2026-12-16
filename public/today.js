@@ -52,7 +52,8 @@
   function replyCard(t) {
     var d = S.drafts[t.id] || { loading: true };
     var h = '<div class="td-card"><div class="td-k">Reply</div><div class="td-name">' + e(first(t.name)) + '</div>';
-    h += '<div class="td-meta">' + e(d.job ? "#" + d.job.id + " " + d.job.title : "LinkedIn") + '</div>';
+    h += '<div class="td-meta">' + e(d.job ? "#" + d.job.id + " " + d.job.title : "LinkedIn") +
+      (d.profileUrl ? ' · <a href="' + e(d.profileUrl) + '" target="_blank" rel="noopener" style="color:#176087;font-weight:600">LinkedIn profile ↗</a>' : "") + '</div>';
     if (t.last_text) h += '<div class="td-quote">' + e(t.last_text.length > 320 ? t.last_text.slice(0, 320) + "…" : t.last_text) + '</div>';
     if (d.sent) return h + '<div class="td-sent">Sent ✓</div></div>';
     if (d.loading) return h + '<div class="td-meta">Bella is writing a reply…</div></div>';

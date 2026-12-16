@@ -74,6 +74,16 @@ function cleanName(n) {
     .replace(/\s+/g, " ").trim();
 }
 
+/** "Jason A. La Marca, MD" and "Jason La Marca" -> "jason|lamarca": first + last, no initials. */
+function nameKey(n) {
+  const parts = cleanName(n).toLowerCase().replace(/[.']/g, "").split(/\s+/).filter(function (w) { return w.length > 1; });
+  if (!parts.length) return "";
+  const particles = ["la", "le", "de", "da", "del", "van", "von", "di", "st"];
+  let last = parts[parts.length - 1];
+  if (parts.length > 2 && particles.indexOf(parts[parts.length - 2]) >= 0) last = parts[parts.length - 2] + last;
+  return parts[0] + "|" + last;
+}
+
 /** Bullhorn job priority 1 = Urgent, 2 = Hot: don't wait on self-scheduling. */
 function isUrgent(job) { return !!job && (job.type === 1 || job.type === 2); }
 
@@ -221,7 +231,7 @@ async function otherUserId(chatId) {
       const list = items(j).length ? items(j) : (j.attendees || j.participants || []);
       const other = list.find(function (a) { return !(a.is_self || a.self || a.is_me || a.is_account_owner); });
       const id = other && (other.provider_id || other.user_id || other.id || other.public_identifier);
-      if (id) return id;
+      if (id) { otherUserId.last = other; return id; }
     } catch (e) { /* try the next shape */ }
   }
   return null;
@@ -251,7 +261,9 @@ async function liveProfile(db, chatId) {
   }
   if (!p) { await db.query("INSERT INTO reply_bot_profiles (chat_id, user_id, text, error, fetched_at) VALUES ($1,$2,'',$3, NOW() - INTERVAL '6 days 23 hours') ON CONFLICT (chat_id) DO UPDATE SET user_id=EXCLUDED.user_id, error=EXCLUDED.error", [chatId, uid, lastErr.slice(0, 300)]).catch(function () {}); return ""; }
   const text = flattenProfile(p).slice(0, 12000);
-  await db.query("INSERT INTO reply_bot_profiles (chat_id, user_id, text, fetched_at) VALUES ($1,$2,$3,NOW()) ON CONFLICT (chat_id) DO UPDATE SET user_id=EXCLUDED.user_id, text=EXCLUDED.text, fetched_at=NOW()", [chatId, uid, text]).catch(function () {});
+  const pub = (p && (p.public_profile_url || (p.public_identifier && "https://www.linkedin.com/in/" + p.public_identifier))) ||
+    (otherUserId.last && (otherUserId.last.profile_url || (otherUserId.last.public_identifier && "https://www.linkedin.com/in/" + otherUserId.last.public_identifier))) || null;
+  await db.query("INSERT INTO reply_bot_profiles (chat_id, user_id, text, url, error, fetched_at) VALUES ($1,$2,$3,$4,NULL,NOW()) ON CONFLICT (chat_id) DO UPDATE SET user_id=EXCLUDED.user_id, text=EXCLUDED.text, url=COALESCE(EXCLUDED.url, reply_bot_profiles.url), error=NULL, fetched_at=NOW()", [chatId, uid, text, pub]).catch(function () {});
   return text;
 }
 
@@ -321,6 +333,7 @@ module.exports = function registerReplyBot(app, deps) {
       await db.query(`CREATE TABLE IF NOT EXISTS bot_feedback (id SERIAL PRIMARY KEY, chat_id TEXT, name TEXT, text TEXT NOT NULL, draft TEXT, by_user TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`);
       await db.query(`CREATE TABLE IF NOT EXISTS bot_not_targets (chat_id TEXT PRIMARY KEY, name TEXT, reason TEXT, by_user TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`);
       await db.query("ALTER TABLE reply_bot_profiles ADD COLUMN IF NOT EXISTS error TEXT").catch(function () {});
+      await db.query("ALTER TABLE reply_bot_profiles ADD COLUMN IF NOT EXISTS url TEXT").catch(function () {});
       await db.query(`CREATE TABLE IF NOT EXISTS reply_bot_profiles (chat_id TEXT PRIMARY KEY, user_id TEXT, text TEXT, fetched_at TIMESTAMPTZ)`);
       await db.query(`CREATE TABLE IF NOT EXISTS reply_bot_sent (provider_message_id TEXT PRIMARY KEY, chat_id TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`);
     })().catch(function (e) { schema = null; throw e; });
@@ -557,13 +570,21 @@ module.exports = function registerReplyBot(app, deps) {
     if (/^RECRUITER_|^[A-Za-z0-9_-]{20,}$/.test(t.thread_id || "") && !/\//.test(t.thread_id)) {
       try { await uni("/" + UNI_ACC() + "/chats/" + encodeURIComponent(t.thread_id) + "/messages?limit=1"); return { chatId: t.thread_id, thread: t }; } catch (e) { /* not a Unipile id */ }
     }
-    const want = cleanName(t.name).toLowerCase();
-    for (const inbox of ["RECRUITER_PRIMARY", "CLASSIC_PRIMARY"]) {
-      const chats = items(await uni("/" + UNI_ACC() + "/inboxes/" + inbox + "/chats?limit=50").catch(function () { return {}; }));
-      const hit = chats.find(function (c) { return cleanName(c.name || c.title).toLowerCase() === want; });
-      if (hit) return { chatId: hit.id, thread: t };
+    const want = nameKey(t.name);
+    for (const inbox of ["RECRUITER_PRIMARY", "CLASSIC_PRIMARY", "CLASSIC_INMAIL", "RECRUITER_ARCHIVED", "CLASSIC_ARCHIVED"]) {
+      let cursor = null;
+      for (let page = 0; page < 6; page++) {
+        const j = await uni("/" + UNI_ACC() + "/inboxes/" + inbox + "/chats?limit=100" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "")).catch(function () { return {}; });
+        const hit = items(j).find(function (c) { return nameKey(c.name || c.title) === want; });
+        if (hit) {
+          await db.query("UPDATE reply_desk_threads SET thread_id = $2 WHERE id = $1 AND thread_id <> $2", [pk, hit.id]).catch(function () {}); // next time: direct
+          return { chatId: hit.id, thread: t };
+        }
+        cursor = j.cursor || j.next_cursor || (j.paging && j.paging.cursor);
+        if (!cursor) break;
+      }
     }
-    throw new Error("Couldn't find " + t.name + " in your LinkedIn inboxes");
+    throw new Error("Couldn't find " + cleanName(t.name) + " in your LinkedIn inboxes");
   }
 
   app.post("/api/reply-bot/draft", async function (req, res) {
@@ -577,7 +598,8 @@ module.exports = function registerReplyBot(app, deps) {
       const ai = await askClaude(ctx);
       const d = decide({ mode: "auto", ai: ai, candidateText: candidateText, clients: clients, messages: ctx.messages, job: ctx.job, contact: ctx.contact, excluded: ctx.excluded });
       await db.query("INSERT INTO reply_bot_log (chat_id,name,candidate_text,draft,action,why,category) VALUES ($1,$2,$3,$4,'drafted',$5,$6)", [f.chatId, ctx.name, candidateText, ai.reply, d.why.join("; "), ai.category]).catch(function () {});
-      res.json({ chatId: f.chatId, draft: ai.reply || "", fit: ctx.excluded ? "no" : ai.fit, fitWhy: ctx.excluded || ai.fitWhy || "", flags: d.why.filter(function (w) { return w !== "draft mode"; }), job: ctx.job && { id: ctx.job.id, title: ctx.job.title } });
+      const purl = await db.getOne("SELECT url FROM reply_bot_profiles WHERE chat_id = $1", [f.chatId]).catch(function () { return null; });
+      res.json({ chatId: f.chatId, profileUrl: (purl && purl.url) || null, draft: ai.reply || "", fit: ctx.excluded ? "no" : ai.fit, fitWhy: ctx.excluded || ai.fitWhy || "", flags: d.why.filter(function (w) { return w !== "draft mode"; }), job: ctx.job && { id: ctx.job.id, title: ctx.job.title } });
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
 
@@ -660,6 +682,7 @@ module.exports.extractContact = extractContact;
 module.exports.isUrgent = isUrgent;
 module.exports.parseEvent = parseEvent;
 module.exports.cleanName = cleanName;
+module.exports.nameKey = nameKey;
 module.exports.parseAi = parseAi;
 module.exports.normMsg = normMsg;
 module.exports.userPrompt = userPrompt;

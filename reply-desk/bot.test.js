@@ -144,3 +144,9 @@ test("prompt carries the real client list and the referral-source rule", functio
   const p = bot.userPrompt({ name: "Danae", job: { id: 457, title: "HB", type: 1, facts: "x" }, contact: {}, clients: ["ChristianaCare", "Temple Health"], messages: [them("try Stephanie Young")] });
   assert.ok(p.includes("CURRENT CLIENTS (complete list): ChristianaCare; Temple Health"));
 });
+
+test("name keys ignore initials, credentials and particles", function () {
+  assert.strictEqual(bot.nameKey("Jason A. La Marca, MD"), bot.nameKey("Jason La Marca"));
+  assert.strictEqual(bot.nameKey("Ursula Bonner, MBA PMP"), "ursula|bonner");
+  assert.notStrictEqual(bot.nameKey("Jason Smith"), bot.nameKey("Jason La Marca"));
+});
