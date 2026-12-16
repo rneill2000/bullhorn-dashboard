@@ -30,12 +30,27 @@ test("K66 everyone is in one pile, and only people who need Rachel are in front 
   assert.equal(P({ reviewStatus: "approved", msgStatus: "approved" }), "ready");
   assert.equal(P({ reviewStatus: "approved", msgStatus: "drafted", msgDraft: "x" }), "deck");
   assert.equal(P({ reviewStatus: "approved", msgStatus: "sent" }), "sent");
+  assert.equal(P({ reviewStatus: "approved", msgStatus: "queued" }), "going"); assert.equal(P({ reviewStatus: "approved", msgStatus: "sending" }), "going"); assert.equal(P({ reviewStatus: "approved", msgStatus: "failed" }), "failed");
 });
 
 test("K66 a possible client can't get a yes, and names and notes can't run code", () => {
   const c = { id: 1, name: "<img onerror=x>", firstName: "A", overlap: { status: "clear", clientFlag: "maybe", reasons: ["<script>"] }, msgDraft: "hi" };
-  const out = RV.card(c);
+  const out = RV.card(c) + RV.actions(c);
   assert.doesNotMatch(out, /RV\.yes|<img|<script>/); assert.match(out, /Not a client/);
-  c.overlap = { status: "clear" }; assert.match(RV.card(c), /RV\.yes\(1\)/);
-  assert.match(RV.card({ id: 2, name: "B", overlap: { status: "clear" } }), /disabled>Writing the message/);
+  c.overlap = { status: "clear" }; assert.match(RV.actions(c), /RV\.yes\(1\)[\s\S]*Message A</);
+  assert.match(RV.actions({ id: 2, name: "B", overlap: { status: "clear" } }), /disabled>Loading the message/);
+});
+
+test("K75 the card carries a real bio: what they do, and where they've worked", () => {
+  const out = RV.card({ id: 1, name: "Karla", overlap: { status: "clear" }, aiRead: { summary: "Not fully read yet, so check their LinkedIn first. Senior Consultant", history: [{ title: "Program Manager", company: "Henry Ford", from: "2026", to: "now", contract: true }, { title: "Lead", company: "Lee Health", from: "2021", to: "2021" }] } });
+  assert.match(out, /2026–now<\/span><div>Program Manager<i>Henry Ford · contract/); assert.match(out, />2021<\/span>/);
+  assert.doesNotMatch(out, /Not fully read/);
+});
+
+test("K76 one clear Send button when messages are ready; while they go it says so and can be stopped", () => {
+  const p = (o) => Object.assign({ deck: [], ready: [], going: [], failed: [], sent: [], checking: [], skipped: [] }, o);
+  assert.equal(RV.sendBar(p({})), "");
+  assert.match(RV.sendBar(p({ ready: [{ firstName: "Ann" }, { firstName: "Bo" }] })), /2 messages ready[\s\S]*Ann, Bo[\s\S]*RV\.send\(\)[\s\S]*Send all 2 now/);
+  const on = RV.sendBar(p({ ready: [{ firstName: "Ann" }], going: [{}], failed: [{}] }));
+  assert.match(on, /Sending 1 message…[\s\S]*Stop/); assert.doesNotMatch(on, /RV\.send\(\)/); assert.match(on, /1 message didn't send/);
 });

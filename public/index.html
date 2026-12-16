@@ -7134,8 +7134,7 @@ function srcSetView(v) { _srcView = v; srcRerender(); }
 function srcFindPeople() {
   if (_srcView !== "review") { _srcView = "review"; srcRerender(); }
   setTimeout(function() {
-    var host = document.getElementById("rv-find-host");
-    if (host && window.RV) { host.scrollIntoView({ block: "center" }); RV.findOpen(_srcJobId); }
+    if (window.RV) RV.findOpen(_srcJobId);
   }, 300);
 }
 
@@ -12093,6 +12092,7 @@ checkConnection().then(function(){
 </script>
 <script src="/capture-ui.js"></script>
 <script src="/forge-ui.js"></script>
+<script src="/fresh.js"></script>
 <script src="/review-ui.js"></script>
 <script src="/job-picker.js"></script>
 <script src="/reply-desk-ui.js"></script>

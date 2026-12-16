@@ -110,6 +110,7 @@ nav.tabs button.on{color:var(--teal)}
 <nav class="tabs" id="tabs"></nav>
 <div class="sheet" id="sheet"></div>
 <div id="toast"></div>
+<script src="/fresh.js"></script>
 <script src="/review-ui.js"></script>
 <script src="/job-picker.js"></script>
 <script src="/people.js"></script>
@@ -150,7 +151,7 @@ async function loadPage(){
   if(tab==="search"){renderSearch();return;}
   if(tab==="ask"){renderAsk();return;}
   if(tab==="jobs"){if(window.JP)JP.render(m,{onOpen:openJob,onReview:openReview});return;}
-  if(tab==="review"){document.getElementById("ttl").textContent="Review pipeline";if(window.RV)RV.load(m,_rvJob);return;}
+  if(tab==="review"){document.getElementById("ttl").textContent="Review";if(window.RV)RV.load(m,_rvJob);return;}
   if(tab==="home"){if(window.TD){await TD.render();}else{m.innerHTML='<div class="empty">Loading…</div>';}return;}
   if(tab==="more"){m.innerHTML='<div class="list">'+[["people","People Bella knows","Everyone she has seen. Search or download"],["replies","All conversations","Every LinkedIn thread, by status"],["ask","Ask Anura","Questions about candidates, jobs, placements"],["tasks","Bullhorn tasks","Due and overdue"],["capture","Quick capture","Notes, cards, screenshots"],["business","Business numbers","Revenue, margin, jobs, contracts ending"]].map(function(x){return '<div class="row" onclick="go(\''+x[0]+'\')"><div class="t"><b>'+x[1]+'</b><span>'+x[2]+'</span></div><div class="r">\u203A</div></div>';}).join("")+'</div>';return;}
   if(tab==="people"){if(window.PP)PP.render(m);return;}
@@ -388,12 +389,15 @@ async function openJob(id){
   try{var s=await apiFetch("status");currentUser=s.user||null;}catch(e){}
   var w=document.getElementById("who");
   w.innerHTML=currentUser?'<b>'+esc(currentUser.firstName||currentUser.name)+'</b><a href="/?view=desktop">Desktop view</a>':'<a href="/auth/login" style="color:#fff;font-weight:600;font-size:14px">Sign in</a><br><a href="/?view=desktop">Desktop view</a>';
+  route(); window.addEventListener("hashchange",function(){var h=location.hash.replace("#",""),now=tab==="review"?"review-"+_rvJob:tab;if(h&&h!==now){closeSheet();route();}});
+})();
+function route(){
   var hh=(location.hash||"").replace("#","");
   var rf=hh.match(/^replies-(\d+)$/); if(rf){hh="replies";_rdFocusId=+rf[1];}
   if(TABS.some(function(t){return t.k===hh;})||MORE_TABS.indexOf(hh)>=0) tab=hh;
   var rvm=hh.match(/^review-(\d+)$/); if(rvm){tab="review";_rvJob=+rvm[1];}
   loadPage();
-})();
+}
 </script>
 <script src="/capture-ui.js"></script>
 <script src="/reply-desk-ui.js"></script>

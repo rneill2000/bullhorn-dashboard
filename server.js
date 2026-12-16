@@ -323,6 +323,11 @@ grokKey(app, { db: db });
 require("./auto-start")(app, { db: db });
 var messageWriter = require("./message-writer").register(app, { db: db });
 require("./people-db").register(app, db);
+const APP_VERSION = process.env.RAILWAY_GIT_COMMIT_SHA || String(Date.now());
+app.get("/api/version", function (req, res) { res.json({ v: APP_VERSION }); });
+require("./message-sender").register(app, { db: db, getUser: function (r) { return getUser(r); },
+  account: function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; },
+  client: require("./unipile").create({ base: function () { return (process.env.UNIPILE_BASE || "https://api.unipile.com/v2").replace(/\/+$/, ""); }, account: function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; }, key: function () { return process.env.UNIPILE_API_KEY; } }) });
 require("./sourcing-engine")(app, { db: db, getClients: function () { return db.getCurrentClients(); }, getUser: function (r) { return getUser(r); } });
 var agentQueue = require("./agent-queue");
 agentQueue(app, { db: db });
@@ -6475,19 +6480,19 @@ app.get("/api/sourcing-review", async (req, res) => {
     if (!db.ready) return res.json({ data: [] });
     // Recount in JS so people blocked by the client or on-job checks aren't counted as waiting.
     var jobs = await db.getSourcingReviewSummary();
-    for (var i = 0; i < jobs.length; i++) {
-      var rows = await db.getSourcingForJob(jobs[i].jobId);
-      var ctx = await db.getSourcingOverlapContext(jobs[i].jobId, rows);
+    await Promise.all(jobs.map(async function (job) {
+      var rows = await db.getSourcingForJob(job.jobId);
+      var ctx = await db.getSourcingOverlapContext(job.jobId, rows);
       var pending = 0, approved = 0;
       rows.forEach(function(c) {
         var o = sourcingOverlap.overlapFor(c, ctx);
         if (sourcingOverlap.blocked(o)) return;
-        if (c.msgStatus === "sent" || c.reviewStatus === "skipped") return;
+        if (["sent", "queued", "sending", "failed"].indexOf(c.msgStatus) >= 0 || c.reviewStatus === "skipped") return;
         if (c.reviewStatus === "approved" && c.msgStatus === "approved") approved++;
         else if (o.status !== "unchecked") pending++; // same rule as the review page: still needs Rachel
       });
-      jobs[i].pending = pending; jobs[i].approved = approved;
-    }
+      job.pending = pending; job.approved = approved;
+    }));
     res.json({ data: jobs.filter(function(j) { return j.pending > 0; }) });
   } catch (e) {
     console.error("[Sourcing] Review summary error:", e.message);

@@ -82,14 +82,26 @@ const publicUrl = function (p, full) {
 };
 const DEGREE = { FIRST_DEGREE: 1, SECOND_DEGREE: 2, THIRD_DEGREE: 3, OUT_OF_NETWORK: 3 };
 
+/** Where they've worked, newest first, from a search result or a full profile. */
+function workHistory(p) {
+  const year = function (v) { const m = String(v || "").match(/(19|20)\d{2}/); return m ? m[0] : ""; };
+  return ((p && (p.work_experience || p.experience)) || []).map(function (e) {
+    const end = e.ended_on || e.end;
+    return { title: e.job_title || e.position || e.title || "", company: typeof e.company === "string" ? e.company : (e.company && e.company.name) || e.company_name || "", from: year(e.started_on || e.start), to: end ? year(end) : "now", contract: /contract|freelance/i.test(e.employment_type || "") };
+  }).filter(function (e) { return e.title || e.company; }).sort(function (a, b) { return (b.to === "now" ? 9999 : +b.to || 0) - (a.to === "now" ? 9999 : +a.to || 0) || (+b.from || 0) - (+a.from || 0); }).slice(0, 6);
+}
+/** Recruiter search results marked "full" carry the whole work history, so opening the profile would add nothing. */
+const isFull = function (p) { return !!p && p.visibility === "full" && Array.isArray(p.work_experience) && p.work_experience.length > 0; };
 const MAX_THIN = 15;
+/** On a list from a search result nobody had read yet. She reads them properly the next chance she gets. */
+const isThin = function (c) { return c.reviewStatus === "pending" && !!c.aiRead && /^Not fully read yet/.test(c.aiRead.summary || ""); };
 /** x: {p, score, why} from the blurb skim. A maybe at best: nobody has read the profile. */
 function fromBlurb(x) {
   const p = x.p, roles = blurbs.currentRoles(p), full = String(p.display_name || p.name || [p.first_name, p.last_name].filter(Boolean).join(" ")).trim(), parts = full.split(/\s+/);
   if (x.score < 75 || parts.length < 2 || /linkedin member/i.test(full)) return null;
   const now = roles[0] || {};
   return { source: "linkedin", thin: true, liId: blurbs.id(p), firstName: p.first_name || parts[0], lastName: p.last_name || parts.slice(1).join(" "), title: now.title || p.headline || "", company: now.company || "", location: typeof p.location === "string" ? p.location : "",
-    linkedinUrl: p.recruiter_profile_url || p.profile_url || null, publicLinkedinUrl: publicUrl(p), liDegree: DEGREE[p.network_distance] || null, project: p.hiring_project || null, currentRoles: roles,
+    linkedinUrl: p.recruiter_profile_url || p.profile_url || null, publicLinkedinUrl: publicUrl(p), liDegree: DEGREE[p.network_distance] || null, project: p.hiring_project || null, currentRoles: roles, history: workHistory(p),
     score: Math.min(60, Math.round(x.score * 0.6)), band: "B", why: x.why, facts: { summary: "Not fully read yet, so check their LinkedIn first. " + (p.headline || x.why || ""), ask: ["Epic certified? In which applications?"] } };
 }
 
@@ -97,10 +109,10 @@ function fromBlurb(x) {
 function doneNote(r) {
   const a = r.people.filter(function (c) { return c.band === "A"; }).length;
   const li = (r.stats && r.stats.linkedin) || {};
-  const n = (li.found ? "LinkedIn: " + li.found + " found, " + (li.skipped || 0) + " skipped from the blurb, " + (li.read || 0) + " profiles read" + (li.cached ? " (plus " + li.cached + " read before)" : "") + (li.left ? ", " + li.left + " more worth reading" : "") + ". " : "") + (li.remembered ? li.remembered + " from profiles read for other jobs. " : "") +
+  const n = (li.found ? "LinkedIn: " + li.found + " found, " + (li.skipped || 0) + " skipped from the blurb, " + ((li.read || 0) + (li.complete || 0)) + " profiles read" + (li.cached ? " (plus " + li.cached + " read before)" : "") + (li.left ? ", " + li.left + " more worth reading" : "") + ". " : "") + (li.remembered ? li.remembered + " from profiles read for other jobs. " : "") +
     (li.offNotes ? li.offNotes + " left out because of your notes. " : "") + "Kept " + r.people.length + " (" + a + " look like your A's). App: " + (r.job.app || "?") + ".";
   if (!li.problem) return n;
-  if (li.found && !li.read) return "No new profiles opened: " + li.problem + "." + (li.thin ? " Showing " + li.thin + " straight from the search results, not fully read." : "") + " " + n;
+  if (li.found && !li.read && !li.complete) return "No new profiles opened: " + li.problem + "." + (li.thin ? " Showing " + li.thin + " straight from the search results, not fully read." : "") + " " + n;
   return (li.read ? "LinkedIn stopped after " + li.read + " profiles: " : "LinkedIn search didn't work, so these are Bullhorn people only: ") + li.problem + ". " + n;
 }
 
@@ -126,6 +138,7 @@ function pickRemembered(rows, job, clients, onList) {
     const roles = f.currentRoles && f.currentRoles.length ? f.currentRoles : [{ title: f.title, company: f.company }];
     const hit = clientMatch.clientConflict(roles, clients || []);
     if (hit && hit.strength === "match") return;
+    if (roles.some(function (x) { return x && blurbs.OURS.test(x.company || ""); })) return;
     const sc = aScore.score(f, job);
     if (sc.out || sc.band === "C") return;
     const on = new Date(r.fetched_at);
@@ -217,8 +230,9 @@ module.exports = function registerSourcingEngine(app, deps) {
   // Search wide, skim every blurb, open only the people who could fit.
   async function linkedinCandidates(job, clients, budget, tell) {
     const seen = new Set(); let hits = [];
-    const st = linkedinCandidates.stats = { searches: [], found: 0, skipped: 0, skipWhy: {}, skipSample: [], worth: 0, read: 0, cached: 0, left: 0, failed: 0, out: {}, aiFail: 0, client: 0, problem: "" };
+    const st = linkedinCandidates.stats = { searches: [], found: 0, skipped: 0, skipWhy: {}, skipSample: [], worth: 0, complete: 0, read: 0, cached: 0, left: 0, failed: 0, out: {}, aiFail: 0, client: 0, problem: "" };
     let stop = false;
+    const drops = linkedinCandidates.drops = new Map(); // who turned out not to fit, and why
     const say = function (text, d, t) { if (tell) tell(text, d, t); };
     const searches = searchPlan(job);
     for (let i = 0; i < searches.length && hits.length < MAX_HITS; i++) {
@@ -241,7 +255,7 @@ module.exports = function registerSourcingEngine(app, deps) {
     if (!hits.length && st.lastError) st.problem = st.lastError;
 
     const drop = function (p, why) { st.skipped++; st.skipWhy[why] = (st.skipWhy[why] || 0) + 1; };
-    const onList = new Set((await db.getSourcingForJob(job.id).catch(function () { return []; })).map(function (c) { return blurbs.nameKey((c.firstName || "") + " " + (c.lastName || "")); }));
+    const onList = new Set((await db.getSourcingForJob(job.id).catch(function () { return []; })).filter(function (c) { return !isThin(c); }).map(function (c) { return blurbs.nameKey((c.firstName || "") + " " + (c.lastName || "")); }));
     const maybe = hits.filter(function (p) {
       const why = blurbs.rulesOut(p, { clients: clients, onList: onList, clientConflict: clientMatch.clientConflict });
       if (why) drop(p, why);
@@ -268,7 +282,9 @@ module.exports = function registerSourcingEngine(app, deps) {
     async function one(p) {
       const id = blurbs.id(p);
       let full = await cachedProfile(id).catch(function () { return null; });
-      const fromCache = !!full;
+      const fromSearch = !full && isFull(p);
+      if (fromSearch) full = p;
+      const fromCache = !!full && !fromSearch;
       // No full profile, no judgment: a search stub has no certifications, so it would read as "not certified".
       if (!full) try { full = await paced(function () { if (stop) throw new Error("stopped"); return uni("/" + ACC() + "/users/" + encodeURIComponent(id) + "?with_sections=linkedin_*"); }); }
       catch (e) {
@@ -276,20 +292,24 @@ module.exports = function registerSourcingEngine(app, deps) {
         st.failed++; return;
       }
       if (fromCache) st.cached++;
-      else { st.read++; await db.query("INSERT INTO li_profile_cache (li_id, data) VALUES ($1,$2) ON CONFLICT (li_id) DO UPDATE SET data=EXCLUDED.data, fetched_at=NOW()", [id, JSON.stringify(full)]).catch(function () {}); }
+      else { if (fromSearch) st.complete++; else st.read++; await db.query("INSERT INTO li_profile_cache (li_id, data) VALUES ($1,$2) ON CONFLICT (li_id) DO UPDATE SET data=EXCLUDED.data, fetched_at=NOW()", [id, JSON.stringify(full)]).catch(function () {}); }
       const text = flatten(full || p).slice(0, 9000);
       const quick = rules.hardExclude({ profileText: text, headline: p.headline || p.title });
-      if (quick) { st.out[quick] = (st.out[quick] || 0) + 1; return; }
+      // A search result may leave certifications off, so there a missing one is a question to ask, not a no.
+      if (quick && !(fromSearch && /certification/.test(quick))) { drops.set(blurbs.nameKey(blurbs.name(p)), quick); st.out[quick] = (st.out[quick] || 0) + 1; return; }
       let f;
       try { f = (await claude(PERSON_SYS, "THE JOB'S APP: " + job.app + "\nPROFILE:\n" + text, 3000)).data; } catch (e) { st.aiFail++; return; }
       await remember(id, f, p, full).catch(function () {});
-      const sc = aScore.score(f, job);
-      if (sc.out) { st.out[sc.out] = (st.out[sc.out] || 0) + 1; return; }
+      const noCert = fromSearch && !(f.certifications || []).length;
+      const sc = aScore.score(noCert ? Object.assign({}, f, { certifications: null }) : f, job);
+      if (noCert && !sc.out) { sc.score = Math.min(sc.score, 69); if (sc.band === "A") sc.band = "B"; sc.why += (sc.why ? ", " : "") + "no Epic certification shown, so ask"; f.ask = ["Are you Epic certified? In which applications?"].concat(f.ask || []); }
+      if (sc.out) { drops.set(blurbs.nameKey(blurbs.name(p)), sc.out); st.out[sc.out] = (st.out[sc.out] || 0) + 1; return; }
       const employer = f.company || "";
+      if (blurbs.OURS.test(employer)) { st.out["already works with us"] = (st.out["already works with us"] || 0) + 1; return; }
       if (clients.some(function (c) { return c && employer && (employer.toLowerCase().indexOf(String(c).toLowerCase()) >= 0); })) { st.client++; return; }
       out.push({ source: "linkedin", liId: id, firstName: f.firstName || p.first_name, lastName: f.lastName || p.last_name, title: f.title || p.headline, company: employer, location: f.location || p.location,
         linkedinUrl: p.recruiter_profile_url || p.profile_url || (full && full.profile_url) || null, publicLinkedinUrl: publicUrl(p, full),
-        liDegree: DEGREE[p.network_distance] || null, project: p.hiring_project || null, currentRoles: f.currentRoles || [], score: sc.score, band: sc.band, why: sc.why, facts: f });
+        liDegree: DEGREE[p.network_distance] || null, project: p.hiring_project || null, currentRoles: f.currentRoles || [], history: workHistory(full), score: sc.score, band: sc.band, why: sc.why, facts: f });
     }
   }
 
@@ -312,7 +332,7 @@ module.exports = function registerSourcingEngine(app, deps) {
     step(jobId, "Checking who the team already contacted");
     let all = pool.concat(li).sort(function (a, b) { return b.score - a.score; });
     // Overlap: on this job already / team already reached out (Bullhorn submissions + other jobs' outreach).
-    if (db.matchBullhornPeople) await db.matchBullhornPeople(li).catch(function (e) { console.error("[Sourcing] Bullhorn match: " + e.message); });
+    if (db.matchBullhornPeople) await db.matchBullhornPeople(li, jobId).catch(function (e) { console.error("[Sourcing] Bullhorn match: " + e.message); });
     const taken = new Set(pool.map(function (c) { return c.candidateId; }));
     all = all.filter(function (c) { return c.source !== "linkedin" || !c.candidateId || !taken.has(c.candidateId); });
     const ctx = await db.getSourcingOverlapContext(jobId, all).catch(function () { return null; });
@@ -337,7 +357,7 @@ module.exports = function registerSourcingEngine(app, deps) {
       overlapStatus: c.overlap.status, overlapDetail: (c.overlap.reasons || []).join(" "),
       certs: (f.certifications || []).join(", "),
       aiRead: { verdict: c.band === "A" ? "strong" : c.band === "B" ? "maybe" : "no", score: c.score, why: c.why, summary: f.summary || f.whyThisGrade || c.why,
-        lastInApp: f.lastHandsOnBuild || null, concerns: f.concerns || f.redFlags || [], ask: f.ask || [] } };
+        history: c.history || [], lastInApp: f.lastHandsOnBuild || null, concerns: f.concerns || f.redFlags || [], ask: f.ask || [] } };
   }
 
   async function runOne() {
@@ -348,6 +368,13 @@ module.exports = function registerSourcingEngine(app, deps) {
     active.add(req.job_id); busy = true;
     try {
       const r = await build(req.job_id, req.must_haves);
+      // People listed earlier without a proper read: fill in their bio now, or take them off if they don't fit.
+      const key = function (c) { return blurbs.nameKey((c.firstName || "") + " " + (c.lastName || "")); }, now = new Map(r.people.filter(function (c) { return !c.thin; }).map(function (c) { return [key(c), c]; })), drops = linkedinCandidates.drops || new Map();
+      for (const old of (await db.getSourcingForJob(req.job_id)).filter(isThin)) {
+        const c = now.get(key(old)), no = drops.get(key(old));
+        if (c) { const row = toRow(c); await db.updateSourcingCandidate(old.id, { aiRead: row.aiRead, certs: row.certs, title: row.title, company: row.company, currentRoles: row.currentRoles }); }
+        else if (no) await db.updateSourcingCandidate(old.id, { reviewStatus: "skipped", reviewNote: roleNotes.MINE + no });
+      }
       const res = await db.bulkAddSourcing(req.job_id, r.people.map(toRow), null, "Bella");
       await db.query("UPDATE sourcing_requests SET status='done', finished_at=NOW(), added=$2, note=$3 WHERE id=$1",
         [req.id, res.added, doneNote(r)]);
@@ -407,6 +434,7 @@ module.exports = function registerSourcingEngine(app, deps) {
         " COUNT(*) FILTER (WHERE COALESCE(sc.review_status,'pending')='pending' AND COALESCE(sc.overlap_status,'') NOT IN ('on_job','client'))::int AS to_review," +
         " COUNT(*) FILTER (WHERE sc.review_status='approved')::int AS approved," +
         " COUNT(*) FILTER (WHERE sc.msg_status='sent')::int AS messaged," +
+        " COUNT(*) FILTER (WHERE sc.review_status='approved' AND sc.msg_status='approved' AND COALESCE(sc.overlap_status,'') NOT IN ('on_job','client'))::int AS ready," +
         " COUNT(*) FILTER (WHERE sc.msg_replied_at IS NOT NULL OR sc.stage IN ('talking','screened','submitted'))::int AS replied," +
         " MAX(sc.created_at) AS last_added" +
         " FROM sourcing_candidates sc LEFT JOIN jobs j ON j.id = sc.job_id GROUP BY sc.job_id, j.title, j.client_name HAVING MAX(sc.created_at) > NOW() - INTERVAL '30 days' ORDER BY MAX(sc.created_at) DESC NULLS LAST LIMIT 30");
@@ -422,4 +450,6 @@ module.exports.jobText = jobText;
 module.exports.searchPlan = searchPlan;
 module.exports.pickRemembered = pickRemembered;
 module.exports.fromBlurb = fromBlurb;
+module.exports.workHistory = workHistory;
+module.exports.isFull = isFull;
 module.exports.doneNote = doneNote;

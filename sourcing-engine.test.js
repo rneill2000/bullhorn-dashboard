@@ -53,3 +53,9 @@ test("K72 with no profile reads left, strong search results still show, as a may
   assert.equal(engine.fromBlurb({ p: { id: "y", display_name: "LinkedIn Member" }, score: 95, why: "" }), null);
   assert.match(engine.doneNote({ people: [], job: {}, stats: { linkedin: { found: 400, read: 0, thin: 12, problem: "limit used up" } } }), /^No new profiles opened: limit used up\. Showing 12 straight from the search results/);
 });
+
+test("K75 a full Recruiter search result is enough: work history newest first, no profile read needed", () => {
+  const p = { visibility: "full", work_experience: [{ job_title: "Lead", company: { name: "Lee" }, started_on: "01/01/2021", ended_on: "01/31/2026", employment_type: "CONTRACT" }, { job_title: "PM", company: { name: "Henry Ford" }, started_on: "02/01/2026" }, { job_title: "Old", company: "Z", start: "2010-01", end: "2012-01" }] };
+  assert.ok(engine.isFull(p)); assert.ok(!engine.isFull({ visibility: "partial", work_experience: [{}] }));
+  assert.deepEqual(engine.workHistory(p).map(j => [j.title, j.company, j.from, j.to, j.contract]), [["PM", "Henry Ford", "2026", "now", false], ["Lead", "Lee", "2021", "2026", true], ["Old", "Z", "2010", "2012", false]]);
+});

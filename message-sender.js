@@ -1,0 +1,117 @@
+"use strict";
+// "Send now": Rachel's approved first messages go out from her own LinkedIn, one at a time with a pause between.
+// 1st-degree connections get a message from her personal LinkedIn; everyone else an InMail from her Recruiter seat.
+//
+// Nothing is ever sent twice: a person is claimed (queued -> sending) before LinkedIn is called, and if we can't
+// tell whether a message went out, it stops there and says so instead of trying again.
+
+const overlap = require("./sourcing-overlap");
+const unipile = require("./unipile");
+
+const SIGNATURE = "Rachel Neill\nCarex + Anura Connect";
+const UNSURE = "This may have gone out. Check LinkedIn before sending it again.";
+
+/** Their Recruiter id, from a Recruiter link or what a search saved. */
+function recruiterId(c, saved) {
+  const m = String(c.recruiterUrl || c.linkedinUrl || "").match(/\/talent\/profile\/((?:AEMA|ACoA)[\w-]+)/);
+  return m ? m[1] : /^(AEMA|ACoA)/.test(saved || "") ? saved : null;
+}
+const slug = function (c) { const m = String(c.publicLinkedinUrl || c.linkedinUrl || "").match(/linkedin\.com\/in\/([^/?#]+)/i); return m ? decodeURIComponent(m[1]) : null; };
+
+/** Why this person must not be messaged now, or null. */
+function stopReason(c, o) {
+  if (c.reviewStatus !== "approved") return "No longer approved.";
+  if (overlap.blocked(o)) return o.status === "client" ? "Works at a current client." : "The team is already working them for this job.";
+  if (o.clientFlag === "maybe") return "Could be a current client. Confirm first.";
+  if (!String(c.msgDraft || "").trim() || /\{\s*first/i.test(c.msgDraft)) return "The message isn't finished.";
+  return null;
+}
+
+/** What a failed call means: wait and go on later, say why, or admit we don't know. */
+function outcome(e) {
+  if (e && (e.rateLimited || e.sessionConflict)) return { wait: e.retryAfterSec ? e.retryAfterSec * 1000 : e.sessionConflict ? 5 * 60000 : 60 * 60000, why: unipile.explain(e) };
+  if (e && e.status === 401) return { wait: 60 * 60000, why: unipile.explain(e) };
+  if (e && e.status >= 400 && e.status < 500 && e.status !== 408) return { fail: /usage_limit|credit/i.test(e.message) ? "No InMail credits left." : "LinkedIn wouldn't send this one." };
+  return { fail: UNSURE };
+}
+
+function register(app, deps) {
+  const db = deps.db, client = deps.client, acc = deps.account;
+  const pause = deps.pause || function () { return 20000 + Math.random() * 25000; };
+  let busy = false, nextAt = 0, waiting = null, ready = null;
+  const ensure = function () { return ready || (ready = db.query("ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS msg_chat_id TEXT").catch(function (e) { ready = null; throw e; })); };
+  const set = function (id, from, to, note) { return db.query("UPDATE sourcing_candidates SET msg_status=$3, msg_note=$4, updated_at=NOW() WHERE id=$1 AND msg_status=$2", [id, from, to, note || ""]); };
+
+  async function inJob(jobId) {
+    const rows = await db.getSourcingForJob(jobId), ctx = await db.getSourcingOverlapContext(jobId, rows);
+    return rows.map(function (c) { return { c: c, o: overlap.overlapFor(c, ctx) }; });
+  }
+
+  async function deliver(c) {
+    const text = c.msgDraft;
+    if (c.liDegree === 1) {
+      const s = slug(c);
+      if (!s) return { fail: "No LinkedIn link on file. Open their record to call or email." };
+      let person;
+      try { person = await client.call("/" + acc() + "/users/" + encodeURIComponent(s) + "?variant=linkedin_classic"); }
+      catch (e) { const x = outcome(e); return x.wait ? x : { fail: "Couldn't find them on LinkedIn." }; } // only a lookup: nothing was sent
+      if (!person || !person.id) return { fail: "Couldn't find them on LinkedIn." };
+      return send("CLASSIC_PRIMARY", { users_ids: person.id, text: text });
+    }
+    const saved = c.publicLinkedinUrl ? await db.getOne("SELECT li_id FROM bella_people WHERE LOWER(RTRIM(url,'/')) = LOWER(RTRIM($1,'/')) LIMIT 1", [c.publicLinkedinUrl]).catch(function () { return null; }) : null;
+    const id = recruiterId(c, saved && saved.li_id);
+    if (!id) return { fail: "No LinkedIn link on file. Open their record to call or email." };
+    return send("RECRUITER_PRIMARY", { users_ids: id, text: text, specifics: { linkedin: { recruiter: { subject: c.msgSubject || "Epic contract role", signature: SIGNATURE, visibility: "PUBLIC", intent: "HIRE_FOR_CLIENT", send_as: "INMAIL" } } } }, { takeSeat: true });
+  }
+  async function send(inbox, body, opts) {
+    try { const r = await client.call("/" + acc() + "/inboxes/" + inbox + "/chats/send", { method: "POST", body: JSON.stringify(body) }, opts); return { chatId: (r && r.chat_id) || null }; }
+    catch (e) { return outcome(e); }
+  }
+
+  /** Send the next one, if it's time. */
+  async function tick() {
+    if (busy || !db.ready || Date.now() < nextAt) return null;
+    busy = true;
+    try {
+      await ensure();
+      const next = await db.getOne("UPDATE sourcing_candidates SET msg_status='sending', updated_at=NOW() WHERE id = (SELECT id FROM sourcing_candidates WHERE msg_status='queued' ORDER BY updated_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, job_id");
+      if (!next) { waiting = null; return null; }
+      const hit = (await inJob(next.job_id)).find(function (x) { return x.c.id === next.id; });
+      const stop = hit ? stopReason(hit.c, hit.o) : "Not found.";
+      if (stop) { await set(next.id, "sending", "failed", stop); return "stopped"; }
+      const r = await deliver(hit.c);
+      if (r.wait) { nextAt = Date.now() + r.wait; waiting = { until: new Date(nextAt).toISOString(), why: r.why }; await set(next.id, "sending", "queued", ""); return "waiting"; }
+      if (r.fail) await set(next.id, "sending", "failed", r.fail);
+      else await db.query("UPDATE sourcing_candidates SET msg_status='sent', msg_note='', msg_sent_at=NOW(), msg_chat_id=$2, stage=CASE WHEN stage='identified' THEN 'reached_out' ELSE stage END, updated_at=NOW() WHERE id=$1", [next.id, r.chatId]);
+      waiting = null; nextAt = Date.now() + pause();
+      return r.fail ? "failed" : "sent";
+    } finally { busy = false; }
+  }
+
+  if (app) {
+    const mine = function (req, res) { const u = deps.getUser && deps.getUser(req); if (u && /^rachel neill$/i.test(String(u.name || "").trim())) return true; res.status(403).json({ error: "These go out from Rachel's LinkedIn, so only Rachel can send them." }); return false; };
+    app.post("/api/sourcing/:jobId/send", async function (req, res) {
+      if (!mine(req, res)) return;
+      try {
+        await ensure();
+        const jobId = Number(req.params.jobId), list = (await inJob(jobId)).filter(function (x) { return x.c.msgStatus === "approved" && !stopReason(x.c, x.o); });
+        const r = list.length ? await db.query("UPDATE sourcing_candidates SET msg_status='queued', msg_note='', updated_at=NOW() WHERE id = ANY($1::int[]) AND msg_status='approved' AND review_status='approved'", [list.map(function (x) { return x.c.id; })]) : { rowCount: 0 };
+        res.json({ queued: r.rowCount }); tick().catch(function (e) { console.error("[Send] " + e.message); });
+      } catch (e) { res.status(500).json({ error: e.message }); }
+    });
+    app.post("/api/sourcing/:jobId/send/stop", async function (req, res) {
+      try { const r = await db.query("UPDATE sourcing_candidates SET msg_status='approved', updated_at=NOW() WHERE job_id=$1 AND msg_status='queued'", [Number(req.params.jobId)]); res.json({ stopped: r.rowCount }); } catch (e) { res.status(500).json({ error: e.message }); }
+    });
+    app.get("/api/sourcing/:jobId/sending", async function (req, res) {
+      try { res.json({ waiting: waiting, people: await db.getAll("SELECT id, msg_status, msg_note, msg_sent_at FROM sourcing_candidates WHERE job_id=$1 AND msg_status IN ('queued','sending','failed','sent')", [Number(req.params.jobId)]) }); } catch (e) { res.status(500).json({ error: e.message }); }
+    });
+  }
+  if (!deps.noTimer) {
+    // A restart mid-send: we can't know if that one went out.
+    setTimeout(function () { if (db.ready) db.query("UPDATE sourcing_candidates SET msg_status='failed', msg_note=$1 WHERE msg_status='sending' AND updated_at < NOW() - INTERVAL '3 minutes'", [UNSURE]).catch(function () {}); }, 200000).unref();
+    setInterval(function () { tick().catch(function (e) { console.error("[Send] " + e.message); }); }, 5000).unref();
+  }
+  return { tick: tick };
+}
+
+module.exports = { register: register, outcome: outcome, recruiterId: recruiterId, slug: slug, stopReason: stopReason, UNSURE: UNSURE };

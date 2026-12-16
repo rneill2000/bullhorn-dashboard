@@ -81,3 +81,11 @@ test("K69 recent Bullhorn outreach for other jobs shows who, what and when, newe
   const o = require("./sourcing-overlap").overlapFor({ candidateId: 7, overlapStatus: "clear" }, { teamTouches: [{ candidateId: 7, what: "Reached Out", at: Date.UTC(2026, 10, 1) }, { candidateId: 7, what: "Candidate", jobTitle: "Epic Access Analyst", by: "Jen", at: Date.UTC(2026, 11, 15) }, { candidateId: 8, what: "x", at: 1 }] });
   assert.equal(o.status, "team_touched"); assert.deepEqual(o.reasons, ["Bullhorn: Candidate for Epic Access Analyst, Jen (2026-12-15)", "Bullhorn: Reached Out (2026-11-01)"]);
 });
+
+test("K73 credentials in a LinkedIn name don't hide someone the team is already working for this job", () => {
+  const { bullhornMatch, surname } = require("./sourcing-overlap");
+  for (const [a, b] of [["Stellmacher PMP", "stellmacher"], ["Garvin, Mental Health Professional, MA", "garvin"], ["Strickland MBA PMP", "strickland"], ["O'Neil-Ray", "o'neil-ray"], ["de la Cruz", "de la cruz"], ["BURT", "burt"], ["VAN DAM", "van dam"], ["Ma", "ma"]]) assert.equal(surname(a), b);
+  const c = [{ id: 6595, firstName: "Kelly", lastName: "Stellmacher", company: "Old Co", onJob: true }];
+  assert.deepEqual(bullhornMatch({ firstName: "Kelly", lastName: "Stellmacher PMP", company: "Incisive" }, c), { id: 6595 });
+  assert.deepEqual(bullhornMatch({ firstName: "Kelly", lastName: "Stellmacher PMP", company: "Incisive" }, [Object.assign({}, c[0], { onJob: false })]), { maybe: true });
+});

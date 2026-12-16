@@ -1,0 +1,47 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const s = require("./message-sender");
+
+function setup(rows, call) {
+  const calls = [], saved = [];
+  const find = (id) => rows.find(r => r.id === id);
+  const db = { ready: true,
+    getSourcingForJob: async () => rows, getSourcingOverlapContext: async () => ({}),
+    getOne: async (q) => { if (/bella_people/.test(q)) return { li_id: "AEMAsaved" }; const n = rows.find(r => r.msgStatus === "queued"); if (!n) return null; n.msgStatus = "sending"; return { id: n.id, job_id: 1 }; },
+    query: async (q, v) => { if (/^ALTER/.test(q)) return {}; const r = find(v[0]); if (/msg_status='sent'/.test(q)) { r.msgStatus = "sent"; saved.push(v); } else if (r && r.msgStatus === v[1]) { r.msgStatus = v[2]; r.note = v[3]; } return { rowCount: 1 }; } };
+  const m = s.register(null, { db, noTimer: true, pause: () => 0, account: () => "acc", client: { call: async (p, i, o) => { calls.push([p, i && i.body && JSON.parse(i.body), o]); return call ? call(p) : /\/users\//.test(p) ? { id: "ACoAclassic" } : { chat_id: "c1" }; } } });
+  return { m, calls, saved };
+}
+const P = (o) => Object.assign({ id: 1, firstName: "Ann", reviewStatus: "approved", msgStatus: "queued", msgDraft: "Hi Ann", msgSubject: "PM", overlapStatus: "clear", publicLinkedinUrl: "https://www.linkedin.com/in/ann" }, o);
+
+test("K76 a 1st-degree connection gets a personal message; everyone else an InMail with subject and signature", async () => {
+  const rows = [P({ liDegree: 1 }), P({ id: 2, liDegree: 2 })], t = setup(rows);
+  assert.equal(await t.m.tick(), "sent"); assert.equal(await t.m.tick(), "sent"); assert.equal(await t.m.tick(), null);
+  assert.match(t.calls[0][0], /\/users\/ann\?variant=linkedin_classic/);
+  assert.deepEqual(t.calls[1].slice(0, 2), ["/acc/inboxes/CLASSIC_PRIMARY/chats/send", { users_ids: "ACoAclassic", text: "Hi Ann" }]);
+  assert.equal(t.calls[2][0], "/acc/inboxes/RECRUITER_PRIMARY/chats/send"); assert.equal(t.calls[2][1].users_ids, "AEMAsaved");
+  assert.equal(t.calls[2][1].specifics.linkedin.recruiter.subject, "PM"); assert.match(t.calls[2][1].specifics.linkedin.recruiter.signature, /Rachel Neill/);
+  assert.deepEqual(rows.map(r => r.msgStatus), ["sent", "sent"]);
+});
+
+test("K76 if we can't tell whether it went out, it is never sent again", async () => {
+  for (const e of [Object.assign(new Error("timeout"), {}), Object.assign(new Error("x"), { status: 502 })]) {
+    const rows = [P({ liDegree: 2 })], t = setup(rows, () => { throw e; });
+    assert.equal(await t.m.tick(), "failed"); assert.equal(await t.m.tick(), null);
+    assert.equal(t.calls.length, 1); assert.equal(rows[0].msgStatus, "failed"); assert.equal(rows[0].note, s.UNSURE);
+  }
+});
+
+test("K76 a LinkedIn limit waits and keeps the message in line; a refusal says why", async () => {
+  const rows = [P({ liDegree: 2 })], t = setup(rows, () => { throw Object.assign(new Error("429"), { status: 429, rateLimited: true, retryAfterSec: 600 }); });
+  assert.equal(await t.m.tick(), "waiting"); assert.equal(rows[0].msgStatus, "queued"); assert.equal(await t.m.tick(), null); assert.equal(t.calls.length, 1);
+  assert.equal(s.outcome(Object.assign(new Error("provider/usage_limit_reached"), { status: 403 })).fail, "No InMail credits left.");
+});
+
+test("K76 nothing goes to a client, someone already on the job, an unapproved person or with an unfinished message", async () => {
+  for (const o of [{ overlapStatus: "client" }, { overlapStatus: "on_job" }, { reviewStatus: "skipped" }, { msgDraft: "Hi {firstName}" }, { msgDraft: " " }]) {
+    const rows = [P(o)], t = setup(rows); assert.equal(await t.m.tick(), "stopped"); assert.equal(t.calls.length, 0); assert.equal(rows[0].msgStatus, "failed"); assert.ok(rows[0].note);
+  }
+  const rows = [P({ publicLinkedinUrl: "", liDegree: 1 })], t = setup(rows); assert.equal(await t.m.tick(), "failed"); assert.match(rows[0].note, /No LinkedIn link/);
+});

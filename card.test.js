@@ -980,7 +980,8 @@ test("Card routes (Postgres)", { skip: DB_URL ? false : "set CARD_TEST_DATABASE_
       h.bh.length = 0; h.sent.length = 0;
       let r = await req(h.port, "POST", "/api/card-public/" + J + "/feedback/" + pid, { body: { action: "interview", slots: [new Date(Date.now() + 2 * 86400000).toISOString()], tz: "America/Chicago" } });
       assert.equal(r.status, 200, r.text);
-      await settle();
+      // The email is the last thing written in the background: wait for it, not for a fixed time.
+      for (let n = 0; n < 60 && !h.sent.some(function (m) { return /Interview request/.test(m.subject); }); n++) await settle();
       const note = h.bh.filter(function (c) { return c.endpoint === "entity/Note"; })[0];
       assert.ok(note, "note written");
       assert.equal(note.body.personReference.id, 8);
