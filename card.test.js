@@ -288,7 +288,7 @@ test("Card routes (Postgres)", { skip: DB_URL ? false : "set CARD_TEST_DATABASE_
       assert.equal(r.json.card.epicRole, "Beaker Analyst");
       assert.deepEqual(r.json.card.certs, ["Beaker Clinical Pathology", "Beaker AP"]);
       assert.equal(r.json.card.references[0].organization, "Riverside Health");
-      assert.equal(r.json.contact.email, "ben@anuraconnect.com");
+      assert.equal(r.json.contact.email, "peter@anuraconnect.com", "the client's account owner, not the recruiter");
     });
 
     await t.test("K8 nothing internal in the client JSON", async function () {
@@ -380,7 +380,7 @@ test("Card routes (Postgres)", { skip: DB_URL ? false : "set CARD_TEST_DATABASE_
       assert.equal(r.status, 410);
       assert.equal(r.json.state, "expired");
       assert.equal(r.text.indexOf("Lee"), -1, "no candidate details on a closed Card");
-      assert.equal(r.json.contact.email, "ben@anuraconnect.com");
+      assert.equal(r.json.contact.email, "peter@anuraconnect.com", "the client's account owner, not the recruiter");
       assert.equal((await req(h.port, "GET", "/api/card-public/" + h.tok(closing.url) + "/resume/" + closing.publicId)).status, 404);
     });
 
@@ -705,6 +705,14 @@ test("Card routes (Postgres)", { skip: DB_URL ? false : "set CARD_TEST_DATABASE_
       assert.equal(beaker.manager.name, "Dana Ruiz", "Bullhorn caps cleaned");
       assert.equal(beaker.manager.title, "Director, Lab Applications");
       assert.deepEqual(d.sourcing, ["Willow Analyst"], "open role with nobody sent yet");
+      // Extensions and covered roles aren't listed as open work; a covered role with candidates in front of the client stays.
+      await h.db.query("INSERT INTO jobs (id, title, status, is_open, is_deleted, client_id, raw_json, date_added) VALUES (410, 'Extension - Willow Analyst', 'Covered', true, false, 900, null, 1), (411, 'OpTime Analyst', 'Covered', true, false, 900, null, 1)");
+      await h.db.query("UPDATE jobs SET status = 'Covered' WHERE id = 100");
+      const covered = (await req(h.port, "GET", "/api/hs-public/" + T)).json;
+      assert.deepEqual(covered.sourcing, ["Willow Analyst"]);
+      assert.deepEqual(covered.roles.map(function (x) { return x.title; }), d.roles.map(function (x) { return x.title; }));
+      await h.db.query("DELETE FROM jobs WHERE id IN (410, 411)");
+      await h.db.query("UPDATE jobs SET status = 'Accepting Candidates' WHERE id = 100");
       // Managers: from our jobs, minus hidden, plus added, never inactive, never contact details.
       const mgr = d.managers.map(function (m) { return m.name; }).sort();
       assert.deepEqual(mgr, ["Dana Ruiz", "Pat Kim"]);
@@ -1262,7 +1270,7 @@ test("Card routes (Postgres)", { skip: DB_URL ? false : "set CARD_TEST_DATABASE_
       await new Promise(function (res) { setTimeout(res, 50); });
       const mail = h.sent.filter(function (m) { return /^Interview request: Jack Corbell/.test(m.subject); });
       assert.equal(mail.length, 1, JSON.stringify(h.sent.map(function (m) { return m.subject + " -> " + m.to.map(function (x) { return x.email; }).join(","); })));
-      assert.deepEqual(mail[0].to.map(function (x) { return x.email; }).sort(), ["ben@anuraconnect.com", "peter@anuraconnect.com"]);
+      assert.deepEqual(mail[0].to.map(function (x) { return x.email; }), ["peter@anuraconnect.com"], "interviews go to the account owner only");
       assert.match(mail[0].html, /Mornings are best/);
       assert.match(mail[0].html, /C[DS]T/, "times in the client's time zone");
       const again = (await req(h.port, "GET", "/api/card-public/" + J)).json;
@@ -1281,6 +1289,8 @@ test("Card routes (Postgres)", { skip: DB_URL ? false : "set CARD_TEST_DATABASE_
       assert.equal(r.status, 400);
       r = await req(h.port, "POST", "/api/card-public/" + J + "/feedback/" + pid, { body: { action: "pass", reason: "Rate" } });
       assert.equal(r.status, 200, r.text);
+      await new Promise(function (res) { setTimeout(res, 50); });
+      assert.deepEqual(h.sent.filter(function (m) { return /^Passed: Jack/.test(m.subject); })[0].to.map(function (x) { return x.email; }).sort(), ["ben@anuraconnect.com", "peter@anuraconnect.com"], "a pass reaches the recruiter too");
       await h.db.query("UPDATE card_feedback SET created_at = created_at - interval '1 minute'");
       r = await req(h.port, "POST", "/api/card-public/" + J + "/feedback/" + pid, { body: { action: "reopen" } });
       assert.equal(r.json.feedback, null);
