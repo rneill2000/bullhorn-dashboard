@@ -526,6 +526,8 @@ function registerCard(app, deps) {
         "ALTER TABLE card_links ADD COLUMN IF NOT EXISTS source TEXT",
         // The client company's owner in Bullhorn (the sync doesn't carry it), refreshed daily.
         "CREATE TABLE IF NOT EXISTS card_client_owners (client_id INTEGER PRIMARY KEY, user_id INTEGER, fetched_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+        // Finding a client's logo on their own website: last try, where the one in use came from, and off = someone removed it.
+        "CREATE TABLE IF NOT EXISTS card_logo_finds (client_id INTEGER PRIMARY KEY, tried_at TIMESTAMPTZ, source TEXT, off BOOLEAN NOT NULL DEFAULT false)",
         "CREATE TABLE IF NOT EXISTS card_team_contacts (name_key TEXT PRIMARY KEY, name TEXT NOT NULL, mobile TEXT, updated_by TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
         // Demo links in a client's branding with made-up candidates (card-demo.js).
         "CREATE TABLE IF NOT EXISTS card_system_demos (id SERIAL PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, client_id INTEGER NOT NULL, created_by TEXT, " +
@@ -2664,6 +2666,7 @@ function registerCard(app, deps) {
       const jobs = await db.getAll("SELECT id, title, status, is_open, is_deleted, raw_json->'clientContact'->>'id' AS contact_id FROM jobs WHERE client_id = $1 AND is_deleted IS NOT TRUE", [id]);
       const shown = await systemManagers(id, settings, jobs.filter(jobIsActive));
       const shownIds = shown.map(function (m) { return m.id; });
+      const find = await db.getOne("SELECT source, off, (tried_at > now() - interval '7 days') AS recent FROM card_logo_finds WHERE client_id = $1", [id]);
       const links = await db.getAll("SELECT l.id, l.created_by, l.created_at, l.revoked_at, l.view_count, l.last_viewed_at, l.contact_id, cc.first_name, cc.last_name, cc.name " +
         "FROM card_system_links l LEFT JOIN client_contacts cc ON cc.id = l.contact_id WHERE l.client_id = $1 ORDER BY l.created_at DESC LIMIT 20", [id]);
       res.json({
@@ -2672,6 +2675,8 @@ function registerCard(app, deps) {
           displayName: (settings && settings.display_name) || "",
           accent: (settings && settings.accent) || "",
           hasLogo: !!(settings && settings.has_logo),
+          logoSource: (settings && settings.has_logo && find && find.source) || "",
+          findLogo: !(settings && settings.has_logo) && !(find && (find.off || find.recent)),
           intro: (settings && settings.intro) || "",
           showConsultants: !(settings && settings.show_consultants === false),
           vms: !!(await vmsFor(id, client.name)),
@@ -2730,11 +2735,11 @@ function registerCard(app, deps) {
       const img = readPhoto(req);
       await db.query("INSERT INTO card_systems (client_id, logo, logo_type, updated_by) VALUES ($1,$2,$3,$4) ON CONFLICT (client_id) DO UPDATE SET logo = EXCLUDED.logo, logo_type = EXCLUDED.logo_type, updated_by = EXCLUDED.updated_by, updated_at = now()",
         [id, img.buffer, img.type, who(req)]);
+      await db.query("UPDATE card_logo_finds SET source = NULL, off = false WHERE client_id = $1", [id]);
       res.json({ ok: true });
     } catch (e) { fail(res, e); }
   });
-  /* Fetch a logo from a public https link (the client's own website) so a recruiter can use it.
-     Recruiter-only (behind login). Public hosts only, images only, 10 MB cap, re-checked on each redirect. */
+  /* Fetch from a public https address (the client's own website). Public hosts only, size-capped, re-checked on each redirect. */
   const lookupHost = deps.lookup || function (host) { return require("dns").promises.lookup(host, { all: true }); };
   function privateIp(ip) {
     const v = String(ip || "").toLowerCase();
@@ -2746,44 +2751,133 @@ function registerCard(app, deps) {
     if (v.startsWith("::ffff:")) return privateIp(v.slice(7));
     return v === "::1" || v === "::" || v.startsWith("fc") || v.startsWith("fd") || v.startsWith("fe8") || v.startsWith("fe9") || v.startsWith("fea") || v.startsWith("feb");
   }
-  async function fetchPublicImage(raw) {
-    const bad = function (m) { return Object.assign(new Error(m), { status: 400 }); };
-    let url;
-    try { url = new URL(String(raw || "").trim()); } catch (e) { throw bad("Paste the full link to the logo image, starting with https://"); }
-    const fetchFn = deps.fetch || fetch;
-    for (let hop = 0; hop < 4; hop++) {
-      if (url.protocol !== "https:") throw bad("Use an https link.");
-      if (url.username || url.password) throw bad("That link can't be used.");
-      let addrs = [];
-      try { addrs = await lookupHost(url.hostname); } catch (e) { throw bad("Couldn't find that website."); }
-      if (!addrs.length || addrs.some(function (a) { return privateIp(a.address); })) throw bad("That link isn't on a public website.");
-      const r = await fetchFn(url.toString(), { redirect: "manual", headers: { "User-Agent": "AnuraConnect-Cards/1.0", Accept: "image/png,image/jpeg,image/webp,image/*" }, signal: AbortSignal.timeout(10000) });
-      const loc = r.headers && r.headers.get ? r.headers.get("location") : null;
-      if (r.status >= 300 && r.status < 400 && loc) { url = new URL(loc, url); continue; }
-      if (!r.ok) throw bad("That link didn't return an image (HTTP " + r.status + ").");
-      if (Number(r.headers.get("content-length") || 0) > 10 * 1024 * 1024) throw bad("That image is over 10 MB.");
-      const buf = Buffer.from(await r.arrayBuffer());
-      if (buf.length > 10 * 1024 * 1024) throw bad("That image is over 10 MB.");
-      const type = sniffImage(buf);
-      if (!type) throw bad("That link isn't a PNG, JPG or WebP image. On the client's site, right-click the logo and copy the image address.");
-      return { buffer: buf, type: type };
+  const badLink = function (m) { return Object.assign(new Error(m), { status: 400 }); };
+  async function readCapped(r, max, tooBig) {
+    if (Number(r.headers.get("content-length") || 0) > max) throw badLink(tooBig);
+    if (!r.body || !r.body.getReader) {
+      const all = Buffer.from(await r.arrayBuffer());
+      if (all.length > max) throw badLink(tooBig);
+      return all;
     }
-    throw bad("That link redirects too many times.");
+    const reader = r.body.getReader(), parts = [];
+    let n = 0;
+    for (;;) {
+      const x = await reader.read();
+      if (x.done) return Buffer.concat(parts);
+      n += x.value.length;
+      if (n > max) { reader.cancel().catch(function () {}); throw badLink(tooBig); }
+      parts.push(Buffer.from(x.value));
+    }
   }
+  /** kind: "page" (a website), "image", or "any" (whatever a recruiter pasted). → { buffer, url } */
+  async function fetchPublic(raw, kind) {
+    let url;
+    try { url = new URL(String(raw || "").trim()); } catch (e) { throw badLink("Type their website, like templehealth.org, or paste a link to the logo."); }
+    const fetchFn = deps.fetch || fetch;
+    for (let hop = 0; hop < 5; hop++) {
+      // Plenty of sites still bounce through http on the way to www: ask for the https version instead.
+      if (hop && url.protocol === "http:" && !url.port) url.protocol = "https:";
+      if (url.protocol !== "https:") throw badLink("Use an https link.");
+      if (url.username || url.password || (url.port && url.port !== "443")) throw badLink("That link can't be used.");
+      let addrs = [];
+      try { addrs = await lookupHost(url.hostname.replace(/^\[|\]$/g, "")); } catch (e) { throw badLink("Couldn't find that website."); }
+      if (!addrs.length || addrs.some(function (a) { return privateIp(a.address); })) throw badLink("That link isn't on a public website.");
+      const r = await fetchFn(url.toString(), { redirect: "manual", headers: { "User-Agent": "Mozilla/5.0 (compatible; LogoFetch/1.0)",
+        Accept: kind === "image" ? "image/png,image/jpeg,image/webp,image/svg+xml,image/*" : "text/html,application/xhtml+xml,image/*;q=0.9,*/*;q=0.5" }, signal: AbortSignal.timeout(10000) });
+      const loc = r.headers && r.headers.get ? r.headers.get("location") : null;
+      if (r.status >= 300 && r.status < 400 && loc) { try { url = new URL(loc, url); } catch (e) { throw badLink("That link can't be used."); } continue; }
+      if (!r.ok) throw badLink("That website wouldn't open for us (HTTP " + r.status + "). Upload the logo instead.");
+      return { buffer: await readCapped(r, 10 * 1024 * 1024, "That's over 10 MB."), url: url.toString() };
+    }
+    throw badLink("That link redirects too many times.");
+  }
+
+  /* What a recruiter pasted: a logo image, or just the client's website (then we find the logo on it). */
   app.get("/api/cards/logo-fetch", async function (req, res) {
     try {
-      const img = await fetchPublicImage(req.query.url);
+      const finder = require("./logo-finder");
+      let raw = String(req.query.url || "").trim();
+      if (raw && !/^[a-z][a-z0-9+.-]*:/i.test(raw)) raw = "https://" + raw;
+      const got = await fetchPublic(raw, "any");
+      let type = sniffImage(got.buffer), out = got.buffer;
+      if (!type) {
+        let name = "";
+        if (/^\d{1,9}$/.test(String(req.query.client || ""))) {
+          await needDb();
+          const c = await db.getOne("SELECT name FROM clients WHERE id = $1", [Number(req.query.client)]);
+          name = (c && c.name) || "";
+        }
+        let img = null;
+        if (finder.isSvg(got.buffer)) { try { img = await finder.render(got.buffer); } catch (e) { img = null; } }
+        else { const f = await finder.fromWebsite(got.url, name, async function (u, kind) { return kind === "page" ? got : fetchPublic(u, kind); }); img = f && f.logo; }
+        if (!img) throw badLink("Couldn't find a logo there that works on a white page. Upload one instead.");
+        type = img.type; out = img.buffer;
+      }
       res.setHeader("Cache-Control", "no-store");
-      res.setHeader("Content-Type", img.type);
+      res.setHeader("Content-Type", type);
       res.setHeader("X-Content-Type-Options", "nosniff");
-      res.send(img.buffer);
+      res.send(out);
     } catch (e) { fail(res, e); }
   });
+
+  /* Put a client's own logo (and brand color) on their pages without anyone looking for it.
+     Used only when the website is clearly theirs; never replaces a logo or color someone picked. */
+  const finding = {};
+  function autoLogo(clientId) {
+    if (!finding[clientId]) finding[clientId] = findLogo(clientId).finally(function () { delete finding[clientId]; });
+    return finding[clientId];
+  }
+  async function findLogo(clientId) {
+    const finder = require("./logo-finder");
+    const client = await db.getOne("SELECT id, name FROM clients WHERE id = $1", [clientId]);
+    if (!client) throw Object.assign(new Error("Client not found."), { status: 404 });
+    const row = await systemRow(clientId);
+    if (row && row.has_logo) return { found: true };
+    await db.query("INSERT INTO card_logo_finds (client_id, tried_at) VALUES ($1, now()) ON CONFLICT (client_id) DO UPDATE SET tried_at = now()", [clientId]);
+    const emails = await db.getAll("SELECT email FROM client_contacts WHERE client_id = $1 AND is_deleted IS NOT TRUE AND email LIKE '%@%' LIMIT 1000", [clientId]);
+    const sites = finder.websitesFor(client.name, emails.map(function (e) { return e.email; }));
+    let maybe = "";
+    for (const site of sites) {
+      let f = null;
+      for (const host of ["www." + site, site]) {
+        try { f = await finder.fromWebsite("https://" + host + "/", client.name, fetchPublic); } catch (e) { f = null; }
+        if (f) break;
+      }
+      if (!f) continue;
+      if (!f.sure) { maybe = maybe || f.host; continue; }
+      const put = await db.getOne("INSERT INTO card_systems (client_id, logo, logo_type, accent, updated_by) VALUES ($1,$2,$3,$4,'auto') " +
+        "ON CONFLICT (client_id) DO UPDATE SET logo = EXCLUDED.logo, logo_type = EXCLUDED.logo_type, accent = COALESCE(card_systems.accent, EXCLUDED.accent), updated_at = now() " +
+        "WHERE card_systems.logo IS NULL RETURNING client_id", [clientId, f.logo.buffer, f.logo.type, f.logo.accent || null]);
+      if (put) await db.query("UPDATE card_logo_finds SET source = $2, off = false WHERE client_id = $1", [clientId, f.host]);
+      return { found: true, source: f.host, accent: f.logo.accent };
+    }
+    return { found: false, maybe: maybe, message: maybe ? "Found a logo on " + maybe + " but couldn't be sure it's theirs. Click Get logo to use it."
+      : sites.length ? "Couldn't find a logo on their website. Upload one, or try a different website." : "No contact at this client has a work email, so we don't know their website. Type it below." };
+  }
+  app.post("/api/cards/systems/:clientId/logo/find", async function (req, res) {
+    try { await needDb(); res.json(await autoLogo(digitsId(req.params.clientId))); } catch (e) { fail(res, e); }
+  });
+  /** A few at a time: clients with open jobs and no logo, retried monthly. */
+  async function logoSweep() {
+    if (!db || !db.ready || !(await ensureTables())) return 0;
+    const rows = await db.getAll("SELECT c.id, c.name FROM clients c LEFT JOIN card_systems s ON s.client_id = c.id LEFT JOIN card_logo_finds f ON f.client_id = c.id " +
+      "WHERE EXISTS (SELECT 1 FROM jobs j WHERE j.client_id = c.id AND j.is_open IS TRUE AND j.is_deleted IS NOT TRUE) AND s.logo IS NULL " +
+      "AND f.off IS NOT TRUE AND (f.tried_at IS NULL OR f.tried_at < now() - interval '30 days') ORDER BY f.tried_at NULLS FIRST, c.id LIMIT 5");
+    let n = 0;
+    for (const c of rows) {
+      try { if ((await autoLogo(c.id)).found) n++; } catch (e) { log("[card] logo for client " + c.id + ": " + e.message); }
+    }
+    return n;
+  }
+  const sweepLogos = function () { logoSweep().catch(function (e) { log("[card] logo sweep: " + e.message); }); };
+  [setTimeout(sweepLogos, 2 * 60 * 1000), setInterval(sweepLogos, 10 * 60 * 1000)].forEach(function (t) { if (t.unref) t.unref(); });
 
   app.delete("/api/cards/systems/:clientId/logo", async function (req, res) {
     try {
       await needDb();
       await db.query("UPDATE card_systems SET logo = NULL, logo_type = NULL, updated_at = now() WHERE client_id = $1", [digitsId(req.params.clientId)]);
+      // Removed on purpose: don't put it back on our own.
+      await db.query("INSERT INTO card_logo_finds (client_id, off) VALUES ($1, true) ON CONFLICT (client_id) DO UPDATE SET off = true, source = NULL", [digitsId(req.params.clientId)]);
       res.json({ ok: true });
     } catch (e) { fail(res, e); }
   });
@@ -2914,7 +3008,7 @@ function registerCard(app, deps) {
     };
   }
 
-  return { mintClientLink: mintClientLink, isHeld: isHeld, revokeLink: revokeLink, vmsFor: vmsFor, profileStatus: profileStatus, ensureTables: ensureTables, _rateCache: rateCache };
+  return { mintClientLink: mintClientLink, isHeld: isHeld, revokeLink: revokeLink, vmsFor: vmsFor, profileStatus: profileStatus, ensureTables: ensureTables, _rateCache: rateCache, _logoSweep: logoSweep };
 }
 
 module.exports = registerCard;
