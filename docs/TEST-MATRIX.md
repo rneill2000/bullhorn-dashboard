@@ -181,3 +181,7 @@ Route tests need Postgres: CI sets CARD_TEST_DATABASE_URL (postgres service in t
 | K55 | Keep a submission off the client's pages before a Card exists (Bullhorn sync skips it); Hide holds it, Show again and a Forge Card lift it | card.test.js, forge.test.js |
 | K56 | Availability is a date: Forge and the Card editor take a date; timeframes are converted or refused; clients read "Nov 18" or "Immediately" | forge.test.js, card.test.js |
 | K57 | Reply Desk "Open in LinkedIn" never puts a Unipile inbox tag (CLASSIC_, RECRUITER_) in the address; Recruiter chats open the Recruiter inbox | reply-desk/thread-url.test.js |
+| K58 | Recruiter seat open elsewhere: sourcing signs out the other Recruiter sessions and retries once, at most every 5 minutes | unipile.test.js |
+| K59 | LinkedIn limits: a 429 stops the work and is named to Rachel, profile reads are paced, drafts are reused until the thread changes | unipile.test.js, sourcing-engine.test.js, reply-desk/bot.test.js |
+| K60 | Sourcing reads title, must-haves and internal notes before the public posting (#328 was searched as Inpatient) | sourcing-engine.test.js |
+| K61 | Job picker lists every open role with Find people / Review, searchable by title, client or number; extensions left out | job-picker.test.js |

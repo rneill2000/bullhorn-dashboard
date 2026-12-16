@@ -111,6 +111,7 @@ nav.tabs button.on{color:var(--teal)}
 <div class="sheet" id="sheet"></div>
 <div id="toast"></div>
 <script src="/review-ui.js"></script>
+<script src="/job-picker.js"></script>
 <script>
 var API_BASE="", apiBase="/api", currentUser=null, tab="home", _rdFocusId=null;
 var _cache={};
@@ -147,6 +148,7 @@ async function loadPage(){
   if(tab==="capture"){m.innerHTML=renderCapture();if(_cap.items)_capRenderItems();return;}
   if(tab==="search"){renderSearch();return;}
   if(tab==="ask"){renderAsk();return;}
+  if(tab==="jobs"){if(window.JP)JP.render(m,{onOpen:openJob,onReview:openReview});return;}
   if(tab==="review"){document.getElementById("ttl").textContent="Review pipeline";if(window.RV)RV.load(m,_rvJob);return;}
   if(tab==="home"){if(window.TD){await TD.render();}else{m.innerHTML='<div class="empty">Loading…</div>';}return;}
   if(tab==="more"){m.innerHTML='<div class="list">'+[["replies","All conversations","Every LinkedIn thread, by status"],["ask","Ask Anura","Questions about candidates, jobs, placements"],["tasks","Bullhorn tasks","Due and overdue"],["capture","Quick capture","Notes, cards, screenshots"],["business","Business numbers","Revenue, margin, jobs, contracts ending"]].map(function(x){return '<div class="row" onclick="go(\''+x[0]+'\')"><div class="t"><b>'+x[1]+'</b><span>'+x[2]+'</span></div><div class="r">\u203A</div></div>';}).join("")+'</div>';return;}
@@ -157,7 +159,6 @@ async function loadPage(){
   m.innerHTML='<div class="empty"><span class="spin"></span></div>';
   try{
     if(tab==="business") m.innerHTML=await renderHome();
-    else if(tab==="jobs") m.innerHTML=await renderJobs();
     else if(tab==="tasks") m.innerHTML=await renderTasks();
   }catch(e){m.innerHTML='<div class="empty">Couldn\'t load. '+esc(e.message)+'<br><br><button class="btn-outline" onclick="loadPage()">Try again</button></div>';}
 }
@@ -260,13 +261,7 @@ async function runSearch(){
   }catch(e){out.innerHTML='<div class="empty">Search failed: '+esc(e.message)+'</div>';}
 }
 
-/* ── jobs ── */
-async function renderJobs(){
-  var r=await apiFetch("jobs",{status:"Accepting Candidates"});
-  var d=(r.data||[]);
-  if(!d.length) return '<div class="empty">No open jobs right now.</div>';
-  return '<div class="sec">Accepting candidates <span class="n">'+d.length+'</span></div><div class="list">'+d.map(function(j){return '<div class="row" onclick="openJob('+j.id+')"><div class="t"><b>'+esc(j.title)+'</b><span>'+esc(j.client)+' · '+esc(j.type)+(j.daysOpen!=null?' · '+j.daysOpen+'d':'')+'</span></div><div class="r">'+(j.priority?'<span class="chip '+(/hot|urgent/i.test(j.priority)?'hot':'')+'">'+esc(j.priority)+'</span><br>':'')+'<b>'+j.submissions+'</b>subs</div></div>';}).join("")+'</div>';
-}
+/* ── jobs: public/job-picker.js ── */
 
 /* ── tasks ── */
 async function renderTasks(){

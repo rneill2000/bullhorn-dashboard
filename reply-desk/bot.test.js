@@ -155,3 +155,10 @@ test("inbox label from the chat id", function () {
   assert.strictEqual(bot.inboxOf("RECRUITER_2-abc"), "recruiter");
   assert.strictEqual(bot.inboxOf("CLASSIC_2-abc"), "personal");
 });
+
+test("K59 a saved draft is reused until the conversation changes", function () {
+  const t = { last_at: "2026-12-16T17:20:43.222Z", last_text: "What is the role?" };
+  assert.strictEqual(bot.draftStamp(t), bot.draftStamp({ last_at: new Date(t.last_at), last_text: t.last_text }));
+  assert.notStrictEqual(bot.draftStamp(t), bot.draftStamp(Object.assign({}, t, { last_text: "And the travel?" })));
+  assert.notStrictEqual(bot.draftStamp(t), bot.draftStamp(Object.assign({}, t, { last_at: "2026-12-16T18:00:00Z" })));
+});

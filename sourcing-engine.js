@@ -15,6 +15,7 @@
 const aScore = require("./a-score");
 const rules = require("./sourcing-rules");
 const overlap = require("./sourcing-overlap");
+const unipile = require("./unipile");
 
 const MODEL = process.env.SOURCING_MODEL || "claude-sonnet-5-5";
 const UNI = function () { return (process.env.UNIPILE_BASE || "https://api.unipile.com/v2").replace(/\/+$/, ""); };
@@ -22,13 +23,10 @@ const ACC = function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4t
 const MAX_PROFILES = 40;   // LinkedIn reads per job; keeps us well under human-scale limits
 const KEEP = 25;           // people put in front of Rachel per run
 
-async function uni(path, init) {
-  const key = process.env.UNIPILE_API_KEY;
-  const r = await fetch(UNI() + path, Object.assign({}, init, { headers: Object.assign({ "X-API-KEY": key, accept: "application/json", "content-type": "application/json" }, (init && init.headers) || {}) }));
-  const t = await r.text();
-  if (!r.ok) throw new Error("Unipile " + r.status + " " + t.slice(0, 200));
-  try { return JSON.parse(t); } catch (e) { return {}; }
-}
+const client = unipile.create({ base: UNI, account: ACC, key: function () { return process.env.UNIPILE_API_KEY; } });
+const uni = function (path, init) { return client.call(path, init, { takeSeat: true }); };
+// All jobs share one line for profile reads: Unipile allows 10 a minute on that route.
+const paced = unipile.pacer(6500, 3000);
 const items = function (j) { return (j && (j.items || j.data || j.results)) || (Array.isArray(j) ? j : []); };
 
 async function claude(system, user, maxTokens) {
@@ -45,12 +43,30 @@ async function claude(system, user, maxTokens) {
 }
 const strip = function (s) { return String(s || "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim(); };
 
-const JOB_SYS = "You read an Epic healthcare IT job for a senior Epic recruiter. Return ONLY JSON: {\"app\":\"the one Epic application this role needs, e.g. Resolute HB\",\"role\":\"analyst|pm|architect|lead|other\",\"searches\":[\"2-3 short LinkedIn Recruiter keyword searches, e.g. 'Epic Resolute Hospital Billing analyst certified'\"],\"mustHave\":[\"short list\"],\"facts\":\"2-3 lines a recruiter can say to a candidate: work, remote/onsite, start, length. Ignore rate.\"}";
+const JOB_SYS = "You read an Epic healthcare IT job for a senior Epic recruiter. The title and the internal notes win when the public posting disagrees with them (postings get copied from other jobs). Rachel's must-haves win over everything. Return ONLY JSON: {\"app\":\"the one Epic application this role needs, e.g. Resolute HB\",\"role\":\"analyst|pm|architect|lead|other\",\"searches\":[\"2-3 short LinkedIn Recruiter keyword searches, e.g. 'Epic Resolute Hospital Billing analyst certified'\"],\"mustHave\":[\"short list\"],\"facts\":\"2-3 lines a recruiter can say to a candidate: work, remote/onsite, start, length. Ignore rate.\"}";
 const PERSON_SYS = [
   "You read one LinkedIn profile for Anura Connect, an Epic consulting firm, and extract facts only from the text. Never guess; use null when unknown.",
   "'Credentialed' (e.g. 'Credentialed in Resolute HB') is a TRAINER credential, not certification. Trainer, ATE, go-live support and super user are not analyst roles. Epic alumni = Epic Systems was their employer.",
   "Return ONLY JSON: {\"firstName\":\"\",\"lastName\":\"\",\"title\":\"current title\",\"company\":\"current employer\",\"location\":\"\",\"mainApp\":\"\",\"certifications\":[\"Epic certs only\"],\"credentialed\":bool,\"trainerHistory\":bool,\"roleType\":\"analyst|consultant|lead|pm|program_manager|architect|trainer|ate_go_live|support|non_epic|other\",\"epicAlumni\":bool,\"epicRole\":\"implementation|application|technical_services|qa|trainer|other|null\",\"epicLeftDate\":\"YYYY-MM or null\",\"currentType\":\"health_system_fte|consultant_w2|independent_1099|firm_fte|epic|other|unknown\",\"competitorFirms\":[],\"lastHandsOnBuild\":\"YYYY-MM or 'current' for the JOB's app\",\"stints\":{\"count\":n,\"avgMonths\":n,\"under6mo\":n},\"currentRoles\":[{\"title\":\"\",\"company\":\"\",\"employmentType\":\"\"}],\"summary\":\"one line a recruiter would say about them\",\"concerns\":[\"...\"],\"ask\":[\"1-2 questions for a screen\"]}",
 ].join("\n");
+
+/** Everything we know about a job, most trusted first. */
+function jobText(j, mustHaves) {
+  const inside = strip(j.description).slice(0, 5000), pub = strip(j.public_description).slice(0, 3000);
+  return ["JOB #" + j.id + ": " + j.title + " for " + (j.client_name || "?"),
+    mustHaves && "RACHEL'S MUST-HAVES: " + String(mustHaves).slice(0, 1000),
+    inside && "INTERNAL NOTES:\n" + inside,
+    pub && pub !== inside && "PUBLIC POSTING:\n" + pub].filter(Boolean).join("\n\n");
+}
+
+/** The one line Rachel sees when a search finishes. LinkedIn trouble is said out loud, never hidden. */
+function doneNote(r) {
+  const a = r.people.filter(function (c) { return c.band === "A"; }).length;
+  const li = (r.stats && r.stats.linkedin) || {};
+  const n = "Read " + r.considered + ", kept " + r.people.length + " (" + a + " look like your A's). App: " + (r.job.app || "?") + ".";
+  if (!li.problem) return n;
+  return (li.read ? "LinkedIn stopped after " + li.read + " profiles: " : "LinkedIn search didn't work, so these are Bullhorn people only: ") + li.problem + ". " + n;
+}
 
 function flatten(p) {
   const out = [];
@@ -75,11 +91,10 @@ module.exports = function registerSourcingEngine(app, deps) {
   async function ensure() { await db.query("CREATE TABLE IF NOT EXISTS engine_settings (k TEXT PRIMARY KEY, v TEXT)"); }
   async function enabled() { await ensure(); const r = await db.getOne("SELECT v FROM engine_settings WHERE k='sourcing'"); return r ? r.v === "on" : false; }
 
-  async function readJob(jobId) {
+  async function readJob(jobId, mustHaves) {
     const j = await db.getOne("SELECT id, title, client_name, type, description, public_description FROM jobs WHERE id = $1", [jobId]);
     if (!j) throw new Error("job " + jobId + " not found");
-    const text = strip(j.public_description || j.description).slice(0, 6000);
-    const r = await claude(JOB_SYS, "JOB #" + j.id + ": " + j.title + " for " + (j.client_name || "?") + "\n" + text, 2000);
+    const r = await claude(JOB_SYS, jobText(j, mustHaves), 2000);
     return Object.assign({ id: j.id, title: j.title, client: j.client_name, type: j.type }, r.data);
   }
 
@@ -107,24 +122,31 @@ module.exports = function registerSourcingEngine(app, deps) {
 
   async function linkedinCandidates(job, clients, budget, onProgress) {
     const seen = new Set(); const hits = [];
-    const st = linkedinCandidates.stats = { searches: [], read: 0, out: {}, aiFail: 0, client: 0 };
+    const st = linkedinCandidates.stats = { searches: [], read: 0, failed: 0, out: {}, aiFail: 0, client: 0, problem: "" };
+    let stop = false;
     for (const q of (job.searches || []).slice(0, 3)) {
       try {
         const j = await uni("/" + ACC() + "/linkedin/recruiter/search/people?limit=50", { method: "POST", body: JSON.stringify({ keywords: q }) });
         const list = items(j);
         st.searches.push({ q: q, hits: list.length, total: j.paging && (j.paging.total_count || j.paging.total), keys: list[0] ? Object.keys(list[0]).slice(0, 12) : Object.keys(j).slice(0, 8) });
         for (const p of list) { const id = p.id || p.provider_id || p.member_id || p.public_identifier; if (id && !seen.has(id)) { seen.add(id); hits.push(p); } }
-      } catch (e) { st.searches.push({ q: q, error: e.message.slice(0, 160) }); }
+      } catch (e) { st.searches.push({ q: q, error: e.message.slice(0, 300) }); st.lastError = unipile.explain(e); }
     }
+    if (!hits.length && st.lastError) st.problem = st.lastError;
     const out = [];
     const queue = hits.slice(0, budget);
     let k = 0, finished = 0;
-    await Promise.all([0, 1, 2, 3].map(async function () { while (k < queue.length) { const p = queue[k++]; await one(p); finished++; if (onProgress) onProgress(finished, queue.length); } }));
+    await Promise.all([0, 1, 2, 3].map(async function () { while (k < queue.length && !stop) { const p = queue[k++]; await one(p); finished++; if (onProgress) onProgress(finished, queue.length); } }));
     return out;
     async function one(p) {
       const id = p.id || p.provider_id || p.member_id || p.public_identifier;
       let full = null;
-      try { full = await uni("/" + ACC() + "/users/" + encodeURIComponent(id) + "?with_sections=linkedin_*"); } catch (e) { full = p; }
+      // No full profile, no judgment: a search stub has no certifications, so it would read as "not certified".
+      try { full = await paced(function () { if (stop) throw new Error("stopped"); return uni("/" + ACC() + "/users/" + encodeURIComponent(id) + "?with_sections=linkedin_*"); }); }
+      catch (e) {
+        if (!stop && (e.rateLimited || e.sessionConflict || e.status === 401)) { stop = true; st.problem = unipile.explain(e); }
+        st.failed++; return;
+      }
       const text = flatten(full || p).slice(0, 9000);
       st.read++;
       const quick = rules.hardExclude({ profileText: text, headline: p.headline || p.title });
@@ -141,10 +163,10 @@ module.exports = function registerSourcingEngine(app, deps) {
     }
   }
 
-  async function build(jobId) {
+  async function build(jobId, mustHaves) {
     const clients = deps.getClients ? (await deps.getClients().catch(function () { return []; })).map(function (c) { return c.name || c; }) : [];
     step(jobId, "Reading the job");
-    const job = await readJob(jobId);
+    const job = await readJob(jobId, mustHaves);
     step(jobId, "Checking your A/B people for " + (job.app || "this role"));
     const pool = await poolCandidates(job, clients);
     step(jobId, "Searching LinkedIn Recruiter");
@@ -177,11 +199,10 @@ module.exports = function registerSourcingEngine(app, deps) {
     if (!req) return;
     active.add(req.job_id); busy = true;
     try {
-      const r = await build(req.job_id);
+      const r = await build(req.job_id, req.must_haves);
       const res = await db.bulkAddSourcing(req.job_id, r.people.map(toRow), null, "Bella");
-      const a = r.people.filter(function (c) { return c.band === "A"; }).length;
       await db.query("UPDATE sourcing_requests SET status='done', finished_at=NOW(), added=$2, note=$3 WHERE id=$1",
-        [req.id, res.added, "Read " + r.considered + ", kept " + r.people.length + " (" + a + " look like your A's). App: " + (r.job.app || "?") + "."]);
+        [req.id, res.added, doneNote(r)]);
     } catch (e) {
       await db.query("UPDATE sourcing_requests SET status='failed', finished_at=NOW(), note=$2 WHERE id=$1", [req.id, "Needs you: sourcing hit an error (" + e.message.slice(0, 160) + ")"]);
     } finally { active.delete(req.job_id); busy = active.size > 0; delete progress[req.job_id]; }
@@ -232,3 +253,5 @@ module.exports = function registerSourcingEngine(app, deps) {
   });
 };
 module.exports.flatten = flatten;
+module.exports.jobText = jobText;
+module.exports.doneNote = doneNote;

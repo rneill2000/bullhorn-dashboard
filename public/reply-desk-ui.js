@@ -175,7 +175,7 @@
     if (_drafts[id] && _drafts[id].loading) return;
     if (_drafts[id] && !force) return;
     _drafts[id] = { loading: true }; draw();
-    apiFetch("reply-bot/draft", { method: "POST", body: { threadPk: id } })
+    apiFetch("reply-bot/draft", { method: "POST", body: { threadPk: id, force: !!force } })
       .then(function (r) { _drafts[id] = r; }).catch(function (e) { _drafts[id] = { error: e.message }; }).then(draw);
   };
   window.rdSend = function (id) {

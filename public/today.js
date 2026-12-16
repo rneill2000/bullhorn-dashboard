@@ -53,7 +53,7 @@
   function draft(id, force) {
     if (S.drafts[id] && !force) return;
     S.drafts[id] = { loading: true };
-    apiFetch("reply-bot/draft", { method: "POST", body: { threadPk: id } })
+    apiFetch("reply-bot/draft", { method: "POST", body: { threadPk: id, force: !!force } })
       .then(function (d) {
         if (d && d.closed) { S.data.replies = S.data.replies.filter(function (t) { return t.id !== id; }); delete S.drafts[id]; return; }
         S.drafts[id] = d;
