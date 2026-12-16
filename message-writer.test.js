@@ -17,6 +17,8 @@ test("K65 pay, the client's name and 'are you interested' never get into a draft
   const m = await w.write({ firstName: "A" }, JOB, async () => ({ role: "We have a PM role at MaineHealth for $110.", detail: "Are you interested?", subject: "Maine Health PM" }));
   assert.doesNotMatch(m.body + m.subject, /\$|maine ?health|interested/i);
   assert.match(m.body, /We have a new contract role: Project Manager: Revenue Cycle\./);
+  for (const s of ["With your background, I thought of you.", "You'd be a great fit.", "This is right up your alley."]) assert.equal(w.problem(s, ""), "pitches them the job", s);
+  assert.equal(w.problem("I figured you'd know some great Epic PMs from your time at Providence.", "Maine Health"), null);
   assert.equal(w.problem("around 110 an hour", ""), "mentions pay");
   assert.equal(w.problem("about 20% travel, 10 months", "Maine Health"), null);
 });
