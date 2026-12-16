@@ -36,3 +36,8 @@ test("K63 a failed skim skips nobody", async () => {
   const r = await b.triage(people, { title: "PM" }, async () => { calls++; throw new Error("down"); });
   assert.equal(r.open.length, 60); assert.equal(r.skipped.length, 0); assert.equal(calls, 3);
 });
+
+test("K74 people who already work at Anura or Carex never come back as candidates", () => {
+  const at = (c) => require("./blurb-triage").rulesOut({ display_name: "A B", headline: "Program Manager", work_experience: [{ job_title: "PM", company: { name: c } }] }, {});
+  assert.equal(at("Anura Connect"), "already works with us"); assert.equal(at("Carex Consulting Group"), "already works with us"); assert.equal(at("Nordic"), null);
+});

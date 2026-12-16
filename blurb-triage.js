@@ -8,6 +8,7 @@
 
 const rules = require("./sourcing-rules");
 const BATCH = 25;
+const OURS = /^\s*(anura connect|carex)\b/i; // our own people are never candidates
 
 const id = function (p) { return p && (p.id || p.provider_id || p.member_id || p.public_identifier) || null; };
 const name = function (p) { return p.name || p.display_name || [p.first_name, p.last_name].filter(Boolean).join(" "); };
@@ -46,6 +47,7 @@ function rulesOut(p, ctx) {
   const why = rules.hardExclude({ title: p.headline || p.title || "", currentRoles: roles });
   if (why) return why;
   if (roles.some(function (r) { return /^epic( systems( corporation)?)?$/i.test(String(r.company).trim()); })) return "works at Epic now";
+  if (roles.some(function (r) { return OURS.test(r.company); })) return "already works with us";
   const hit = ctx.clientConflict && roles.length ? ctx.clientConflict(roles, ctx.clients || []) : null;
   if (hit && hit.strength === "match") return "works at a current client";
   return null;
@@ -92,4 +94,4 @@ async function triage(people, job, ask, onBatch) {
   return { open: open, skipped: skipped, unjudged: unjudged };
 }
 
-module.exports = { id: id, nameKey: nameKey, blurbText: blurbText, currentRoles: currentRoles, rulesOut: rulesOut, triage: triage };
+module.exports = { OURS: OURS, id: id, nameKey: nameKey, blurbText: blurbText, currentRoles: currentRoles, rulesOut: rulesOut, triage: triage };

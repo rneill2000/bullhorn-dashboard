@@ -116,15 +116,24 @@ function readyToMessage(row, overlap) {
   return row.reviewStatus === "approved" && !blocked(overlap) && overlap.clientFlag !== "maybe";
 }
 
+/** LinkedIn names carry credentials: "Stellmacher PMP", "Garvin, MA, MBA". Returns the surname alone, lower case. */
+function surname(s) {
+  var w = String(s || "").split(/[,(|]/)[0].trim().split(/\s+/);
+  while (w.length > 1 && (/^[A-Z][A-Z.\-]{1,7}$/.test(w[w.length - 1]) && !/^[A-Z.\-]+$/.test(w[0]) || /^(jr|sr|ii|iii|iv|phd|mba|pmp|rn|bsn|msn|ms|ma|mha|mph|cpa|chfp|fhfma|cphims|md|do|csm|lssbb|lssgb)\.?$/i.test(w[w.length - 1]))) w.pop();
+  return w.join(" ").toLowerCase();
+}
+
 /** Which Bullhorn record is this LinkedIn person? Same name plus the same profile link or employer; a name alone is only a maybe. */
 function bullhornMatch(p, cands) {
   var key = function (s) { return String(s || "").toLowerCase().replace(/[^a-z0-9]/g, ""); };
   var slug = function (u) { var m = String(u || "").match(/linkedin\.com\/in\/([^/?#]+)/i); return m ? m[1].toLowerCase() : ""; };
-  var same = (cands || []).filter(function (c) { return key(c.firstName) && key(c.firstName) === key(String(p.firstName || "").trim().split(/\s+/)[0]) && key(c.lastName) === key(String(p.lastName || "").split(",")[0]); });
+  var same = (cands || []).filter(function (c) { return key(c.firstName) && key(c.firstName) === key(String(p.firstName || "").trim().split(/\s+/)[0]) && key(surname(c.lastName)) === key(surname(p.lastName)); });
   var mine = slug(p.publicLinkedinUrl), jobs = (p.currentRoles || []).map(function (r) { return key(r && r.company); }).concat(key(p.company)).filter(function (k) { return k.length > 3; });
   var sure = same.filter(function (c) { return mine && (c.links || []).some(function (l) { return String(l).toLowerCase() === mine; }); });
   if (!sure.length) sure = same.filter(function (c) { return jobs.indexOf(key(c.company)) >= 0; });
+  // Same name and already being worked for this very job: that's them, whatever employer is on file.
+  if (!sure.length) sure = same.filter(function (c) { return c.onJob; });
   return sure.length === 1 ? { id: sure[0].id } : { maybe: same.length > 0 };
 }
 
-module.exports = { bullhornMatch: bullhornMatch, overlapFor: overlapFor, readyToMessage: readyToMessage, blocked: blocked, normLinkedIn: normLinkedIn, LABELS: LABELS, REVIEW: REVIEW, RANK: RANK };
+module.exports = { bullhornMatch: bullhornMatch, surname: surname, overlapFor: overlapFor, readyToMessage: readyToMessage, blocked: blocked, normLinkedIn: normLinkedIn, LABELS: LABELS, REVIEW: REVIEW, RANK: RANK };

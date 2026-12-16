@@ -3511,15 +3511,16 @@ async function dbGetSourcingOverlapContext(jobId, rows) {
 }
 
 // Link people found on LinkedIn to their Bullhorn record when we can be sure it's them.
-async function dbMatchBullhornPeople(people) {
+async function dbMatchBullhornPeople(people, jobId) {
   if (!dbReady || !people.length) return people;
-  var match = require("./sourcing-overlap").bullhornMatch;
-  var lasts = people.map(function(p) { return String(p.lastName || "").split(",")[0].trim().toLowerCase(); }).filter(Boolean);
+  var ov = require("./sourcing-overlap"), match = ov.bullhornMatch;
+  var lasts = people.map(function(p) { return ov.surname(p.lastName); }).filter(Boolean);
   var rows = (await query(
     `SELECT id, first_name, last_name, company_name,
-            ARRAY(SELECT DISTINCT LOWER(m[1]) FROM regexp_matches(COALESCE(raw_json::text,'') || ' ' || COALESCE(description,''), 'linkedin\\.com/in/([A-Za-z0-9_%-]{2,100})', 'gi') AS m) AS links
-       FROM candidates WHERE LOWER(TRIM(last_name)) = ANY($1::text[])`, [lasts]
-  )).rows.map(function(r) { return { id: r.id, firstName: r.first_name, lastName: r.last_name, company: r.company_name, links: r.links || [] }; });
+            ARRAY(SELECT DISTINCT LOWER(m[1]) FROM regexp_matches(COALESCE(raw_json::text,'') || ' ' || COALESCE(description,''), 'linkedin\\.com/in/([A-Za-z0-9_%-]{2,100})', 'gi') AS m) AS links,
+            EXISTS (SELECT 1 FROM submissions s WHERE s.candidate_id = candidates.id AND s.job_id = $2 AND COALESCE(s.is_deleted,false)=false) AS on_job
+       FROM candidates WHERE LOWER(TRIM(SPLIT_PART(last_name, ',', 1))) = ANY($1::text[])`, [lasts, jobId || 0]
+  )).rows.map(function(r) { return { id: r.id, firstName: r.first_name, lastName: r.last_name, company: r.company_name, links: r.links || [], onJob: r.on_job }; });
   people.forEach(function(p) { if (p.candidateId) return; var m = match(p, rows); if (m.id) p.candidateId = m.id; else if (m.maybe) p.maybeBullhorn = true; });
   return people;
 }

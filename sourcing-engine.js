@@ -126,6 +126,7 @@ function pickRemembered(rows, job, clients, onList) {
     const roles = f.currentRoles && f.currentRoles.length ? f.currentRoles : [{ title: f.title, company: f.company }];
     const hit = clientMatch.clientConflict(roles, clients || []);
     if (hit && hit.strength === "match") return;
+    if (roles.some(function (x) { return x && blurbs.OURS.test(x.company || ""); })) return;
     const sc = aScore.score(f, job);
     if (sc.out || sc.band === "C") return;
     const on = new Date(r.fetched_at);
@@ -286,6 +287,7 @@ module.exports = function registerSourcingEngine(app, deps) {
       const sc = aScore.score(f, job);
       if (sc.out) { st.out[sc.out] = (st.out[sc.out] || 0) + 1; return; }
       const employer = f.company || "";
+      if (blurbs.OURS.test(employer)) { st.out["already works with us"] = (st.out["already works with us"] || 0) + 1; return; }
       if (clients.some(function (c) { return c && employer && (employer.toLowerCase().indexOf(String(c).toLowerCase()) >= 0); })) { st.client++; return; }
       out.push({ source: "linkedin", liId: id, firstName: f.firstName || p.first_name, lastName: f.lastName || p.last_name, title: f.title || p.headline, company: employer, location: f.location || p.location,
         linkedinUrl: p.recruiter_profile_url || p.profile_url || (full && full.profile_url) || null, publicLinkedinUrl: publicUrl(p, full),
@@ -312,7 +314,7 @@ module.exports = function registerSourcingEngine(app, deps) {
     step(jobId, "Checking who the team already contacted");
     let all = pool.concat(li).sort(function (a, b) { return b.score - a.score; });
     // Overlap: on this job already / team already reached out (Bullhorn submissions + other jobs' outreach).
-    if (db.matchBullhornPeople) await db.matchBullhornPeople(li).catch(function (e) { console.error("[Sourcing] Bullhorn match: " + e.message); });
+    if (db.matchBullhornPeople) await db.matchBullhornPeople(li, jobId).catch(function (e) { console.error("[Sourcing] Bullhorn match: " + e.message); });
     const taken = new Set(pool.map(function (c) { return c.candidateId; }));
     all = all.filter(function (c) { return c.source !== "linkedin" || !c.candidateId || !taken.has(c.candidateId); });
     const ctx = await db.getSourcingOverlapContext(jobId, all).catch(function () { return null; });
