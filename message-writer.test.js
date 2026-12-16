@@ -28,13 +28,36 @@ test("K65 with the AI down there is still a draft that asks who they know", asyn
   assert.match(m.body, /Does anyone in your Epic network come to mind\?[\s\S]*referral bonus[\s\S]*Cheers,\nRachel$/);
 });
 
-test("K65 approving writes one draft into an empty slot only", async () => {
-  const writes = [];
-  const row = { id: 1, firstName: "Liz", reviewStatus: "approved", msgStatus: "none", msgDraft: "" };
-  const db = { ready: true, getSourcingForJob: async () => [row], getOne: async () => ({ title: "PM", client_name: "X" }), query: async (q, v) => writes.push([q, v]) };
-  const m = w.register(null, { db, ask: good, noTimer: true });
-  await Promise.all([m.approved(328, 1), m.approved(328, 1)]);
-  assert.equal(writes.length, 1); assert.match(writes[0][0], /COALESCE\(msg_draft,''\)=''/);
-  row.msgDraft = "hers"; await m.approved(328, 1); assert.equal(writes.length, 1);
-  row.msgDraft = ""; row.reviewStatus = "skipped"; await m.approved(328, 1); assert.equal(writes.length, 1);
+function fakeDb(rows) {
+  const saved = {}, writes = [];
+  return { saved, writes, ready: true, getSourcingForJob: async () => rows,
+    getOne: async (q, v) => /job_messages/.test(q) ? saved[v[0]] || null : { title: "PM: Revenue Cycle", client_name: "Maine Health", description: "" },
+    query: async (q, v) => {
+      if (/INSERT INTO job_messages|UPDATE job_messages/.test(q)) saved[v[0]] = { subject: v[1], fresh: v[2], known: v[3] };
+      if (/UPDATE sourcing_candidates/.test(q)) { writes.push([q, v]); return { rowCount: 1 }; }
+      return { rowCount: 0 };
+    } };
+}
+test("K66 one message per job: written once, each person gets their own first name and the right opening", async () => {
+  const rows = [{ id: 1, firstName: "LeeClois RD.", reviewStatus: "approved", msgStatus: "approved", msgDraft: "" }, { id: 2, firstName: "LIZ", candidateId: 9, reviewStatus: "approved", msgStatus: "none", msgDraft: "" }];
+  const db = fakeDb(rows); let asked = 0;
+  const m = w.register(null, { db, ask: async () => { asked++; return good(); }, noTimer: true });
+  await Promise.all([m.approved(328, 1), m.approved(328, 1), m.approved(328, 2)]);
+  assert.equal(asked, 1); assert.equal(db.writes.length, 2);
+  const body = id => db.writes.find(x => x[1][0] === id)[1][1];
+  assert.match(body(1), /^Hi LeeClois,\n\nI'm with Anura Connect/); assert.match(body(2), /^Hi Liz!\n\nHope/);
+  assert.doesNotMatch(body(1) + body(2), /\{|stood out/);
+  assert.match(db.writes[0][0], /COALESCE\(msg_draft,''\)=''/); assert.match(db.writes[0][0], /WHEN msg_status='approved' THEN 'approved'/);
+  rows[0].msgDraft = "hers"; await m.approved(328, 1); rows[1].reviewStatus = "skipped"; await m.approved(328, 2);
+  assert.equal(db.writes.length, 2);
+});
+
+test("K66 changing the job's message updates people waiting to go, never one she edited or one already sent", async () => {
+  const rows = [], db = fakeDb(rows), m = w.register(null, { db, ask: good, noTimer: true });
+  const t = await m.jobMessage(328), draft = w.render(t, { firstName: "Ann" }).body;
+  rows.push({ id: 1, firstName: "Ann", msgStatus: "approved", msgDraft: draft }, { id: 2, firstName: "Ann", msgStatus: "approved", msgDraft: "edited" }, { id: 3, firstName: "Ann", msgStatus: "sent", msgDraft: draft });
+  const r = await m.saveJobMessage(328, { fresh: "Hello {First Name}, who do you know? $&" });
+  assert.equal(r.updated, 1); assert.deepEqual(db.writes[0][1].slice(0, 2), [1, "Hello Ann, who do you know? $&"]);
+  assert.equal(r.known, t.known);
+  assert.equal(w.firstName({ firstName: "" }), "there");
 });

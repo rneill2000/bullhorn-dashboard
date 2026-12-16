@@ -6481,8 +6481,9 @@ app.get("/api/sourcing-review", async (req, res) => {
       rows.forEach(function(c) {
         var o = sourcingOverlap.overlapFor(c, ctx);
         if (sourcingOverlap.blocked(o)) return;
-        if ((c.reviewStatus || "pending") === "pending") pending++;
-        else if (c.reviewStatus === "approved") approved++;
+        if (c.msgStatus === "sent" || c.reviewStatus === "skipped") return;
+        if (c.reviewStatus === "approved" && c.msgStatus === "approved") approved++;
+        else if (o.status !== "unchecked") pending++; // same rule as the review page: still needs Rachel
       });
       jobs[i].pending = pending; jobs[i].approved = approved;
     }

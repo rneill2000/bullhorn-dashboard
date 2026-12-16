@@ -3447,7 +3447,7 @@ async function dbGetSourcingReviewSummary() {
        WHERE s.overlap_status IS NOT NULL
      ) sc LEFT JOIN jobs j ON j.id = sc.job_id
      GROUP BY sc.job_id, j.title, j.client_name
-     HAVING COUNT(*) FILTER (WHERE COALESCE(sc.review_status,'pending')='pending' AND NOT on_job) > 0
+     HAVING COUNT(*) FILTER (WHERE COALESCE(sc.review_status,'pending')<>'skipped' AND COALESCE(sc.msg_status,'none') NOT IN ('approved','sent') AND NOT on_job) > 0
      ORDER BY MAX(sc.created_at) DESC`
   )).rows.map(function(r) { return { jobId: r.job_id, title: r.title || ("Job " + r.job_id), client: r.client_name || "", pending: Number(r.pending), approved: Number(r.approved) }; });
 }
@@ -3492,14 +3492,41 @@ async function dbGetSourcingOverlapContext(jobId, rows) {
     });
   }
   var clients = await dbGetCurrentClients();
-  return { submissions: submissions, otherOutreach: otherOutreach, clients: clients };
+  var teamTouches = [];
+  if (ids.length) {
+    var since = Date.now() - 180 * 864e5;
+    teamTouches = (await query(
+      `SELECT candidate_id, status AS what, job_title, sending_user AS by_name, COALESCE(date_last_modified, date_added) AS at
+         FROM submissions WHERE job_id <> $1 AND candidate_id = ANY($2::int[]) AND COALESCE(is_deleted,false)=false AND COALESCE(date_last_modified, date_added) > $3
+       UNION ALL
+       SELECT person_id, action, NULL, commenting_person_name, date_added
+         FROM notes WHERE person_id = ANY($2::int[]) AND COALESCE(is_deleted,false)=false AND date_added > $3
+          AND action IN ('LinkedIn InMail','Reached Out','Outbound Call','Inbound Call','Left Message','Text Conversation','Prescreen')`,
+      [jobId, ids, since]
+    )).rows.map(function(r) { return { candidateId: r.candidate_id, what: r.what || "Contacted", jobTitle: r.job_title, by: r.by_name, at: r.at ? Number(r.at) : null }; });
+  }
+  return { submissions: submissions, otherOutreach: otherOutreach, clients: clients, teamTouches: teamTouches };
+}
+
+// Link people found on LinkedIn to their Bullhorn record when we can be sure it's them.
+async function dbMatchBullhornPeople(people) {
+  if (!dbReady || !people.length) return people;
+  var match = require("./sourcing-overlap").bullhornMatch;
+  var lasts = people.map(function(p) { return String(p.lastName || "").split(",")[0].trim().toLowerCase(); }).filter(Boolean);
+  var rows = (await query(
+    `SELECT id, first_name, last_name, company_name,
+            ARRAY(SELECT DISTINCT LOWER(m[1]) FROM regexp_matches(COALESCE(raw_json::text,'') || ' ' || COALESCE(description,''), 'linkedin\\.com/in/([A-Za-z0-9_%-]{2,100})', 'gi') AS m) AS links
+       FROM candidates WHERE LOWER(TRIM(last_name)) = ANY($1::text[])`, [lasts]
+  )).rows.map(function(r) { return { id: r.id, firstName: r.first_name, lastName: r.last_name, company: r.company_name, links: r.links || [] }; });
+  people.forEach(function(p) { if (p.candidateId) return; var m = match(p, rows); if (m.id) p.candidateId = m.id; else if (m.maybe) p.maybeBullhorn = true; });
+  return people;
 }
 
 async function dbAddSourcingCandidate(jobId, data) {
   if (!dbReady) throw new Error("Database not enabled");
   var result = await query(
-    `INSERT INTO sourcing_candidates (job_id, candidate_id, source, stage, first_name, last_name, title, company, email, phone, linkedin_url, certs, epic_role, grade, location, notes, is_selected, added_by, added_by_name, overlap_status, overlap_detail, overlap_checked_at, ai_read, public_linkedin_url, current_roles)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
+    `INSERT INTO sourcing_candidates (job_id, candidate_id, source, stage, first_name, last_name, title, company, email, phone, linkedin_url, certs, epic_role, grade, location, notes, is_selected, added_by, added_by_name, overlap_status, overlap_detail, overlap_checked_at, ai_read, public_linkedin_url, current_roles, li_degree)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
      RETURNING id`,
     [jobId, data.candidateId || null, data.source || "manual", data.stage || "identified",
      data.firstName || "", data.lastName || "", data.title || "", data.company || "",
@@ -3508,7 +3535,7 @@ async function dbAddSourcingCandidate(jobId, data) {
      data.notes || "", data.isSelected !== false, data.addedBy || null, data.addedByName || "",
      data.overlapStatus || null, data.overlapDetail || "", data.overlapStatus ? new Date().toISOString() : null,
      data.aiRead ? JSON.stringify(data.aiRead) : null,
-     data.publicLinkedinUrl || null, data.currentRoles ? JSON.stringify(data.currentRoles) : null]
+     data.publicLinkedinUrl || null, data.currentRoles ? JSON.stringify(data.currentRoles) : null, data.liDegree || null]
   );
   return result.rows[0];
 }
@@ -3733,6 +3760,7 @@ module.exports = {
   // Sourcing board
   getSourcingForJob: dbGetSourcingForJob,
   getSourcingOverlapContext: dbGetSourcingOverlapContext,
+  matchBullhornPeople: dbMatchBullhornPeople,
   getSourcingReviewSummary: dbGetSourcingReviewSummary,
   getCurrentClients: dbGetCurrentClients,
   getMessagingLessons: dbGetMessagingLessons,

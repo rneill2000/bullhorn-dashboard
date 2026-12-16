@@ -10,7 +10,7 @@ const rules = require("./sourcing-rules");
 const BATCH = 25;
 
 const id = function (p) { return p && (p.id || p.provider_id || p.member_id || p.public_identifier) || null; };
-const name = function (p) { return p.name || [p.first_name, p.last_name].filter(Boolean).join(" "); };
+const name = function (p) { return p.name || p.display_name || [p.first_name, p.last_name].filter(Boolean).join(" "); };
 const nameKey = function (s) { return String(s || "").split(",")[0].toLowerCase().replace(/[^a-z ]+/g, "").replace(/\s+/g, " ").trim(); };
 
 const SKIP_KEYS = /(^|_)(id|ids|url|urls|urn|token|picture|image|photo|avatar|object|tracking|entity)($|_)/i;
@@ -32,7 +32,7 @@ function blurbText(p) {
 function currentRoles(p) {
   const list = p.current_positions || p.work_experience || p.experience || p.positions || [];
   return (Array.isArray(list) ? list : []).filter(function (e) { return e && !(e.end || e.end_date || e.ended_on); }).slice(0, 4).map(function (e) {
-    return { title: e.role || e.position || e.title || "", company: typeof e.company === "string" ? e.company : (e.company && e.company.name) || e.company_name || "" };
+    return { title: e.role || e.position || e.job_title || e.title || "", company: typeof e.company === "string" ? e.company : (e.company && e.company.name) || e.company_name || "" };
   });
 }
 

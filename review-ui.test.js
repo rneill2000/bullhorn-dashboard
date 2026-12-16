@@ -20,8 +20,22 @@ test("K64 a public posting that differs is called out; the same one isn't repeat
   assert.equal(RV.jobDescription({}), "");
 });
 
-test("K65 drafts appear without a refresh, and never replace what Rachel has", () => {
-  const rows = [{ id: 1, reviewStatus: "approved", msgStatus: "none" }, { id: 2, reviewStatus: "approved", msgStatus: "drafted", msgDraft: "her edit" }, { id: 3, reviewStatus: "pending" }];
-  const n = RV.takeDrafts(rows, [{ id: 1, msgDraft: "new", msgStatus: "drafted" }, { id: 2, msgDraft: "old", msgStatus: "drafted" }, { id: 3, msgDraft: "x" }]);
-  assert.equal(n, 1); assert.equal(rows[0].msgDraft, "new"); assert.equal(rows[1].msgDraft, "her edit"); assert.equal(rows[2].msgDraft, undefined);
+const P = (o) => RV.pile(Object.assign({ overlap: { status: "clear" }, reviewStatus: "pending", msgStatus: "none" }, o));
+test("K66 everyone is in one pile, and only people who need Rachel are in front of her", () => {
+  assert.equal(P({}), "deck");
+  assert.equal(P({ overlap: { status: "team_touched" } }), "deck");
+  assert.equal(P({ overlap: { status: "unchecked" } }), "checking");
+  assert.equal(P({ overlap: { status: "client" } }), "skipped");
+  assert.equal(P({ overlap: { status: "on_job" }, reviewStatus: "approved" }), "skipped");
+  assert.equal(P({ reviewStatus: "approved", msgStatus: "approved" }), "ready");
+  assert.equal(P({ reviewStatus: "approved", msgStatus: "drafted", msgDraft: "x" }), "deck");
+  assert.equal(P({ reviewStatus: "approved", msgStatus: "sent" }), "sent");
+});
+
+test("K66 a possible client can't get a yes, and names and notes can't run code", () => {
+  const c = { id: 1, name: "<img onerror=x>", firstName: "A", overlap: { status: "clear", clientFlag: "maybe", reasons: ["<script>"] }, msgDraft: "hi" };
+  const out = RV.card(c);
+  assert.doesNotMatch(out, /RV\.yes|<img|<script>/); assert.match(out, /Not a client/);
+  c.overlap = { status: "clear" }; assert.match(RV.card(c), /RV\.yes\(1\)/);
+  assert.match(RV.card({ id: 2, name: "B", overlap: { status: "clear" } }), /disabled>Writing the message/);
 });

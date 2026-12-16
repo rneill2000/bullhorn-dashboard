@@ -8,7 +8,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: public.ecr.aws/docker/library/postgres:16 # same image as Docker Hub, which rate-limits GitHub runners
         env:
           POSTGRES_PASSWORD: postgres
         ports: ["5432:5432"]
