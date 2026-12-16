@@ -65,7 +65,10 @@
   }
   function cleanName(name) { return String(name || "").split(",")[0].trim(); }
   function threadUrl(t) {
-    if (t.source === "linkedin" && t.thread_id) return "https://www.linkedin.com/messaging/thread/" + encodeURIComponent(t.thread_id) + "/";
+    // Unipile ids carry an inbox prefix ("CLASSIC_2-...", "RECRUITER_2-...") that LinkedIn's own URLs don't have.
+    // Recruiter chats aren't in personal messaging, so they open the Recruiter inbox.
+    var id = String(t.thread_id || "");
+    if (t.source === "linkedin" && id && !/^RECRUITER/.test(id)) return "https://www.linkedin.com/messaging/thread/" + encodeURIComponent(id.replace(/^CLASSIC_/, "")) + "/";
     return "https://www.linkedin.com/talent/inbox";
   }
   var ACTION_WORD = { needs_you: "Reply on LinkedIn", handling: "View on LinkedIn", waiting: "View on LinkedIn", closed: "View on LinkedIn" };
@@ -185,6 +188,7 @@
       .catch(function (e) { btn.disabled = false; btn.textContent = "Send"; alertBox(e.message); });
   };
   function alertBox(msg) { var el = document.getElementById("rd-root"); if (el) el.insertAdjacentHTML("afterbegin", '<div class="rd-flag no">Not sent: ' + esc(msg) + '</div>'); }
+  window.rdThreadUrl = threadUrl;
   window.rdTab = function (c) { _tab = c; draw(); };
   window.rdToggle = function (id) { _open[id] = !_open[id]; draw(); };
   window.rdDone = function (id) { apiFetch("reply-desk/" + id + "/close", { method: "POST", body: { closed: true } }).then(window.rdLoad); };
