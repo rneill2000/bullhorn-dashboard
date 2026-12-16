@@ -199,6 +199,23 @@ function parseAi(text) {
   return { action: "escalate", reply: r ? r[1].replace(/\\n/g, "\n").replace(/\\"/g, '"') : "", why: "draft incomplete" };
 }
 
+// ---- Follow-up writer: email/text Bella hands to Grok once she has contact info ----
+async function writeFollowUp(kind, ctx, urgent) {
+  const first = cleanName(ctx.name).split(" ")[0];
+  const sys = "You write a short " + (kind === "email" ? "email" : "text message") + " from Rachel Neill, President of Anura Connect (Epic consulting, Madison WI), to a candidate who just gave her their " + (kind === "email" ? "email" : "cell") + " on LinkedIn. Plain, warm, human, American English, no em dashes, no exclamation stacks, no AI voice. " +
+    (kind === "email" ? "3-6 short lines: thanks, the role in 2-3 lines from the job facts (never rate or client name unless the facts say so), then " : "1-2 sentences: thanks, then ") +
+    (urgent ? "say someone from our team will call them today." : "the intro-call link to grab a time: " + CALENDLY) + " Sign 'Rachel'. Return ONLY JSON {\"subject\":\"...\",\"body\":\"...\"}.";
+  const user = "CANDIDATE: " + ctx.name + "\nJOB: " + (ctx.job ? "#" + ctx.job.id + " " + ctx.job.title + "\nFACTS: " + String(ctx.job.facts || "").slice(0, 2500) : "general Epic consulting") + "\nTHREAD (last messages):\n" + ctx.messages.slice(-6).map(function (m) { return (m.fromUs ? "US: " : "THEM: ") + m.text; }).join("\n");
+  const r = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+    body: JSON.stringify({ model: process.env.REPLY_BOT_MODEL || "claude-sonnet-5-5", max_tokens: 2000, system: sys, messages: [{ role: "user", content: user }] }) });
+  if (!r.ok) throw new Error("AI " + r.status);
+  const j = await r.json();
+  const t = (j.content || []).filter(function (c) { return c.type === "text"; }).map(function (c) { return c.text; }).join("");
+  const m = t.match(/\{[\s\S]*\}/);
+  const o = JSON.parse(m ? m[0] : t);
+  return { subject: o.subject || (ctx.job ? ctx.job.title : "Epic consulting") + " - Anura Connect", body: String(o.body || "").replace(/\bHi\s*,/, "Hi " + first + ",") };
+}
+
 // ---- Unipile client (API v2) ----
 // One linked account (Rachel: personal + Recruiter). Override with UNIPILE_ACCOUNT_ID.
 const UNI_BASE = function () { return (process.env.UNIPILE_BASE || "https://api.unipile.com/v2").replace(/\/+$/, ""); };
@@ -401,7 +418,13 @@ module.exports = function registerReplyBot(app, deps) {
       await ready();
       const u = deps.getUser ? deps.getUser(req) : null;
       const who = (u && (u.name || u.email)) || "someone";
-      const r = await db.getOne("UPDATE reply_bot_log SET claimed_by = $2, claimed_at = NOW() WHERE id = $1 AND action = 'call_alert' AND claimed_by IS NULL RETURNING name, phone, email, job_id", [Number(req.params.id), who]);
+      const r = await db.getOne("UPDATE reply_bot_log SET claimed_by = $2, claimed_at = NOW() WHERE id = $1 AND action = 'call_alert' AND claimed_by IS NULL RETURNING name, phone, email, job_id, why", [Number(req.params.id), who]);
+      if (r && deps.agent) {
+        const whenTxt = (r.why && /urgent role/.test(r.why)) ? "today" : "today";
+        await deps.agent.create({ kind: "schedule", name: r.name, jobId: r.job_id, to: r.email || r.phone,
+          body: "Put a 30-minute call 'Anura screen: " + r.name + " (#" + r.job_id + ")' on " + who + "'s Outlook calendar " + whenTxt + " at the time the candidate gave (check the LinkedIn thread; if none, the next open 30 minutes). Cell: " + (r.phone || "?") + "." + (r.email ? " Email the invite to " + r.email + " from rachel@anuraconnect.com." : "") }).catch(function () {});
+        await db.query("UPDATE agent_tasks SET status='pending', approved_at=NOW() WHERE kind='schedule' AND name=$1 AND status='awaiting'", [r.name]).catch(function () {}); // claiming it is the approval
+      }
       const row = r || await db.getOne("SELECT name, phone, email, job_id, claimed_by, why FROM reply_bot_log WHERE id = $1", [Number(req.params.id)]);
       const esc = function (x) { return String(x == null ? "" : x).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
       if (!row) return res.status(404).send("Not found");
@@ -453,6 +476,12 @@ module.exports = function registerReplyBot(app, deps) {
       const metric = await db.getOne("INSERT INTO reply_bot_metrics (chat_id, received_at, their_msg_at, decided_at, ai_ms, input_tokens, output_tokens, model) VALUES ($1,$2,$3,NOW(),$4,$5,$6,$7) RETURNING id",
         [chatId, ev.receivedAt || new Date().toISOString(), lastThem && lastThem.when ? new Date(lastThem.when).toISOString() : null, Date.now() - t0, u.input_tokens || null, u.output_tokens || null, process.env.REPLY_BOT_MODEL || "claude-sonnet-5-5"]).catch(function () { return null; });
       let d = decide({ mode: MODE(), ai: ai, candidateText: candidateText, clients: clients, messages: ctx.messages, job: ctx.job, contact: ctx.contact, excluded: ctx.excluded });
+      if ((ctx.contact.email || ctx.contact.phone) && deps.agent && !ctx.excluded && ai.fit === "yes") {
+        try {
+          if (ctx.contact.email) { const w = await writeFollowUp("email", ctx, isUrgent(ctx.job)); await deps.agent.create({ kind: "email", name: ctx.name, chatId: chatId, jobId: ctx.job && ctx.job.id, to: ctx.contact.email, subject: w.subject, body: w.body }); }
+          if (ctx.contact.phone && !isUrgent(ctx.job)) { const w = await writeFollowUp("text", ctx, false); await deps.agent.create({ kind: "text", name: ctx.name, chatId: chatId, jobId: ctx.job && ctx.job.id, to: ctx.contact.phone, body: w.body }); }
+        } catch (e) { console.error("[ReplyBot] follow-up task: " + e.message); }
+      }
       if (ctx.contact.email || ctx.contact.phone) {
         await db.query("UPDATE reply_bot_log SET email = COALESCE(email,$2), phone = COALESCE(phone,$3), job_id = COALESCE(job_id,$4) WHERE chat_id = $1", [chatId, ctx.contact.email, ctx.contact.phone, ctx.job && ctx.job.id]);
       }
@@ -684,6 +713,50 @@ module.exports = function registerReplyBot(app, deps) {
       res.json({ userId: uid, chars: text.length, start: text.slice(0, 400), error: row && row.error, credentialed: /credential/i.test(text) });
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
+
+  // ---- Follow-up nudges: InMails with no reply after 3 business days get one bump, after Rachel approves ----
+  function businessDaysAgo(n) { const d = new Date(); let k = 0; while (k < n) { d.setDate(d.getDate() - 1); const w = d.getDay(); if (w !== 0 && w !== 6) k++; } return d; }
+  async function proposeNudges() {
+    if (!deps.agent) return;
+    await db.query("ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS nudged_at TIMESTAMPTZ").catch(function () {});
+    const rows = await db.getAll("SELECT sc.job_id, j.title, COUNT(*)::int n, array_agg(sc.id) ids FROM sourcing_candidates sc LEFT JOIN jobs j ON j.id=sc.job_id " +
+      "WHERE sc.msg_status='sent' AND sc.msg_sent_at < $1 AND sc.msg_replied_at IS NULL AND sc.nudged_at IS NULL AND COALESCE(sc.stage,'') NOT IN ('talking','screened','submitted') GROUP BY 1,2", [businessDaysAgo(3)]);
+    for (const r of rows) {
+      const exists = await db.getOne("SELECT id FROM agent_tasks WHERE kind='nudge' AND job_id=$1 AND status IN ('awaiting','pending','claimed')", [r.job_id]);
+      if (exists || !r.n) continue;
+      await deps.agent.create({ kind: "nudge", name: "#" + r.job_id + " " + (r.title || "") + ": " + r.n + " people who haven't replied", jobId: r.job_id, to: "job:" + r.job_id, subject: JSON.stringify(r.ids),
+        body: "Hi {first}, just bumping this in case it got buried. If anyone in your Epic network comes to mind for this one, I'd love an intro. We offer a referral bonus as well." });
+    }
+  }
+  async function sendNudges() {
+    const t = await db.getOne("UPDATE agent_tasks SET status='claimed', claimed_at=NOW() WHERE id = (SELECT id FROM agent_tasks WHERE kind='nudge' AND status='pending' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *").catch(function () { return null; });
+    if (!t) return;
+    const ids = JSON.parse(t.subject || "[]");
+    let sent = 0, skipped = 0, notFound = 0;
+    for (const id of ids) {
+      const c = await db.getOne("SELECT id, first_name, last_name, msg_replied_at, nudged_at FROM sourcing_candidates WHERE id=$1", [id]);
+      if (!c || c.msg_replied_at || c.nudged_at) { skipped++; continue; }
+      const want = nameKey(c.first_name + " " + c.last_name);
+      let chat = null;
+      for (const inbox of ["RECRUITER_PRIMARY", "RECRUITER_AWAITING-REPLY", "RECRUITER_UNRESPONDED"]) {
+        const list = items(await uni("/" + UNI_ACC() + "/inboxes/" + inbox + "/chats?limit=50").catch(function () { return {}; }));
+        chat = list.find(function (x) { return nameKey(x.name || x.title) === want; });
+        if (chat) break;
+      }
+      if (!chat) { notFound++; continue; }
+      const msgs = await chatMessages(chat.id).catch(function () { return []; });
+      if (msgs.some(function (m) { return !m.fromUs; })) { await db.query("UPDATE sourcing_candidates SET msg_replied_at=NOW() WHERE id=$1", [id]); skipped++; continue; }
+      await sendChat(chat.id, t.body.replace(/\{first\}/g, c.first_name || "there"));
+      await db.query("UPDATE sourcing_candidates SET nudged_at=NOW() WHERE id=$1", [id]);
+      sent++;
+      await sleep(20000 + Math.random() * 25000); // human pace
+    }
+    await db.query("UPDATE agent_tasks SET status='done', done_at=NOW(), result=$2 WHERE id=$1", [t.id, "Nudged " + sent + ", skipped " + skipped + " (replied or already nudged), not found " + notFound]);
+  }
+  setInterval(function () { if (uniOn()) ready().then(proposeNudges).catch(function (e) { console.error("[Nudge] " + e.message); }); }, 6 * 3600 * 1000).unref();
+  setTimeout(function () { if (uniOn()) ready().then(proposeNudges).catch(function () {}); }, 120000);
+  let nudging = false;
+  setInterval(function () { if (nudging || !uniOn()) return; nudging = true; sendNudges().catch(function (e) { console.error("[Nudge] " + e.message); }).then(function () { nudging = false; }); }, 120000).unref();
 
   app.get("/api/reply-bot/status", async function (req, res) {
     try {

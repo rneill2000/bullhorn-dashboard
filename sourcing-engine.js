@@ -186,6 +186,8 @@ module.exports = function registerSourcingEngine(app, deps) {
       await db.query("UPDATE sourcing_requests SET status='failed', finished_at=NOW(), note=$2 WHERE id=$1", [req.id, "Needs you: sourcing hit an error (" + e.message.slice(0, 160) + ")"]);
     } finally { active.delete(req.job_id); busy = active.size > 0; delete progress[req.job_id]; }
   }
+  // After a restart nothing is really running: put orphaned jobs back in line.
+  setTimeout(function () { if (db.ready) db.query("UPDATE sourcing_requests SET status='queued' WHERE status='running' AND job_id > 0").catch(function () {}); }, 20000);
   setInterval(function () { for (let i = 0; i < MAX_JOBS; i++) runOne().catch(function (e) { console.error("[Sourcing] " + e.message); }); }, 30 * 1000).unref();
 
   // Test run: starts in the background, writes nothing; GET the same path with ?jobId= for the result.
