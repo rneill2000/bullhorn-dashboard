@@ -60,7 +60,8 @@
     if (d.fit === "no") h += '<div class="td-flag no">Not a target: ' + e(d.fitWhy || "") + '</div>';
     else if (d.flags && d.flags.length) h += '<div class="td-flag">' + e(d.flags.join(" · ")) + '</div>';
     h += '<textarea id="td-t-' + t.id + '" rows="4">' + e(d.draft || "") + '</textarea>';
-    h += '<div class="td-btns"><button class="go" id="td-s-' + t.id + '" onclick="TD.send(' + t.id + ')">Send</button><button onclick="TD.skip(' + t.id + ')">Done, no reply</button></div></div>';
+    h += '<div class="td-btns"><button class="go" id="td-s-' + t.id + '" onclick="TD.send(' + t.id + ')">Send</button><button onclick="TD.skip(' + t.id + ')">Done, no reply</button></div>' +
+      '<div class="td-btns"><button onclick="TD.feedback(' + t.id + ')">Tell Bella</button><button style="color:#8a1c1c;border-color:#f1c4c4" onclick="TD.notTarget(' + t.id + ')">Not a target</button></div></div>';
     return h;
   }
 
@@ -113,6 +114,23 @@
       apiFetch("reply-bot/send", { method: "POST", body: { chatId: d.chatId, text: ta.value.trim(), threadPk: id, name: t.name } })
         .then(function () { d.sent = true; paint(); if (window.showToast) showToast("Sent to " + first(t.name)); })
         .catch(function (err) { b.disabled = false; b.textContent = "Send"; if (window.showToast) showToast("Not sent: " + err.message, "error"); });
+    },
+    notTarget: function (id) {
+      var d = S.drafts[id] || {}; var t = S.data.replies.find(function (x) { return x.id === id; }) || {};
+      var why = window.prompt("Why isn't " + first(t.name) + " a target? (Bella learns from this)", "");
+      if (why === null) return;
+      apiFetch("reply-bot/not-target", { method: "POST", body: { threadPk: id, chatId: d.chatId, name: t.name, reason: why } }).then(function () {
+        S.data.replies = S.data.replies.filter(function (x) { return x.id !== id; }); paint(); if (window.showToast) showToast(first(t.name) + " won't be pursued");
+      }).catch(function (err) { if (window.showToast) showToast(err.message, "error"); });
+    },
+    feedback: function (id) {
+      var d = S.drafts[id] || {}; var t = S.data.replies.find(function (x) { return x.id === id; }) || {};
+      var txt = window.prompt("What should Bella do differently? e.g. \"Ask if she's Epic certified and in which apps\"", "");
+      if (!txt || !txt.trim()) return;
+      apiFetch("reply-bot/feedback", { method: "POST", body: { chatId: d.chatId, name: t.name, text: txt.trim(), draft: d.draft } }).then(function () {
+        if (window.showToast) showToast("Got it. Rewriting with your note");
+        window.TD.redo(id);
+      }).catch(function (err) { if (window.showToast) showToast(err.message, "error"); });
     },
     skip: function (id) {
       apiFetch("reply-desk/" + id + "/close", { method: "POST", body: { closed: true } }).then(function () {

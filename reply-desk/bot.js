@@ -98,7 +98,7 @@ function decide(opts) {
   if (ai.action !== "send") why.push(ai.why ? "Bella: " + ai.why : "Bella flagged it for you");
   if (ai.qualified) why.push("looks qualified: your screen");
   if (!ai.fit || ai.fit === "unclear") why.push("fit unclear" + (ai.fitWhy ? ": " + ai.fitWhy : ""));
-  if (ai.fit === "no" && (/email|cell|phone|number|calendly/i.test(ai.reply || ""))) why.push("non-fit reply asks for contact or a call");
+  if (ai.fit !== "yes" && (/email|cell|phone|number|calendly|call|chat today|available today/i.test(ai.reply || ""))) why.push("asks an unconfirmed person for contact or a call");
   const g = guard(opts.candidateText, ai.reply, opts.clients);
   why.push.apply(why, g.reasons);
   if (botStreak(opts.messages || []) >= MAX_BOT_TURNS) why.push(MAX_BOT_TURNS + " bot replies in a row");
@@ -120,7 +120,7 @@ function systemPrompt() {
     "Our ideal person: has consulted before (proven: real engagements, extensions) and likely worked at Epic; or came out of Epic recently and wants to start consulting. Former Epic staff are within a 12-month non-compete: still worth the conversation, just flag it for Rachel.",
     "Referral sources: if they're offering to check their network, naming people, or declining for themselves, they are a referral source. Thank them, answer any question they asked from the job facts, ask them to send people your way. Never ask a referral source for their own email/cell.",
     "Clients: CURRENT CLIENTS below is the complete list. If their employer isn't on it, they are not at a client; never write 'may be a client'. If it is on it, action=escalate with why='works at client <name>'.",
-    "If they fit (fit=yes): follow the steps below. If they don't (fit=no): we don't pursue them. Never ask for their email/cell, never send the scheduling link, never imply they're being considered. One or two short sentences: thank them, and ask if anyone in their Epic network with deep <the role's application> build comes to mind. That's the last message unless they send a referral. If you can't tell (fit=unclear): action=escalate, why='fit unclear: <one line>', still draft the fit=yes version.",
+    "If they fit (fit=yes): follow the steps below. If they don't (fit=no): we don't pursue them. Never ask for their email/cell, never send the scheduling link, never imply they're being considered. One or two short sentences: thank them, and ask if anyone in their Epic network with deep <the role's application> build comes to mind. That's the last message unless they send a referral. If you can't tell (fit=unclear): action=escalate, why='fit unclear: <one line>', and draft a short thank-you plus the ONE question that settles fit, e.g. 'Are you Epic certified, and if so, in which applications?' or 'When did you last do hands-on HB build?'. Never ask an unconfirmed person for email, cell, a call or availability today.",
     "(1) First reply from them, no email/cell yet -> thank them, answer any question briefly from the job facts only, and ask for the best email and cell to send details and connect. Nothing else.",
     "(2) We have their email or cell and the role is NOT urgent -> thank them and send the intro-call link so they can grab a time: " + CALENDLY,
     "(3) Role IS urgent and we have their cell -> do NOT send the link. Ask if they'd be available to chat today, and what time works. When they say yes (with or without a time), confirm someone from our team will call them today (at that time if given). If they can't today, ask for the soonest time that works. Never name who will call.",
@@ -131,6 +131,8 @@ function systemPrompt() {
     "- Referral source asking where the client is: 'Thanks Phylicia, appreciate you asking around! It's mostly remote with three short onsite trips. Starts 12/21 or 1/4, 3-6 months. If anyone comes to mind, send them my way. We do offer a referral bonus.'",
     "- Real fit asking for the client name (only name the client if the job facts say it can be shared): 'Thanks Ursula! It's post-live HB stabilization, mostly remote with three short onsite trips, starting 12/21 or 1/4 for 3-6 months, full-time hours. Would you be available full-time on that timeline? Best email and cell? Happy to send details and set up a quick call.'",
     "- Someone who refers names: 'Thank you, Danae, that's really helpful. I'll reach out to Stephanie and Sophie!'",
+    "- Fit unclear (Rachel's own move): 'Thanks Janay! Quick question: are you Epic certified, and if so, in which applications?'",
+    "- They answer that they're not Epic certified (or only credentialed): 'Thanks for letting me know, Janay. Unfortunately we only work with Epic-certified consultants, but I appreciate your time.' (fit=no, category close)",
     "- Not a target: 'Thanks Janay! This one needs someone deep in HB build. If anyone in your network comes to mind, I'd love an intro.'",
     "- Declined, no referrals, out of contracting: 'Thank you, Waynetta, I really appreciate you thinking on it. Happy holidays!' (no link)",
     "Return ONLY JSON: {\"action\":\"send\"|\"escalate\",\"reply\":\"...\",\"category\":\"contact_ask|today_ask|call_confirm|answer_question|referral_ask|calendly|close|other\",\"qualified\":true|false,\"fit\":\"yes\"|\"no\"|\"unclear\",\"fitWhy\":\"main app + last hands-on build, one line\",\"availableToday\":true|false|null,\"callTime\":\"their stated time today, or empty\",\"why\":\"one short line\"}. availableToday is true only if THEY said they can talk today.",
@@ -160,11 +162,12 @@ function userPrompt(ctx) {
 }
 
 async function askClaude(ctx) {
+  const sys = systemPrompt() + (ctx.lessons && ctx.lessons.length ? "\nRachel's recent corrections (newest first). Follow them; they beat the examples above:\n" + ctx.lessons.map(function (l) { return "- " + l; }).join("\n") : "");
   if (!process.env.ANTHROPIC_API_KEY) return { action: "escalate", reply: "", why: "no AI key on server" };
   const resp = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify({ model: process.env.REPLY_BOT_MODEL || "claude-sonnet-5-5", max_tokens: 4000, system: systemPrompt(),
+    body: JSON.stringify({ model: process.env.REPLY_BOT_MODEL || "claude-sonnet-5-5", max_tokens: 4000, system: sys,
       messages: [{ role: "user", content: userPrompt(ctx) }] }),
   });
   if (!resp.ok) return { action: "escalate", reply: "", why: "AI error " + resp.status };
@@ -240,10 +243,13 @@ async function liveProfile(db, chatId) {
   const cached = await db.getOne("SELECT text FROM reply_bot_profiles WHERE chat_id = $1 AND fetched_at > NOW() - INTERVAL '7 days'", [chatId]).catch(function () { return null; });
   if (cached) return cached.text;
   const uid = await otherUserId(chatId);
-  if (!uid) return "";
+  if (!uid) { await db.query("INSERT INTO reply_bot_profiles (chat_id, text, error, fetched_at) VALUES ($1,'', 'no participant id', NOW() - INTERVAL '6 days 23 hours') ON CONFLICT (chat_id) DO UPDATE SET error=EXCLUDED.error", [chatId]).catch(function () {}); return ""; }
   let p = null;
-  try { p = await uni("/" + UNI_ACC() + "/users/" + encodeURIComponent(uid) + "?with_sections=linkedin_*"); }
-  catch (e) { try { p = await uni("/" + UNI_ACC() + "/users/" + encodeURIComponent(uid)); } catch (e2) { return ""; } }
+  let lastErr = "";
+  for (const path of ["/users/" + encodeURIComponent(uid) + "?with_sections=linkedin_*", "/linkedin/recruiter/profiles/" + encodeURIComponent(uid), "/users/" + encodeURIComponent(uid)]) {
+    try { p = await uni("/" + UNI_ACC() + path); if (p && Object.keys(p).length > 3) break; } catch (e) { lastErr = e.message; p = null; }
+  }
+  if (!p) { await db.query("INSERT INTO reply_bot_profiles (chat_id, user_id, text, error, fetched_at) VALUES ($1,$2,'',$3, NOW() - INTERVAL '6 days 23 hours') ON CONFLICT (chat_id) DO UPDATE SET user_id=EXCLUDED.user_id, error=EXCLUDED.error", [chatId, uid, lastErr.slice(0, 300)]).catch(function () {}); return ""; }
   const text = flattenProfile(p).slice(0, 12000);
   await db.query("INSERT INTO reply_bot_profiles (chat_id, user_id, text, fetched_at) VALUES ($1,$2,$3,NOW()) ON CONFLICT (chat_id) DO UPDATE SET user_id=EXCLUDED.user_id, text=EXCLUDED.text, fetched_at=NOW()", [chatId, uid, text]).catch(function () {});
   return text;
@@ -312,6 +318,9 @@ module.exports = function registerReplyBot(app, deps) {
       await db.query(`CREATE TABLE IF NOT EXISTS reply_bot_metrics (
         id SERIAL PRIMARY KEY, chat_id TEXT, received_at TIMESTAMPTZ, their_msg_at TIMESTAMPTZ, decided_at TIMESTAMPTZ,
         sent_at TIMESTAMPTZ, action TEXT, ai_ms INTEGER, input_tokens INTEGER, output_tokens INTEGER, model TEXT)`);
+      await db.query(`CREATE TABLE IF NOT EXISTS bot_feedback (id SERIAL PRIMARY KEY, chat_id TEXT, name TEXT, text TEXT NOT NULL, draft TEXT, by_user TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`);
+      await db.query(`CREATE TABLE IF NOT EXISTS bot_not_targets (chat_id TEXT PRIMARY KEY, name TEXT, reason TEXT, by_user TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`);
+      await db.query("ALTER TABLE reply_bot_profiles ADD COLUMN IF NOT EXISTS error TEXT").catch(function () {});
       await db.query(`CREATE TABLE IF NOT EXISTS reply_bot_profiles (chat_id TEXT PRIMARY KEY, user_id TEXT, text TEXT, fetched_at TIMESTAMPTZ)`);
       await db.query(`CREATE TABLE IF NOT EXISTS reply_bot_sent (provider_message_id TEXT PRIMARY KEY, chat_id TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`);
     })().catch(function (e) { schema = null; throw e; });
@@ -343,9 +352,11 @@ module.exports = function registerReplyBot(app, deps) {
         ai.summary, ai.lastInApp && "Last hands-on in role's app: " + ai.lastInApp, (ai.concerns || []).length && "Concerns: " + ai.concerns.join("; "), row.review_note && "Rachel's note: " + row.review_note].filter(Boolean).join("\n");
     }
     const profileText = await liveProfile(db, chatId);
-    const excluded = sourcingRules.hardExclude({ cand_title: row && row.cand_title, current_roles: row && row.current_roles, ai_read: row && row.ai_read, profileText: profileText });
+    const marked = await db.getOne("SELECT reason FROM bot_not_targets WHERE chat_id = $1", [chatId]).catch(function () { return null; });
+    const excluded = marked ? "Rachel marked not a target" + (marked.reason ? ": " + marked.reason : "") : sourcingRules.hardExclude({ cand_title: row && row.cand_title, current_roles: row && row.current_roles, ai_read: row && row.ai_read, profileText: profileText });
     if (excluded) notes = "HARD NO: " + excluded + ". fit=no.\n" + notes;
-    return { name: name, messages: messages, job: job, notes: notes, profileText: profileText, contact: extractContact(messages), excluded: excluded };
+    const lessons = (await db.getAll("SELECT text, name FROM bot_feedback ORDER BY id DESC LIMIT 25").catch(function () { return []; })).map(function (r) { return (r.name ? "(" + r.name + ") " : "") + r.text; });
+    return { lessons: lessons, name: name, messages: messages, job: job, notes: notes, profileText: profileText, contact: extractContact(messages), excluded: excluded };
   }
 
   const BASE = function () { return process.env.BASE_URL || "https://dashboard.anuraconnect.com"; };
@@ -591,6 +602,45 @@ module.exports = function registerReplyBot(app, deps) {
     try {
       await ready();
       res.json({ calls: await db.getAll("SELECT id, name, job_id, why, created_at FROM reply_bot_log WHERE action = 'call_alert' AND claimed_by IS NULL AND created_at > NOW() - INTERVAL '24 hours' ORDER BY created_at") });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+
+  // Rachel taps "Not a target": never pursue this person again; close the thread.
+  app.post("/api/reply-bot/not-target", async function (req, res) {
+    try {
+      await ready();
+      const b = req.body || {};
+      let chatId = b.chatId, name = b.name || null;
+      if (!chatId && b.threadPk) { const f = await chatForThread(Number(b.threadPk)); chatId = f.chatId; name = name || f.thread.name; }
+      if (!chatId) return res.status(400).json({ error: "chatId or threadPk required" });
+      const u = deps.getUser ? deps.getUser(req) : null;
+      await db.query("INSERT INTO bot_not_targets (chat_id, name, reason, by_user) VALUES ($1,$2,$3,$4) ON CONFLICT (chat_id) DO UPDATE SET reason=EXCLUDED.reason", [chatId, name, String(b.reason || "").slice(0, 300), (u && (u.name || u.email)) || req.agent || null]);
+      if (b.reason) await db.query("INSERT INTO bot_feedback (chat_id, name, text, by_user) VALUES ($1,$2,$3,$4)", [chatId, name, "Not a target: " + String(b.reason).slice(0, 300), (u && (u.name || u.email)) || null]).catch(function () {});
+      if (b.threadPk) await db.query("UPDATE reply_desk_threads SET column_key='closed', reason=$2, updated_at=NOW() WHERE id=$1", [Number(b.threadPk), "Not a target"]).catch(function () {});
+      res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+  // "Tell Bella": a correction from Rachel, used in every future draft.
+  app.post("/api/reply-bot/feedback", async function (req, res) {
+    try {
+      await ready();
+      const b = req.body || {};
+      const text = String(b.text || "").trim().slice(0, 600);
+      if (!text) return res.status(400).json({ error: "Tell Bella what to change" });
+      const u = deps.getUser ? deps.getUser(req) : null;
+      await db.query("INSERT INTO bot_feedback (chat_id, name, text, draft, by_user) VALUES ($1,$2,$3,$4,$5)", [b.chatId || null, b.name || null, text, b.draft || null, (u && (u.name || u.email)) || req.agent || null]);
+      res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+  app.get("/api/reply-bot/profile-check", async function (req, res) {
+    try {
+      await ready();
+      const chatId = String(req.query.chatId || "");
+      await db.query("DELETE FROM reply_bot_profiles WHERE chat_id = $1", [chatId]);
+      const uid = await otherUserId(chatId);
+      const text = await liveProfile(db, chatId);
+      const row = await db.getOne("SELECT error FROM reply_bot_profiles WHERE chat_id = $1", [chatId]);
+      res.json({ userId: uid, chars: text.length, start: text.slice(0, 400), error: row && row.error, credentialed: /credential/i.test(text) });
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
 
