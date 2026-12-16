@@ -94,6 +94,11 @@ function jobIsActive(job) {
   return true;
 }
 
+/** Nothing to recruit: a contract extension, or a role that's already covered. Clients don't need these listed as open work. */
+function jobBehindScenes(job) {
+  return /\bcovered\b/i.test(String((job && job.status) || "")) || /^\W*(?:ext|extension)\b/i.test(String((job && job.title) || ""));
+}
+
 /**
  * Other candidates appear in the comparison only once they are actually in front of this client:
  * marked Client Submission (or further along) in Bullhorn. A Forge draft that was never sent, a
@@ -660,14 +665,14 @@ function registerCard(app, deps) {
     return d.toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: zone || "America/Chicago", timeZoneName: "short" });
   }
 
-  /** Validate, save, and tell the recruiter and account lead. row = the candidate's card_links row (scoped). */
+  /** Validate, save, and tell the account owner (and the recruiter, except for interviews). row = the candidate's card_links row (scoped). */
   async function saveFeedback(req, row, ctx) {
     const b = req.body || {};
     const action = String(b.action || "");
     if (FEEDBACK_ACTIONS.indexOf(action) < 0) throw Object.assign(new Error("Pick interview or pass."), { status: 400 });
     const viewer = ctx.viewer || { known: false };
     const name = viewer.known ? viewer.name : cleanFieldValue(b.name).slice(0, 80);
-    if (!name && action !== "reopen") throw Object.assign(new Error("Add your name so " + (contactOf(row).name || "Anura") + " knows who to follow up with."), { status: 400 });
+    if (!name && action !== "reopen") throw Object.assign(new Error("Add your name so " + ((await clientContact(row)).name || "Anura") + " knows who to follow up with."), { status: 400 });
     const tz = String(b.tz || "").slice(0, 60);
     let slots = [];
     if (action === "interview") {
@@ -746,10 +751,11 @@ function registerCard(app, deps) {
 
   async function notifyFeedback(row, f, bh) {
     if (!notifier) return;
-    const rec = contactOf(row);
-    const lead = await accountLead(row.client_id);
+    const lead = await clientContact(row);
+    const recruiter = row.created_by && /@/.test(row.created_by) ? row.created_by : contactOf(row).email;
     const to = [];
-    [row.created_by && /@/.test(row.created_by) ? row.created_by : rec.email, lead.email].forEach(function (e) {
+    // Interviews are the account owner's to set up. A pass still reaches the recruiter, who tells the candidate.
+    (f.action === "interview" ? [lead.email || recruiter] : [recruiter, lead.email]).forEach(function (e) {
       const x = String(e || "").toLowerCase();
       if (x && to.indexOf(x) < 0) to.push(x);
     });
@@ -1143,6 +1149,13 @@ function registerCard(app, deps) {
     return { name: r.name || "Anura Connect", title: r.title || "", phone: r.phone || mob || "", textPhone: mob || r.mobile || r.phone || "", email: r.email || "", photoUrl: teamPhoto(r.name) };
   }
 
+  /** Who a client talks to, and who gets their interview requests: the account owner. The recruiter only when there's no owner. */
+  async function clientContact(link) {
+    let lead = null;
+    try { lead = await accountLead(link.client_id); } catch (e) { log("[Card] account owner for client " + link.client_id + ": " + e.message); }
+    return lead && lead.email ? lead : contactOf(link);
+  }
+
   async function publicView(token, otherId, opts) {
     return viewFor(await resolveClientLink(token), otherId, opts);
   }
@@ -1150,7 +1163,7 @@ function registerCard(app, deps) {
   async function viewFor(r, otherId, opts) {
     const preview = !!(opts && opts.preview);
     if (r.state === "missing") return { status: 404, body: { state: "missing" } };
-    const contact = contactOf(r.link);
+    const contact = await clientContact(r.link);
     const job = { title: r.link.job_title || "", clientName: r.link.client_name || "" };
     if (r.state !== "active") return { status: 410, body: { state: r.state, contact: contact, job: job } };
     const rows = await siblings(r.link);
@@ -1331,7 +1344,7 @@ function registerCard(app, deps) {
     const settings = await systemRow(clientId);
     const jobs = await db.getAll(
       "SELECT id, title, status, is_open, is_deleted, address_city, address_state, raw_json->'clientContact'->>'id' AS contact_id, " +
-      "COALESCE(raw_json->'clientContact'->>'firstName','') || ' ' || COALESCE(raw_json->'clientContact'->>'lastName','') AS contact_name FROM jobs WHERE client_id = $1 AND is_deleted IS NOT TRUE", [clientId]);
+      "COALESCE(raw_json->'clientContact'->>'firstName','') || ' ' || COALESCE(raw_json->'clientContact'->>'lastName','') AS contact_name FROM jobs WHERE client_id = $1 AND is_deleted IS NOT TRUE ORDER BY date_added DESC NULLS LAST, id DESC", [clientId]);
     const mine = ctx.contactId ? String(ctx.contactId) : "";
     const openJobs = jobs.filter(jobIsActive).filter(function (j) { return !mine || String(j.contact_id || "") === mine; });
     const links = await db.getAll(
@@ -1343,7 +1356,8 @@ function registerCard(app, deps) {
     const byJob = {};
     const passedSys = await passedOnCard(links);
     links.filter(function (l) { return submissionShown(l.sub_status) || passedSys[l.submission_id]; }).forEach(function (l) { (byJob[l.job_id] = byJob[l.job_id] || []).push(l); });
-    const managers = await systemManagers(clientId, settings, openJobs);
+    // A covered role still shows while the client has candidates on it.
+    const managers = await systemManagers(clientId, settings, openJobs.filter(function (j) { return byJob[j.id] || !jobBehindScenes(j); }));
     const managerById = {};
     managers.forEach(function (m) { managerById[m.id] = m; });
     const roles = [], sourcing = [];
@@ -1351,7 +1365,7 @@ function registerCard(app, deps) {
     const fbAll = await latestFeedback(links.map(function (l) { return l.submission_id; }));
     for (const j of openJobs) {
       const rows = (byJob[j.id] || []).sort(function (a, b) { return Number(a.sub_added || 0) - Number(b.sub_added || 0); });
-      if (!rows.length) { sourcing.push(j.title); continue; }
+      if (!rows.length) { if (!jobBehindScenes(j)) sourcing.push(j.title); continue; }
       const cands = [];
       for (const row of rows) {
         const rate = await shownRate(row);
@@ -2664,7 +2678,7 @@ function registerCard(app, deps) {
       const cfg = (settings && settings.contacts) || {};
       const all = await db.getAll("SELECT id, first_name, last_name, name, occupation, division, status FROM client_contacts WHERE client_id = $1 AND is_deleted IS NOT TRUE ORDER BY last_name NULLS LAST LIMIT 500", [id]);
       const jobs = await db.getAll("SELECT id, title, status, is_open, is_deleted, raw_json->'clientContact'->>'id' AS contact_id FROM jobs WHERE client_id = $1 AND is_deleted IS NOT TRUE", [id]);
-      const shown = await systemManagers(id, settings, jobs.filter(jobIsActive));
+      const shown = await systemManagers(id, settings, jobs.filter(function (j) { return jobIsActive(j) && !jobBehindScenes(j); }));
       const shownIds = shown.map(function (m) { return m.id; });
       const find = await db.getOne("SELECT source, off, (tried_at > now() - interval '7 days') AS recent FROM card_logo_finds WHERE client_id = $1", [id]);
       const links = await db.getAll("SELECT l.id, l.created_by, l.created_at, l.revoked_at, l.view_count, l.last_viewed_at, l.contact_id, cc.first_name, cc.last_name, cc.name " +
@@ -3024,6 +3038,7 @@ module.exports.validToken = validToken;
 module.exports.makeLimiter = makeLimiter;
 module.exports.BOT_UA = BOT_UA;
 module.exports.jobIsActive = jobIsActive;
+module.exports.jobBehindScenes = jobBehindScenes;
 module.exports.submissionHidden = submissionHidden;
 module.exports.submissionShown = submissionShown;
 module.exports.checkCandidateText = checkCandidateText;
