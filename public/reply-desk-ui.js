@@ -65,7 +65,10 @@
   }
   function cleanName(name) { return String(name || "").split(",")[0].trim(); }
   function threadUrl(t) {
-    if (t.source === "linkedin" && t.thread_id) return "https://www.linkedin.com/messaging/thread/" + encodeURIComponent(t.thread_id) + "/";
+    // Unipile ids carry an inbox prefix ("CLASSIC_2-...", "RECRUITER_2-...") that LinkedIn's own URLs don't have.
+    // Recruiter chats aren't in personal messaging, so they open the Recruiter inbox.
+    var id = String(t.thread_id || "");
+    if (t.source === "linkedin" && id && !/^RECRUITER/.test(id)) return "https://www.linkedin.com/messaging/thread/" + encodeURIComponent(id.replace(/^CLASSIC_/, "")) + "/";
     return "https://www.linkedin.com/talent/inbox";
   }
   var ACTION_WORD = { needs_you: "Reply on LinkedIn", handling: "View on LinkedIn", waiting: "View on LinkedIn", closed: "View on LinkedIn" };
