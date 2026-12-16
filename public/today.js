@@ -46,13 +46,17 @@
     if (S.drafts[id] && !force) return;
     S.drafts[id] = { loading: true };
     apiFetch("reply-bot/draft", { method: "POST", body: { threadPk: id } })
-      .then(function (d) { S.drafts[id] = d; }).catch(function (err) { S.drafts[id] = { error: err.message }; }).then(paint);
+      .then(function (d) {
+        if (d && d.closed) { S.data.replies = S.data.replies.filter(function (t) { return t.id !== id; }); delete S.drafts[id]; return; }
+        S.drafts[id] = d;
+      }).catch(function (err) { S.drafts[id] = { error: err.message }; }).then(paint);
   }
 
   function replyCard(t) {
     var d = S.drafts[t.id] || { loading: true };
     var h = '<div class="td-card"><div class="td-k">Reply</div><div class="td-name">' + e(first(t.name)) + '</div>';
-    h += '<div class="td-meta">' + e(d.job ? "#" + d.job.id + " " + d.job.title : "LinkedIn") +
+    var box = d.inbox === "recruiter" ? "Recruiter" : d.inbox === "personal" ? "Personal LinkedIn" : "LinkedIn";
+    h += '<div class="td-meta"><b>' + box + '</b> · ' + e(d.job ? "#" + d.job.id + " " + d.job.title : "no job matched") +
       (d.profileUrl ? ' · <a href="' + e(d.profileUrl) + '" target="_blank" rel="noopener" style="color:#176087;font-weight:600">LinkedIn profile ↗</a>' : "") + '</div>';
     if (t.last_text) h += '<div class="td-quote">' + e(t.last_text.length > 320 ? t.last_text.slice(0, 320) + "…" : t.last_text) + '</div>';
     if (d.sent) return h + '<div class="td-sent">Sent ✓</div></div>';

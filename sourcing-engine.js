@@ -107,24 +107,27 @@ module.exports = function registerSourcingEngine(app, deps) {
       } catch (e) { console.error("[Sourcing] search failed: " + e.message); }
     }
     const out = [];
-    for (const p of hits.slice(0, budget)) {
+    const queue = hits.slice(0, budget);
+    let k = 0;
+    await Promise.all([0, 1, 2, 3].map(async function () { while (k < queue.length) { const p = queue[k++]; await one(p); } }));
+    return out;
+    async function one(p) {
       const id = p.id || p.provider_id || p.member_id || p.public_identifier;
       let full = null;
       try { full = await uni("/" + ACC() + "/users/" + encodeURIComponent(id) + "?with_sections=linkedin_*"); } catch (e) { full = p; }
       const text = flatten(full || p).slice(0, 9000);
       const quick = rules.hardExclude({ profileText: text, headline: p.headline || p.title });
-      if (quick) continue;
+      if (quick) return;
       let f;
-      try { f = (await claude(PERSON_SYS, "THE JOB'S APP: " + job.app + "\nPROFILE:\n" + text, 3000)).data; } catch (e) { continue; }
+      try { f = (await claude(PERSON_SYS, "THE JOB'S APP: " + job.app + "\nPROFILE:\n" + text, 3000)).data; } catch (e) { return; }
       const sc = aScore.score(f, job);
-      if (sc.out) continue;
+      if (sc.out) return;
       const employer = f.company || "";
-      if (clients.some(function (c) { return c && employer && (employer.toLowerCase().indexOf(String(c).toLowerCase()) >= 0); })) continue;
+      if (clients.some(function (c) { return c && employer && (employer.toLowerCase().indexOf(String(c).toLowerCase()) >= 0); })) return;
       out.push({ source: "linkedin", firstName: f.firstName || p.first_name, lastName: f.lastName || p.last_name, title: f.title || p.headline, company: employer, location: f.location || p.location,
         linkedinUrl: p.recruiter_profile_url || p.profile_url || (full && full.profile_url) || null, publicLinkedinUrl: p.public_profile_url || (full && full.public_profile_url) || null,
         currentRoles: f.currentRoles || [], score: sc.score, band: sc.band, why: sc.why, facts: f });
     }
-    return out;
   }
 
   async function build(jobId) {
@@ -170,14 +173,18 @@ module.exports = function registerSourcingEngine(app, deps) {
   }
   setInterval(function () { runOne().catch(function (e) { console.error("[Sourcing] " + e.message); }); }, 60 * 1000).unref();
 
-  app.post("/api/sourcing-engine/dry-run", async function (req, res) {
-    try {
-      const jobId = Number(req.body && req.body.jobId);
-      if (!jobId) return res.status(400).json({ error: "jobId required" });
-      const r = await build(jobId);
-      res.json({ job: r.job, considered: r.considered, people: r.people.map(function (c) { return { name: c.firstName + " " + c.lastName, source: c.source, title: c.title, company: c.company, score: c.score, band: c.band, why: c.why, overlap: c.overlap.status }; }) });
-    } catch (e) { res.status(500).json({ error: e.message }); }
+  // Test run: starts in the background, writes nothing; GET the same path with ?jobId= for the result.
+  const dry = {};
+  app.post("/api/sourcing-engine/dry-run", function (req, res) {
+    const jobId = Number(req.body && req.body.jobId);
+    if (!jobId) return res.status(400).json({ error: "jobId required" });
+    dry[jobId] = { running: true, startedAt: new Date().toISOString() };
+    build(jobId).then(function (r) {
+      dry[jobId] = { running: false, job: r.job, considered: r.considered, people: r.people.map(function (c) { return { name: c.firstName + " " + c.lastName, source: c.source, title: c.title, company: c.company, score: c.score, band: c.band, why: c.why, overlap: c.overlap.status }; }) };
+    }).catch(function (e) { dry[jobId] = { running: false, error: e.message }; });
+    res.json({ started: true });
   });
+  app.get("/api/sourcing-engine/dry-run", function (req, res) { res.json(dry[Number(req.query.jobId)] || { none: true }); });
   app.post("/api/sourcing-engine/enable", async function (req, res) {
     try { await ensure(); const on = !!(req.body && req.body.on); await db.query("INSERT INTO engine_settings (k,v) VALUES ('sourcing',$1) ON CONFLICT (k) DO UPDATE SET v=EXCLUDED.v", [on ? "on" : "off"]); res.json({ on: on }); }
     catch (e) { res.status(500).json({ error: e.message }); }

@@ -150,3 +150,8 @@ test("name keys ignore initials, credentials and particles", function () {
   assert.strictEqual(bot.nameKey("Ursula Bonner, MBA PMP"), "ursula|bonner");
   assert.notStrictEqual(bot.nameKey("Jason Smith"), bot.nameKey("Jason La Marca"));
 });
+
+test("inbox label from the chat id", function () {
+  assert.strictEqual(bot.inboxOf("RECRUITER_2-abc"), "recruiter");
+  assert.strictEqual(bot.inboxOf("CLASSIC_2-abc"), "personal");
+});
