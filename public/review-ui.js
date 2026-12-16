@@ -145,6 +145,31 @@
     return '<details class="rv-jd"' + (S.jdOpen ? " open" : "") + ' ontoggle="RV.jd(this.open)"><summary>Job description</summary><div>' + body + "</div></details>";
   }
 
+  function waiting(rows) { return rows.filter(function (c) { return c.reviewStatus === "approved" && !c.msgDraft && (c.msgStatus || "none") === "none" && !blockedRow(c); }); }
+  /** Take in drafts that arrived since we loaded. Everything else on screen stays as Rachel left it. */
+  function takeDrafts(rows, fresh) {
+    var by = {}, n = 0; fresh.forEach(function (c) { by[c.id] = c; });
+    waiting(rows).forEach(function (c) { var f = by[c.id]; if (f && f.msgDraft) { c.msgDraft = f.msgDraft; c.msgSubject = f.msgSubject; c.msgNote = f.msgNote; c.msgStatus = f.msgStatus; n++; } });
+    return n;
+  }
+  /** While Bella is writing, check every 2 seconds and show each draft as it lands. Stops after 2 minutes. */
+  function watchDrafts() {
+    if (S.watch || !waiting(S.rows).length) return;
+    var job = S.jobId, tries = 0;
+    S.watch = setInterval(function () {
+      if (S.jobId !== job || !document.querySelector(".rv") || !waiting(S.rows).length || ++tries > 60) { clearInterval(S.watch); S.watch = null; return; }
+      apiFetch("sourcing/" + job).then(function (r) {
+        if (S.jobId !== job || !takeDrafts(S.rows, r.data || [])) return;
+        var keep = {}; S.el.querySelectorAll("textarea,input").forEach(function (e) { if (e.id) keep[e.id] = e.value; });
+        var on = document.activeElement && document.activeElement.id, y = window.scrollY;
+        draw();
+        Object.keys(keep).forEach(function (id) { var e = document.getElementById(id); if (e) e.value = keep[id]; });
+        var f = on && document.getElementById(on); if (f) f.focus();
+        window.scrollTo(0, y);
+      }).catch(function () {});
+    }, 2000);
+  }
+
   function draw() {
     if (!S.el) return;
     var rows = S.rows;
@@ -205,7 +230,7 @@
       x += '<span class="rv-pill ' + (st === "sent" ? "ok" : st === "approved" ? "ok" : st === "hold" ? "warn" : "grey") + '">' + ({ none: "Drafting", drafted: "Needs your OK", hold: "On hold", approved: "Approved, queued", sent: "Sent" }[st] || st) + "</span></div>";
       x += '<div class="rv-sub">' + CH[channel(c)] + "</div>";
       if (c.msgNote) x += '<div class="rv-ov warn" style="margin-top:10px"><b>Before sending</b><div>' + h(c.msgNote) + "</div></div>";
-      if (!c.msgDraft) { x += '<div class="rv-empty" style="padding:16px 0">Bella is writing this one.</div></article>'; return; }
+      if (!c.msgDraft) { x += '<div class="rv-empty" style="padding:16px 0">Bella is writing this one. It appears here in a few seconds.</div></article>'; return; }
       var locked = st === "approved" || st === "sent";
       if (c.msgSubject && channel(c) === "recruiter") x += '<label class="rv-lbl">Subject</label><input class="rv-in" id="rv-sub-' + c.id + '" value="' + h(c.msgSubject) + '"' + (locked ? " disabled" : "") + ">";
       x += '<label class="rv-lbl">Message</label><textarea class="rv-ta" id="rv-msg-' + c.id + '" rows="' + Math.max(7, Math.ceil(c.msgDraft.length / 40) + (c.msgDraft.match(/\n/g) || []).length) + '"' + (locked ? " disabled" : "") + ">" + h(c.msgDraft) + "</textarea>";
@@ -256,13 +281,13 @@
 
   var RV = {
     jd: function (open) { S.jdOpen = open; },
-    plain: plain, jobDescription: jobDescription,
+    plain: plain, jobDescription: jobDescription, takeDrafts: takeDrafts,
     load: function (el, jobId) {
       if (S.jobId !== jobId) S.tab = null;
       S.el = el; S.jobId = jobId; S.onChange = null;
       el.innerHTML = '<div class="rv-empty">Loading…</div>';
       return apiFetch("sourcing/" + jobId).then(function (r) {
-        S.rows = r.data || []; S.job = r.job || null; draw();
+        S.rows = r.data || []; S.job = r.job || null; draw(); watchDrafts();
       }).catch(function (e) {
         el.innerHTML = '<div class="rv-empty">Couldn\'t load this pipeline. ' + h(e.message) + "</div>";
       });
@@ -278,6 +303,7 @@
       var prev = c.reviewStatus;
       c.reviewStatus = val; draw(); if (S.onChange) S.onChange();
       apiFetch("sourcing/" + id, { method: "PUT", body: { reviewStatus: val } }).then(function () {
+        watchDrafts();
         if (val !== "pending" && typeof showToast === "function") showToast((val === "approved" ? "Approved " : "Skipped ") + c.name);
       }).catch(function (e) {
         c.reviewStatus = prev; draw(); if (S.onChange) S.onChange();
