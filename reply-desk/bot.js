@@ -221,15 +221,10 @@ async function writeFollowUp(kind, ctx, urgent) {
 const UNI_BASE = function () { return (process.env.UNIPILE_BASE || "https://api.unipile.com/v2").replace(/\/+$/, ""); };
 const UNI_ACC = function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; };
 function uniOn() { return !!process.env.UNIPILE_API_KEY; }
-async function uni(path, init) {
-  const key = process.env.UNIPILE_API_KEY;
-  const resp = await fetch(UNI_BASE() + path, Object.assign({}, init, {
-    headers: Object.assign({ "X-API-KEY": key, Authorization: "Bearer " + key, accept: "application/json", "content-type": "application/json" }, (init && init.headers) || {}),
-  }));
-  const text = await resp.text();
-  if (!resp.ok) throw new Error("Unipile " + path.replace(/acc_[\w]+/, "acc") + " " + resp.status + " " + text.slice(0, 200));
-  try { return JSON.parse(text); } catch (e) { return { raw: text }; }
-}
+const unipileApi = require("../unipile");
+const uniClient = unipileApi.create({ base: UNI_BASE, account: UNI_ACC, key: function () { return process.env.UNIPILE_API_KEY; } });
+const uni = function (path, init) { return uniClient.call(path, init); };
+const blocked = function (e) { return !!(e && (e.rateLimited || e.status === 401)); }; // trying again right away only makes it worse
 function items(j) { return (j && (j.items || j.data || j.messages || j.chats)) || (Array.isArray(j) ? j : []); }
 /** Normalize a v1 or v2 message object. */
 function normMsg(m) {
@@ -287,6 +282,9 @@ async function liveProfile(db, chatId) {
   await db.query("INSERT INTO reply_bot_profiles (chat_id, user_id, text, url, error, fetched_at) VALUES ($1,$2,$3,$4,NULL,NOW()) ON CONFLICT (chat_id) DO UPDATE SET user_id=EXCLUDED.user_id, text=EXCLUDED.text, url=COALESCE(EXCLUDED.url, reply_bot_profiles.url), error=NULL, fetched_at=NOW()", [chatId, uid, text, pub]).catch(function () {});
   return text;
 }
+
+/** Changes whenever the conversation does, so an old draft never shows under a new message. */
+function draftStamp(t) { return t ? new Date(t.last_at || 0).toISOString() + "|" + String(t.last_text || "").slice(0, 200) : ""; }
 
 async function sendChat(chatId, text) {
   return uni("/" + UNI_ACC() + "/chats/" + encodeURIComponent(chatId) + "/messages/send", { method: "POST", body: JSON.stringify({ text: text }) });
@@ -351,6 +349,7 @@ module.exports = function registerReplyBot(app, deps) {
       await db.query(`CREATE TABLE IF NOT EXISTS reply_bot_metrics (
         id SERIAL PRIMARY KEY, chat_id TEXT, received_at TIMESTAMPTZ, their_msg_at TIMESTAMPTZ, decided_at TIMESTAMPTZ,
         sent_at TIMESTAMPTZ, action TEXT, ai_ms INTEGER, input_tokens INTEGER, output_tokens INTEGER, model TEXT)`);
+      await db.query(`CREATE TABLE IF NOT EXISTS reply_desk_drafts (thread_pk INTEGER PRIMARY KEY REFERENCES reply_desk_threads(id) ON DELETE CASCADE, stamp TEXT NOT NULL, payload JSONB NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW())`);
       await db.query(`CREATE TABLE IF NOT EXISTS bot_feedback (id SERIAL PRIMARY KEY, chat_id TEXT, name TEXT, text TEXT NOT NULL, draft TEXT, by_user TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`);
       await db.query(`CREATE TABLE IF NOT EXISTS bot_not_targets (chat_id TEXT PRIMARY KEY, name TEXT, reason TEXT, by_user TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`);
       await db.query("ALTER TABLE reply_bot_profiles ADD COLUMN IF NOT EXISTS error TEXT").catch(function () {});
@@ -611,14 +610,15 @@ module.exports = function registerReplyBot(app, deps) {
   async function chatForThread(pk) {
     const t = await db.getOne("SELECT id, thread_id, name FROM reply_desk_threads WHERE id = $1", [pk]);
     if (!t) throw new Error("thread not found");
-    if (/^RECRUITER_|^[A-Za-z0-9_-]{20,}$/.test(t.thread_id || "") && !/\//.test(t.thread_id)) {
-      try { await uni("/" + UNI_ACC() + "/chats/" + encodeURIComponent(t.thread_id) + "/messages?limit=1"); return { chatId: t.thread_id, thread: t }; } catch (e) { /* not a Unipile id */ }
+    if (/^(RECRUITER|CLASSIC)_/.test(t.thread_id || "")) return { chatId: t.thread_id, thread: t }; // Unipile's own id: don't spend a read checking it
+    if (/^[A-Za-z0-9_-]{20,}$/.test(t.thread_id || "") && !/\//.test(t.thread_id)) {
+      try { await uni("/" + UNI_ACC() + "/chats/" + encodeURIComponent(t.thread_id) + "/messages?limit=1"); return { chatId: t.thread_id, thread: t }; } catch (e) { if (blocked(e)) throw e; /* else not a Unipile id */ }
     }
     const want = nameKey(t.name);
     for (const inbox of ["RECRUITER_PRIMARY", "CLASSIC_PRIMARY", "CLASSIC_INMAIL", "RECRUITER_ARCHIVED", "CLASSIC_ARCHIVED"]) {
       let cursor = null;
       for (let page = 0; page < 6; page++) {
-        const j = await uni("/" + UNI_ACC() + "/inboxes/" + inbox + "/chats?limit=50" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "")).catch(function () { return {}; });
+        const j = await uni("/" + UNI_ACC() + "/inboxes/" + inbox + "/chats?limit=50" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "")).catch(function (e) { if (blocked(e)) throw e; return {}; });
         const hit = items(j).find(function (c) { return nameKey(c.name || c.title) === want; });
         if (hit) {
           await db.query("UPDATE reply_desk_threads SET thread_id = $2 WHERE id = $1 AND thread_id <> $2", [pk, hit.id]).catch(function () {}); // next time: direct
@@ -634,7 +634,14 @@ module.exports = function registerReplyBot(app, deps) {
   app.post("/api/reply-bot/draft", async function (req, res) {
     try {
       await ready();
-      const f = await chatForThread(Number(req.body && req.body.threadPk));
+      const pk = Number(req.body && req.body.threadPk);
+      // Opening Today must not re-read LinkedIn: reuse the draft until they write again or Rachel asks for a rewrite.
+      const stamp = draftStamp(await db.getOne("SELECT last_at, last_text FROM reply_desk_threads WHERE id = $1", [pk]));
+      if (!(req.body && req.body.force)) {
+        const kept = await db.getOne("SELECT payload FROM reply_desk_drafts WHERE thread_pk = $1 AND stamp = $2", [pk, stamp]).catch(function () { return null; });
+        if (kept) return res.json(Object.assign({ cached: true }, kept.payload));
+      }
+      const f = await chatForThread(pk);
       const ctx = await context(f.chatId, { chatId: f.chatId, senderName: f.thread.name });
       const candidateText = ctx.messages.slice(-4).filter(function (m) { return !m.fromUs; }).map(function (m) { return m.text; }).join("\n");
       const clients = deps.getClients ? await deps.getClients().catch(function () { return []; }) : [];
@@ -647,8 +654,10 @@ module.exports = function registerReplyBot(app, deps) {
         return res.json({ chatId: f.chatId, closed: true, inbox: "personal", reason: "Personal inbox, not a candidate" });
       }
       const purl = await db.getOne("SELECT url FROM reply_bot_profiles WHERE chat_id = $1", [f.chatId]).catch(function () { return null; });
-      res.json({ chatId: f.chatId, inbox: inboxOf(f.chatId), profileUrl: (purl && purl.url) || null, draft: ai.reply || "", fit: ctx.excluded ? "no" : ai.fit, fitWhy: ctx.excluded || ai.fitWhy || "", flags: d.why.filter(function (w) { return w !== "draft mode"; }), job: ctx.job && { id: ctx.job.id, title: ctx.job.title } });
-    } catch (e) { res.status(500).json({ error: e.message }); }
+      const payload = { chatId: f.chatId, inbox: inboxOf(f.chatId), profileUrl: (purl && purl.url) || null, draft: ai.reply || "", fit: ctx.excluded ? "no" : ai.fit, fitWhy: ctx.excluded || ai.fitWhy || "", flags: d.why.filter(function (w) { return w !== "draft mode"; }), job: ctx.job && { id: ctx.job.id, title: ctx.job.title } };
+      await db.query("INSERT INTO reply_desk_drafts (thread_pk, stamp, payload) VALUES ($1,$2,$3) ON CONFLICT (thread_pk) DO UPDATE SET stamp=EXCLUDED.stamp, payload=EXCLUDED.payload, created_at=NOW()", [pk, stamp, JSON.stringify(payload)]).catch(function () {});
+      res.json(payload);
+    } catch (e) { res.status(e.rateLimited ? 429 : 500).json({ error: blocked(e) ? "Bella can't read this thread: " + unipileApi.explain(e) : e.message }); }
   });
 
   // Rachel taps Send: her approved words go out from her seat. Logged as hers, not the bot's.
@@ -732,7 +741,7 @@ module.exports = function registerReplyBot(app, deps) {
     const t = await db.getOne("UPDATE agent_tasks SET status='claimed', claimed_at=NOW() WHERE id = (SELECT id FROM agent_tasks WHERE kind='nudge' AND status='pending' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *").catch(function () { return null; });
     if (!t) return;
     const ids = JSON.parse(t.subject || "[]");
-    let sent = 0, skipped = 0, notFound = 0;
+    let sent = 0, skipped = 0, notFound = 0, unread = 0;
     for (const id of ids) {
       const c = await db.getOne("SELECT id, first_name, last_name, msg_replied_at, nudged_at FROM sourcing_candidates WHERE id=$1", [id]);
       if (!c || c.msg_replied_at || c.nudged_at) { skipped++; continue; }
@@ -744,14 +753,15 @@ module.exports = function registerReplyBot(app, deps) {
         if (chat) break;
       }
       if (!chat) { notFound++; continue; }
-      const msgs = await chatMessages(chat.id).catch(function () { return []; });
+      const msgs = await chatMessages(chat.id).catch(function () { return null; });
+      if (!msgs) { unread++; continue; } // couldn't check for a reply, so don't bump them
       if (msgs.some(function (m) { return !m.fromUs; })) { await db.query("UPDATE sourcing_candidates SET msg_replied_at=NOW() WHERE id=$1", [id]); skipped++; continue; }
       await sendChat(chat.id, t.body.replace(/\{first\}/g, c.first_name || "there"));
       await db.query("UPDATE sourcing_candidates SET nudged_at=NOW() WHERE id=$1", [id]);
       sent++;
       await sleep(20000 + Math.random() * 25000); // human pace
     }
-    await db.query("UPDATE agent_tasks SET status='done', done_at=NOW(), result=$2 WHERE id=$1", [t.id, "Nudged " + sent + ", skipped " + skipped + " (replied or already nudged), not found " + notFound]);
+    await db.query("UPDATE agent_tasks SET status='done', done_at=NOW(), result=$2 WHERE id=$1", [t.id, "Nudged " + sent + ", skipped " + skipped + " (replied or already nudged), not found " + notFound + (unread ? ", couldn't check " + unread + " so left them alone" : "")]);
   }
   setInterval(function () { if (uniOn()) ready().then(proposeNudges).catch(function (e) { console.error("[Nudge] " + e.message); }); }, 6 * 3600 * 1000).unref();
   setTimeout(function () { if (uniOn()) ready().then(proposeNudges).catch(function () {}); }, 120000);
@@ -768,6 +778,7 @@ module.exports = function registerReplyBot(app, deps) {
 };
 
 module.exports.guard = guard;
+module.exports.draftStamp = draftStamp;
 module.exports.decide = decide;
 module.exports.botStreak = botStreak;
 module.exports.extractContact = extractContact;

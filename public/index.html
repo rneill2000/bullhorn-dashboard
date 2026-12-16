@@ -6889,7 +6889,8 @@ function renderSourcingBoard() {
 
   html += '<div id="src-board-area">';
   if (!_srcJobId) {
-    html += '<div style="padding:48px;text-align:center;color:#94a3b8">Select a job above to start sourcing candidates</div>';
+    html += '<div id="src-job-picker"></div>';
+    setTimeout(srcShowJobPicker, 0); // after this page is in the DOM
   } else {
     html += renderSrcContent();
   }
@@ -7068,6 +7069,11 @@ function srcSearchJobs(q) {
   }, 300);
 }
 var _srcJobLabel = "";
+function srcShowJobPicker() {
+  var el = document.getElementById("src-job-picker");
+  var pick = function(id, r) { srcSelectJob(id, r ? r.title + " — " + r.client : ""); };
+  if (el && window.JP) JP.render(el, { onOpen: pick, onReview: pick });
+}
 function srcSelectJob(id, label) {
   _srcJobId = id;
   _srcJobLabel = label || "";
@@ -12085,6 +12091,7 @@ checkConnection().then(function(){
 <script src="/capture-ui.js"></script>
 <script src="/forge-ui.js"></script>
 <script src="/review-ui.js"></script>
+<script src="/job-picker.js"></script>
 <script src="/reply-desk-ui.js"></script>
 </body>
 </html>
