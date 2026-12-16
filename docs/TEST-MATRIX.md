@@ -189,7 +189,7 @@ Route tests need Postgres: CI sets CARD_TEST_DATABASE_URL (postgres service in t
 | K63 | Sourcing skims every blurb first and opens only people who could fit; unclear blurbs stay in, a failed skim skips nobody, profiles are never read twice | blurb-triage.test.js |
 | K64 | Job description opens on the review page, escaped, and flags a public posting that differs from the internal one | review-ui.test.js |
 | K65 | No pay, client name, pitch or "interested?" in a message; no introduction for people in Bullhorn or 1st-degree; a draft still appears with the AI down | message-writer.test.js |
-| K66 | Review is one person at a time, Yes or Skip; one message per job with {firstName}; changing it updates people waiting, never an edited or sent one; a possible client can't get a Yes | review-ui.test.js, message-writer.test.js |
+| K66 | Review is one person at a time, Yes or Skip; one message per job with {firstName}; changing it updates people waiting, never an edited or sent one; a possible client can't get a Yes | review-ui.test.js, message-writer.test.js, sourcing-db.test.js |
 | K67 | Searches start with job titles, Rachel's 1st connections first, then keywords | sourcing-engine.test.js |
 | K68 | Profiles already read are checked for every new job before LinkedIn is searched | sourcing-engine.test.js |
-| K69 | LinkedIn people are tied to Bullhorn by profile link or employer, never name alone; recent Bullhorn outreach shows on the person | sourcing-overlap.test.js |
+| K69 | LinkedIn people are tied to Bullhorn by profile link or employer, never name alone; recent Bullhorn outreach shows on the person | sourcing-overlap.test.js, sourcing-db.test.js |
