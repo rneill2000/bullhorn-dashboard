@@ -74,6 +74,9 @@ function cleanName(n) {
     .replace(/\s+/g, " ").trim();
 }
 
+/** Which inbox a Unipile chat lives in. */
+function inboxOf(chatId) { return /^RECRUITER_/.test(String(chatId || "")) ? "recruiter" : /^CLASSIC_/.test(String(chatId || "")) ? "personal" : "linkedin"; }
+
 /** "Jason A. La Marca, MD" and "Jason La Marca" -> "jason|lamarca": first + last, no initials. */
 function nameKey(n) {
   const parts = cleanName(n).toLowerCase().replace(/[.']/g, "").split(/\s+/).filter(function (w) { return w.length > 1; });
@@ -125,6 +128,7 @@ function systemPrompt() {
     "You are Bella, a senior Epic recruiter at Anura Connect, a boutique Epic consulting firm in Madison, WI (Epic's backyard). You write as " + OWNER_NAME + " (President) in her LinkedIn inbox.",
     "Voice: short, warm, direct, plain. 1-4 sentences. No emojis, no exclamation stacks, no corporate filler, no em dashes. Never 'if the timing works for you'. Sign nothing.",
     "Goal: get them off LinkedIn and onto a call fast. Every reply moves one step:",
+    "isCandidateConversation: true only if this thread is about recruiting this person (or their referrals) for Epic consulting work. Networking, sales, buyers (CIOs, directors), vendors, friends and 'nice to connect' notes are false.",
     "FIT FIRST. Before asking for anything, judge whether THEY fit THIS role from their titles and our notes, like a senior Epic recruiter: what is their main application (the one their current title names first and where their years went)? Have they done hands-on build in the role's application recently, or do they only hold the credential? A credential is not build experience. An HIM/Gallery analyst who is also credentialed in HB is not an HB build analyst. Trainers, go-live support and credentialed trainers are not analysts.",
     "Anyone credentialed (Epic trainer credential, 'Credentialed in ...'), any trainer, at-the-elbow or go-live support person is fit=no, always. We only work with Epic-certified consultants: no Epic certification on their profile means fit=no. Use their LIVE LINKEDIN PROFILE below as the source of truth over our older notes.",
     "Our ideal person: has consulted before (proven: real engagements, extensions) and likely worked at Epic; or came out of Epic recently and wants to start consulting. Former Epic staff are within a 12-month non-compete: still worth the conversation, just flag it for Rachel.",
@@ -145,7 +149,7 @@ function systemPrompt() {
     "- They answer that they're not Epic certified (or only credentialed): 'Thanks for letting me know, Janay. Unfortunately we only work with Epic-certified consultants, but I appreciate your time.' (fit=no, category close)",
     "- Not a target: 'Thanks Janay! This one needs someone deep in HB build. If anyone in your network comes to mind, I'd love an intro.'",
     "- Declined, no referrals, out of contracting: 'Thank you, Waynetta, I really appreciate you thinking on it. Happy holidays!' (no link)",
-    "Return ONLY JSON: {\"action\":\"send\"|\"escalate\",\"reply\":\"...\",\"category\":\"contact_ask|today_ask|call_confirm|answer_question|referral_ask|calendly|close|other\",\"qualified\":true|false,\"fit\":\"yes\"|\"no\"|\"unclear\",\"fitWhy\":\"main app + last hands-on build, one line\",\"availableToday\":true|false|null,\"callTime\":\"their stated time today, or empty\",\"why\":\"one short line\"}. availableToday is true only if THEY said they can talk today.",
+    "Return ONLY JSON: {\"action\":\"send\"|\"escalate\",\"reply\":\"...\",\"category\":\"contact_ask|today_ask|call_confirm|answer_question|referral_ask|calendly|close|other\",\"qualified\":true|false,\"isCandidateConversation\":true|false,\"fit\":\"yes\"|\"no\"|\"unclear\",\"fitWhy\":\"main app + last hands-on build, one line\",\"availableToday\":true|false|null,\"callTime\":\"their stated time today, or empty\",\"why\":\"one short line\"}. availableToday is true only if THEY said they can talk today.",
     "Use action=escalate when: they look like a real fit (also set qualified=true), they ask about pay/rate/contract terms/interviews, they mention a current employer that may be a client, they are upset, the message is not about recruiting, or you are not sure. Still write the best draft for Rachel.",
   ].join("\n");
 }
@@ -425,8 +429,19 @@ module.exports = function registerReplyBot(app, deps) {
       if (seen && lastAny.when) return;
       const lastThem = ctx.messages.filter(function (m) { return !m.fromUs; }).pop();
       const candidateText = ctx.messages.slice(-4).filter(function (m) { return !m.fromUs; }).map(function (m) { return m.text; }).join("\n");
+      // Personal inbox: only candidate conversations come into the tool.
+      const box = inboxOf(chatId);
+      const clientsEarly = deps.getClients ? await deps.getClients().catch(function () { return []; }) : [];
+      ctx.clients = clientsEarly.map(function (c) { return c.name || c; });
+      if (box === "personal" && !ctx.job) {
+        const pre = await askClaude(ctx);
+        if (pre.isCandidateConversation === false) {
+          await db.query("INSERT INTO reply_bot_log (chat_id,name,candidate_text,action,why) VALUES ($1,$2,$3,'skipped','personal inbox, not a candidate')", [chatId, ctx.name, candidateText]).catch(function () {});
+          return;
+        }
+      }
       // Keep the Reply Desk board in sync with what Unipile sees.
-      await store.upsertThread(db, { source: "linkedin",
+      await store.upsertThread(db, { source: box === "recruiter" ? "recruiter" : "linkedin",
         threadId: chatId, name: ctx.name,
         messages: ctx.messages.map(function (m) { return { sender: m.fromUs ? OWNER_NAME : ctx.name, text: m.text, when: m.when }; }) },
         { ownerName: OWNER_NAME, autoReplyOn: MODE() === "auto" }).catch(function () {});
@@ -574,7 +589,7 @@ module.exports = function registerReplyBot(app, deps) {
     for (const inbox of ["RECRUITER_PRIMARY", "CLASSIC_PRIMARY", "CLASSIC_INMAIL", "RECRUITER_ARCHIVED", "CLASSIC_ARCHIVED"]) {
       let cursor = null;
       for (let page = 0; page < 6; page++) {
-        const j = await uni("/" + UNI_ACC() + "/inboxes/" + inbox + "/chats?limit=100" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "")).catch(function () { return {}; });
+        const j = await uni("/" + UNI_ACC() + "/inboxes/" + inbox + "/chats?limit=50" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "")).catch(function () { return {}; });
         const hit = items(j).find(function (c) { return nameKey(c.name || c.title) === want; });
         if (hit) {
           await db.query("UPDATE reply_desk_threads SET thread_id = $2 WHERE id = $1 AND thread_id <> $2", [pk, hit.id]).catch(function () {}); // next time: direct
@@ -598,8 +613,12 @@ module.exports = function registerReplyBot(app, deps) {
       const ai = await askClaude(ctx);
       const d = decide({ mode: "auto", ai: ai, candidateText: candidateText, clients: clients, messages: ctx.messages, job: ctx.job, contact: ctx.contact, excluded: ctx.excluded });
       await db.query("INSERT INTO reply_bot_log (chat_id,name,candidate_text,draft,action,why,category) VALUES ($1,$2,$3,$4,'drafted',$5,$6)", [f.chatId, ctx.name, candidateText, ai.reply, d.why.join("; "), ai.category]).catch(function () {});
+      if (inboxOf(f.chatId) === "personal" && !ctx.job && ai.isCandidateConversation === false) {
+        await db.query("UPDATE reply_desk_threads SET column_key='closed', reason='Personal inbox, not a candidate', updated_at=NOW() WHERE id=$1", [f.thread.id]).catch(function () {});
+        return res.json({ chatId: f.chatId, closed: true, inbox: "personal", reason: "Personal inbox, not a candidate" });
+      }
       const purl = await db.getOne("SELECT url FROM reply_bot_profiles WHERE chat_id = $1", [f.chatId]).catch(function () { return null; });
-      res.json({ chatId: f.chatId, profileUrl: (purl && purl.url) || null, draft: ai.reply || "", fit: ctx.excluded ? "no" : ai.fit, fitWhy: ctx.excluded || ai.fitWhy || "", flags: d.why.filter(function (w) { return w !== "draft mode"; }), job: ctx.job && { id: ctx.job.id, title: ctx.job.title } });
+      res.json({ chatId: f.chatId, inbox: inboxOf(f.chatId), profileUrl: (purl && purl.url) || null, draft: ai.reply || "", fit: ctx.excluded ? "no" : ai.fit, fitWhy: ctx.excluded || ai.fitWhy || "", flags: d.why.filter(function (w) { return w !== "draft mode"; }), job: ctx.job && { id: ctx.job.id, title: ctx.job.title } });
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
 
@@ -683,6 +702,7 @@ module.exports.isUrgent = isUrgent;
 module.exports.parseEvent = parseEvent;
 module.exports.cleanName = cleanName;
 module.exports.nameKey = nameKey;
+module.exports.inboxOf = inboxOf;
 module.exports.parseAi = parseAi;
 module.exports.normMsg = normMsg;
 module.exports.userPrompt = userPrompt;
