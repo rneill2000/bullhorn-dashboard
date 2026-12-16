@@ -27,6 +27,22 @@ function sameApp(a, b) {
   return !!x && !!y && (x === y || x.indexOf(y) >= 0 || y.indexOf(x) >= 0);
 }
 
+/** Every app that fits the job: the main one, plus the others its notes accept (a rev cycle PM can come from HB, PB, Access or HIM). */
+function jobApps(job) {
+  return [job && job.app].concat((job && Array.isArray(job.apps) && job.apps) || []).filter(Boolean);
+}
+function fitsJob(app, job) { return jobApps(job).some(function (a) { return sameApp(app, a); }); }
+
+const isPmJob = function (job) { return /\bpm\b|program|project/i.test((job && job.role) || ""); };
+const PM_TITLE = /\b(project|program|portfolio|implementation)\s+(project\s+)?(manager|director|lead)\b|\bPMO\b|\bPM\b(?!\s*&)/i;
+/** "yes" = has run projects as the job; "some" = led teams, or ran Epic installs (Epic's implementation staff are project managers); "no". */
+function pmEvidence(f) {
+  const titles = [f.title].concat((f.currentRoles || []).map(function (r) { return r && r.title; })).filter(Boolean).join(" | ");
+  if (/^(pm|program_manager)$/.test(f.roleType || "") || PM_TITLE.test(titles) || (f.certifications || []).some(function (c) { return /\bPMP\b|project management professional/i.test(c); })) return "yes";
+  if (/lead|director/.test(f.roleType || "") || f.leadOrArchitect || (f.epicAlumni && f.epicRole === "implementation")) return "some";
+  return "no";
+}
+
 function score(f, job) {
   f = f || {};
   job = job || {};
@@ -36,35 +52,39 @@ function score(f, job) {
   const certified = (f.certifications || []).length > 0 || /certif/i.test(certs);
   if (f.certifications && !certified) return { score: 0, band: "C", out: "not Epic certified", why: "No Epic certification" };
 
+  const pmJob = isPmJob(job), pm = pmJob ? pmEvidence(f) : null;
+  if (pm === "no") return { score: 0, band: "C", out: "not a project manager", why: "No project management on record" };
+
   let s = 0;
   const why = [];
+  if (pm === "yes") { s += 30; why.push("project manager"); }
+  else if (pm === "some") why.push(f.epicRole === "implementation" && f.epicAlumni ? "ran installs at Epic, confirm PM work since" : "has led teams, confirm PM work");
   if (f.epicAlumni) {
     if (/implementation|technical_services|application/.test(f.epicRole || "")) { s += 40; why.push("ex-Epic " + String(f.epicRole).replace("_", " ")); }
     else { s += 15; why.push("ex-Epic" + (f.epicRole ? " (" + f.epicRole + ")" : "")); }
   }
-  const appCert = job.app && (f.certifications || []).some(function (c) { return sameApp(c, job.app); });
-  if (appCert) { s += 25; why.push(job.app + " certified"); }
-  else if (job.app && sameApp(f.mainApp, job.app)) { s += 12; why.push(job.app + " main app"); }
+  const appCert = job.app && (f.certifications || []).some(function (c) { return fitsJob(c, job); });
+  if (appCert) { s += 25; why.push((f.certifications || []).find(function (c) { return fitsJob(c, job); }) + " certified"); }
+  else if (job.app && fitsJob(f.mainApp, job)) { s += 12; why.push(f.mainApp + " main app"); }
   const consults = /consultant|independent|firm/.test(f.currentType || "") || (f.competitorFirms || []).length > 0 || f.roleType === "consultant";
   if (consults) { s += 15; why.push("consults"); }
   else if (f.epicAlumni && monthsSince(f.epicLeftDate) != null && monthsSince(f.epicLeftDate) <= 18) { s += 15; why.push("fresh out of Epic"); }
   const age = monthsSince(f.lastHandsOnBuild);
   if (age != null && age <= 24) { s += 15; why.push("hands-on " + (age < 2 ? "now" : Math.round(age) + " mo ago")); }
-  else if (age != null) { s -= 15; why.push("last hands-on " + Math.round(age / 12) + "+ yrs ago"); }
+  else if (age != null && pm !== "yes") { s -= 15; why.push("last hands-on " + Math.round(age / 12) + "+ yrs ago"); }
   const st = f.stints || {};
   if (st.under6mo > 1) { s -= 15; why.push("short stints"); }
   else if (st.avgMonths >= 12) s += 5;
   if (f.trainerHistory) { s -= 10; why.push("trainer history"); }
   if (f.grade === "A") { s += 10; why.push("graded A"); } else if (f.grade === "B") s += 4;
   // PM roles: led implementations count more than build depth.
-  if (/pm|program|manager/.test(job.role || "")) {
-    if (/pm|program_manager|lead|director/.test(f.roleType || "") || f.leadOrArchitect) { s += 15; why.push("leads projects"); }
-    else if (/analyst/.test(f.roleType || "")) { s -= 10; why.push("analyst, not a PM"); }
+  if (pmJob) {
     if (typeof f.goLives === "number" && f.goLives >= 3) { s += 5; why.push(f.goLives + " go-lives"); }
   }
 
+  if (pm === "some") s = Math.min(s, 69); // never "looks like an A" for a PM role without PM work on record
   s = Math.max(0, Math.min(100, s));
   return { score: s, band: s >= 70 ? "A" : s >= 45 ? "B" : "C", why: why.join(", ") };
 }
 
-module.exports = { score: score, sameApp: sameApp, monthsSince: monthsSince };
+module.exports = { score: score, sameApp: sameApp, fitsJob: fitsJob, pmEvidence: pmEvidence, monthsSince: monthsSince };
