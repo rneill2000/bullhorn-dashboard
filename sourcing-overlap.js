@@ -70,6 +70,13 @@ function overlapFor(row, ctx) {
       (o.by ? " by " + o.by : "") + (o.at ? " (" + isoDay(o.at) + ")" : ""));
   });
 
+  // What the team did with them in Bullhorn lately, newest first: other jobs' submissions and outreach notes.
+  (row.candidateId ? ctx.teamTouches || [] : []).filter(function (t) { return t.candidateId === row.candidateId; })
+    .sort(function (a, b) { return (b.at || 0) - (a.at || 0); }).slice(0, 3).forEach(function (t) {
+      status = stronger(status, "team_touched");
+      reasons.push("Bullhorn: " + t.what + (t.jobTitle ? " for " + t.jobTitle : "") + (t.by ? ", " + t.by : "") + (t.at ? " (" + isoDay(t.at) + ")" : ""));
+    });
+
   // Never poach from a current client. A clear name match is a hard stop;
   // a related name (parent system vs one hospital) is shown for Rachel to judge.
   var roles = row.currentRoles && row.currentRoles.length ? row.currentRoles : [{ title: row.title, company: row.company }];
@@ -109,4 +116,15 @@ function readyToMessage(row, overlap) {
   return row.reviewStatus === "approved" && !blocked(overlap) && overlap.clientFlag !== "maybe";
 }
 
-module.exports = { overlapFor: overlapFor, readyToMessage: readyToMessage, blocked: blocked, normLinkedIn: normLinkedIn, LABELS: LABELS, REVIEW: REVIEW, RANK: RANK };
+/** Which Bullhorn record is this LinkedIn person? Same name plus the same profile link or employer; a name alone is only a maybe. */
+function bullhornMatch(p, cands) {
+  var key = function (s) { return String(s || "").toLowerCase().replace(/[^a-z0-9]/g, ""); };
+  var slug = function (u) { var m = String(u || "").match(/linkedin\.com\/in\/([^/?#]+)/i); return m ? m[1].toLowerCase() : ""; };
+  var same = (cands || []).filter(function (c) { return key(c.firstName) && key(c.firstName) === key(String(p.firstName || "").trim().split(/\s+/)[0]) && key(c.lastName) === key(String(p.lastName || "").split(",")[0]); });
+  var mine = slug(p.publicLinkedinUrl), jobs = (p.currentRoles || []).map(function (r) { return key(r && r.company); }).concat(key(p.company)).filter(function (k) { return k.length > 3; });
+  var sure = same.filter(function (c) { return mine && (c.links || []).some(function (l) { return String(l).toLowerCase() === mine; }); });
+  if (!sure.length) sure = same.filter(function (c) { return jobs.indexOf(key(c.company)) >= 0; });
+  return sure.length === 1 ? { id: sure[0].id } : { maybe: same.length > 0 };
+}
+
+module.exports = { bullhornMatch: bullhornMatch, overlapFor: overlapFor, readyToMessage: readyToMessage, blocked: blocked, normLinkedIn: normLinkedIn, LABELS: LABELS, REVIEW: REVIEW, RANK: RANK };

@@ -24,3 +24,20 @@ test("K59 a finished search says so when LinkedIn didn't work", () => {
   Object.assign(r.stats.linkedin, { found: 312, skipped: 240, read: 40, left: 32 });
   assert.match(engine.doneNote(r), /^LinkedIn: 312 found, 240 skipped from the blurb, 40 profiles read, 32 more worth reading\. Kept 1 /);
 });
+
+test("K67 job titles are searched first, her connections before everyone", () => {
+  const plan = engine.searchPlan({ title: "Project Manager: Revenue Cycle", app: "Resolute HB", apps: ["Resolute PB", "Epic Cadence"], titles: ["Epic Project Manager", "Program Manager"], searches: ["a", "b", "c", "d", "e"] });
+  assert.deepEqual(plan[0].body.network_distance, [1]);
+  assert.deepEqual(plan[1].body.job_title[0], { name: "Epic Project Manager", priority: "CAN_HAVE", preferences: "CURRENT" });
+  assert.equal(plan[1].body.keywords, 'Epic AND ("HB" OR "PB" OR "Cadence" OR "revenue cycle")');
+  assert.equal(plan.length, 6); assert.deepEqual(plan[2].body, { keywords: "a" });
+  assert.equal(engine.searchPlan({ title: "HB", searches: ["a"] }).length, 1);
+});
+
+test("K68 people read for another job come back when they fit; misfits, clients and people already listed don't", () => {
+  const f = (o) => Object.assign({ mainApp: "Resolute HB", certifications: ["Resolute HB"], roleType: "pm", currentType: "independent_1099", company: "Self", lastHandsOnBuild: "current" }, o);
+  const r = (id, first, facts) => ({ li_id: id, fetched_at: "2026-12-10T12:00:00Z", facts: { who: { firstName: first, lastName: "X" }, facts: facts } });
+  const out = engine.pickRemembered([r("1", "Ann", f()), r("2", "Bob", f({ mainApp: "Willow", certifications: ["Willow"] })), r("3", "Cat", f({ company: "ChristianaCare" })), r("4", "Dee", f()), r("5", "Eve", f({ credentialed: true }))],
+    { app: "Resolute HB", role: "pm" }, ["ChristianaCare"], new Set(["dee x"]));
+  assert.deepEqual(out.map(c => c.firstName), ["Ann"]); assert.match(out[0].why, /Profile read 12\/10/);
+});

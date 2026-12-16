@@ -2,7 +2,7 @@
    message is written. Shared by the desktop dashboard and the phone view (/m).
    Needs apiFetch() and showToast() from the host page. */
 (function () {
-  var S = { jobId: null, job: null, rows: [], el: null, showSkipped: false };
+  var S = { jobId: null, job: null, rows: [], el: null, open: {}, msg: null, last: null };
 
   function h(s) {
     return s == null ? "" : String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -48,86 +48,73 @@
   function sortRows(rows) {
     return rows.slice().sort(function (a, b) {
       var va = a.aiRead ? RANK[a.aiRead.verdict] : 2, vb = b.aiRead ? RANK[b.aiRead.verdict] : 2;
-      return (va == null ? 2 : va) - (vb == null ? 2 : vb) || (a.name || "").localeCompare(b.name || "");
+      return (va == null ? 2 : va) - (vb == null ? 2 : vb) || ((b.aiRead && b.aiRead.score) || 0) - ((a.aiRead && a.aiRead.score) || 0) || (a.name || "").localeCompare(b.name || "");
     });
+  }
+  function unchecked(c) { return !c.overlap || c.overlap.status === "unchecked"; }
+  function queued(c) { return c.reviewStatus === "approved" && c.msgStatus === "approved"; }
+  function knowsUs(c) { return !!c.candidateId || c.liDegree === 1; }
+  /** Everyone falls in exactly one pile. "deck" is what still needs Rachel. */
+  function pile(c) {
+    if (c.msgStatus === "sent") return "sent";
+    if (c.reviewStatus === "skipped" || blockedRow(c)) return "skipped";
+    if (queued(c)) return "ready";
+    return unchecked(c) ? "checking" : "deck";
+  }
+  function piles(rows) {
+    var p = { deck: [], ready: [], sent: [], checking: [], skipped: [] };
+    sortRows(rows).forEach(function (c) { p[pile(c)].push(c); });
+    return p;
   }
 
   function bullets(title, arr) {
     if (!arr || !arr.length) return "";
     return '<div class="rv-b"><b>' + title + "</b><ul>" + arr.map(function (x) { return "<li>" + h(x) + "</li>"; }).join("") + "</ul></div>";
   }
+  function nameLink(c) {
+    var url = c.publicLinkedinUrl || c.recruiterUrl || c.linkedinUrl;
+    return url ? '<a href="' + h(url) + '" target="_blank" rel="noopener">' + h(c.name) + " ↗</a>" : h(c.name);
+  }
 
+  /** One person. Who they are, why they fit, anything to know first. The rest is under "More". */
   function card(c) {
-    var ov = (c.overlap && c.overlap.status) || "unchecked";
-    var o = OV[ov] || OV.unchecked;
-    if (c.overlap && c.overlap.clientFlag === "maybe" && ov !== "client" && ov !== "on_job") o = { cls: "warn", label: "Possible current client", note: "" };
-    var reasons = (c.overlap && c.overlap.reasons) || [];
-    var r = c.aiRead || null;
-    var v = r && VERDICT[r.verdict];
-    var status = c.reviewStatus || "pending";
-    var x = '<article class="rv-card rv-' + status + '" id="rv-' + c.id + '">';
-
-    x += '<div class="rv-head"><div class="rv-name">';
-    var pub = c.publicLinkedinUrl || "";
-    x += pub ? '<a href="' + h(pub) + '" target="_blank" rel="noopener">' + h(c.name) + "</a>" : h(c.name);
-    x += "</div>";
-    if (v) x += '<span class="rv-pill ' + v[0] + '">' + v[1] + "</span>";
-    x += "</div>";
+    var r = c.aiRead || {}, v = VERDICT[r.verdict], ov = c.overlap || {};
+    var maybeClient = ov.clientFlag === "maybe";
+    var x = '<article class="rv-card" id="rv-' + c.id + '"><div class="rv-head"><div class="rv-name">' + nameLink(c) + "</div>" + (v ? '<span class="rv-pill ' + v[0] + '">' + v[1] + "</span>" : "") + "</div>";
     var sub = [c.title, c.company].filter(Boolean).join(" · ");
     if (sub) x += '<div class="rv-sub">' + h(sub) + "</div>";
-    var em = c.employment;
-    if (em) {
-      var ek = EMP[em.type] || EMP.unknown;
-      x += '<div class="rv-emp"><span class="rv-tag ' + ek[0] + '">' + ek[1] + "</span> " + h(where(em)) + (em.detail ? '<span class="rv-empd"> · ' + h(em.detail) + "</span>" : "") + "</div>";
+    if (r.summary || r.why) x += '<p class="rv-sum">' + h(r.summary || r.why) + "</p>";
+
+    var chips = [];
+    chips.push(c.candidateId ? "Knows us: in Bullhorn" : c.liDegree === 1 ? "Knows you: 1st connection" : "New to us");
+    if (c.availableMs && c.availableMs > Date.now() - 90 * 86400000) chips.push(c.availableMs <= Date.now() ? "Available now" : "Available " + day(c.availableMs));
+    if (c.location) chips.push(c.location);
+    x += '<div class="rv-chips">' + chips.map(function (t) { return "<span>" + h(t) + "</span>"; }).join("") + "</div>";
+
+    var first = (ov.reasons || []).slice(0, 3);
+    if (maybeClient || ov.status === "team_touched" || c.msgNote) {
+      x += '<div class="rv-ov warn"><b>' + (maybeClient ? "Could be a current client" : ov.status === "team_touched" ? "The team has been in touch" : "Before sending") + "</b><ul>" + [c.msgNote].concat(first).filter(Boolean).map(function (t) { return "<li>" + h(t) + "</li>"; }).join("") + "</ul></div>";
     }
 
-    x += '<div class="rv-facts">';
-    var stale = c.availableMs && c.availableMs < Date.now() - 90 * 86400000;
-    x += "<span><i>Available</i>" + (c.availableMs ? h(day(c.availableMs)) + (stale ? ' <em class="rv-stale">old date, confirm</em>' : "") : "Ask") + "</span>";
-    if (c.certs) x += "<span><i>Certs</i>" + h(c.certs) + "</span>";
-    if (r && r.lastInApp) x += "<span><i>Last hands-on</i>" + h(r.lastInApp) + "</span>";
-    if (c.liDegree) x += "<span><i>Your LinkedIn</i>" + (c.liDegree === 1 ? "1st connection" : c.liDegree === 2 ? "2nd" : "3rd+") + "</span>";
-    if (c.location) x += "<span><i>Location</i>" + h(c.location) + "</span>";
-    x += "<span><i>Bullhorn</i>" + (c.candidateId ? "In Bullhorn" + (c.bhStatus ? " · " + h(c.bhStatus) : "") : "Not in Bullhorn") + "</span>";
-    x += "</div>";
+    // Someone whose message was written just for them: show it, since it isn't the job's message.
+    if (c.msgDraft) x += '<label class="rv-lbl" for="rv-msg-' + c.id + '">Their message</label><textarea class="rv-ta" id="rv-msg-' + c.id + '" rows="' + Math.max(7, Math.ceil(c.msgDraft.length / 40) + (c.msgDraft.match(/\n/g) || []).length) + '">' + h(c.msgDraft) + "</textarea>";
 
-    x += '<div class="rv-ov ' + o.cls + '"><b>' + o.label + "</b>";
-    if (reasons.length) x += "<ul>" + reasons.map(function (t) { return "<li>" + h(t) + "</li>"; }).join("") + "</ul>";
-    else if (o.note) x += "<div>" + o.note + "</div>";
-    if (c.overlap && c.overlap.retouch) x += '<div class="rv-retry">No reply, so it\'s worth another try' + (c.overlap.retouch.channel === "personal" ? ", from your personal LinkedIn (1st connection)." : ".") + "</div>";
-    if (c.overlap && c.overlap.checkedAt) x += '<div class="rv-when">Checked ' + ago(c.overlap.checkedAt) + "</div>";
-    x += "</div>";
+    var em = c.employment, more = "";
+    if (em) more += "<div><i>Works as</i>" + h([(EMP[em.type] || EMP.unknown)[1], where(em), em.detail].filter(Boolean).join(" · ")) + "</div>";
+    if (c.certs) more += "<div><i>Certified in</i>" + h(c.certs) + "</div>";
+    if (r.lastInApp) more += "<div><i>Last hands-on</i>" + h(r.lastInApp) + "</div>";
+    if (r.why && r.summary) more += "<div><i>Why Bella picked them</i>" + h(r.why) + "</div>";
+    if (!first.length) more += "<div><i>Team contact</i>None in Bullhorn or on the dashboard. Bella can't see the team's Recruiter messages.</div>";
+    else if (ov.status === "clear") more += "<div><i>Team contact</i>" + h(first.join(" ")) + "</div>";
+    more = '<div class="rv-facts">' + more + "</div>" + bullets("Strengths", r.strengths) + bullets("Watch", r.concerns) + bullets("Ask them", r.ask);
+    if (c.recruiterUrl && c.publicLinkedinUrl) more += '<div class="rv-links"><a href="' + h(c.recruiterUrl) + '" target="_blank" rel="noopener">Open in Recruiter ↗</a></div>';
+    if (c.candidateId && window.RV_OPEN_RECORD) more += '<div class="rv-links"><a href="#" onclick="RV_OPEN_RECORD(' + c.candidateId + ');return false">Open in Bullhorn</a></div>';
+    x += '<details class="rv-more"' + (S.moreOpen ? " open" : "") + ' ontoggle="RV.more(this.open)"><summary>More about ' + h(c.firstName || c.name) + "</summary>" + more + "</details>";
 
-    if (r) {
-      if (r.summary) x += '<p class="rv-sum">' + h(r.summary) + "</p>";
-      x += bullets("Strengths", r.strengths) + bullets("Watch", r.concerns) + bullets("Ask them", r.ask);
-    }
-
-    var links = [];
-    if (c.publicLinkedinUrl) links.push('<a href="' + h(c.publicLinkedinUrl) + '" target="_blank" rel="noopener">LinkedIn profile ↗</a>');
-    if (c.recruiterUrl) links.push('<a href="' + h(c.recruiterUrl) + '" target="_blank" rel="noopener">Recruiter ↗</a>');
-    if (!c.publicLinkedinUrl && !c.recruiterUrl && c.linkedinUrl) links.push('<a href="' + h(c.linkedinUrl) + '" target="_blank" rel="noopener">LinkedIn ↗</a>');
-    if (c.candidateId && window.RV_OPEN_RECORD) links.push('<a href="#" onclick="RV_OPEN_RECORD(' + c.candidateId + ');return false">Bullhorn record</a>');
-    if (links.length) x += '<div class="rv-links">' + links.join("") + "</div>";
-    x += '<div class="rv-act">';
-    var clientMaybe = c.overlap && c.overlap.clientFlag === "maybe";
-    if (ov === "on_job" || ov === "client") {
-      x += '<span class="rv-done">Skipped automatically</span>';
-    } else if (clientMaybe && status === "pending") {
-      x += '<button class="rv-btn go" disabled title="Confirm the client question first">Approve</button>';
-      x += '<button class="rv-btn" onclick="RV.clientOk(' + c.id + ')">Not a client</button>';
-      x += '<button class="rv-btn" onclick="RV.set(' + c.id + ',\'skipped\')">Skip</button>';
-    } else if (status === "approved") {
-      x += '<span class="rv-done ok">✓ Approved</span><button class="rv-btn ghost" onclick="RV.set(' + c.id + ',\'pending\')">Undo</button>';
-    } else if (status === "skipped") {
-      x += '<span class="rv-done">Skipped</span><button class="rv-btn ghost" onclick="RV.set(' + c.id + ',\'pending\')">Undo</button>';
-    } else {
-      var locked = ov === "unchecked";
-      x += '<button class="rv-btn go"' + (locked ? ' disabled title="Overlap check hasn\'t run yet"' : "") + ' onclick="RV.set(' + c.id + ',\'approved\')">Approve</button>';
-      x += '<button class="rv-btn" onclick="RV.set(' + c.id + ',\'skipped\')">Skip</button>';
-    }
-    x += "</div></article>";
-    return x;
+    x += '<div class="rv-act rv-big"><button class="rv-btn" onclick="RV.skip(' + c.id + ')">Skip</button>';
+    if (maybeClient) x += '<button class="rv-btn" onclick="RV.clientOk(' + c.id + ')">Not a client</button>';
+    else x += '<button class="rv-btn go" onclick="RV.yes(' + c.id + ')"' + (c.msgDraft || S.msg ? "" : " disabled") + ">" + (c.msgDraft || S.msg ? "Yes, message them" : "Writing the message…") + "</button>";
+    return x + "</div></article>";
   }
 
   /** Bullhorn stores HTML. Keep the line breaks and bullets, drop every tag; the caller escapes the result. */
@@ -145,117 +132,66 @@
     return '<details class="rv-jd"' + (S.jdOpen ? " open" : "") + ' ontoggle="RV.jd(this.open)"><summary>Job description</summary><div>' + body + "</div></details>";
   }
 
-  function waiting(rows) { return rows.filter(function (c) { return c.reviewStatus === "approved" && !c.msgDraft && (c.msgStatus || "none") === "none" && !blockedRow(c); }); }
-  /** Take in drafts that arrived since we loaded. Everything else on screen stays as Rachel left it. */
-  function takeDrafts(rows, fresh) {
-    var by = {}, n = 0; fresh.forEach(function (c) { by[c.id] = c; });
-    waiting(rows).forEach(function (c) { var f = by[c.id]; if (f && f.msgDraft) { c.msgDraft = f.msgDraft; c.msgSubject = f.msgSubject; c.msgNote = f.msgNote; c.msgStatus = f.msgStatus; n++; } });
-    return n;
+  /** The job's one message. Rachel reads it once; each person gets it with their own first name. */
+  function jobMessage(p) {
+    if (!S.msg) return "";
+    var m = S.msg, mixed = p.deck.concat(p.ready), both = mixed.some(knowsUs) && mixed.some(function (c) { return !knowsUs(c); }), known = mixed.length > 0 && mixed.every(knowsUs);
+    var box = function (k, label) { return '<label class="rv-lbl" for="rv-jm-' + k + '">' + label + '</label><textarea class="rv-ta" id="rv-jm-' + k + '" rows="11">' + h(m[k]) + "</textarea>"; };
+    return '<details class="rv-jd"' + (S.msgOpen ? " open" : "") + ' ontoggle="RV.msgOpen(this.open)"><summary>The message they get</summary><div class="rv-plain">' +
+      "<p>{firstName} becomes each person's first name.</p>" +
+      '<label class="rv-lbl" for="rv-jm-subject">Subject</label><input class="rv-in" id="rv-jm-subject" value="' + h(m.subject) + '">' +
+      (both || !known ? box("fresh", both ? "People who are new to us" : "Message") : "") + (both || known ? box("known", both ? "People who know us" : "Message") : "") +
+      '<div class="rv-act"><button class="rv-btn go" onclick="RV.saveJobMsg()">Save</button></div></div></details>';
   }
-  /** While Bella is writing, check every 2 seconds and show each draft as it lands. Stops after 2 minutes. */
-  function watchDrafts() {
-    if (S.watch || !waiting(S.rows).length) return;
-    var job = S.jobId, tries = 0;
-    S.watch = setInterval(function () {
-      if (S.jobId !== job || !document.querySelector(".rv") || !waiting(S.rows).length || ++tries > 60) { clearInterval(S.watch); S.watch = null; return; }
-      apiFetch("sourcing/" + job).then(function (r) {
-        if (S.jobId !== job || !takeDrafts(S.rows, r.data || [])) return;
-        var keep = {}; S.el.querySelectorAll("textarea,input").forEach(function (e) { if (e.id) keep[e.id] = e.value; });
-        var on = document.activeElement && document.activeElement.id, y = window.scrollY;
-        draw();
-        Object.keys(keep).forEach(function (id) { var e = document.getElementById(id); if (e) e.value = keep[id]; });
-        var f = on && document.getElementById(on); if (f) f.focus();
-        window.scrollTo(0, y);
-      }).catch(function () {});
-    }, 2000);
+  function list(key, title, rows, line, open) {
+    if (!rows.length) return "";
+    return '<details class="rv-list"' + (S.open[key] != null ? (S.open[key] ? " open" : "") : open ? " open" : "") + ' ontoggle="RV.listOpen(\'' + key + '\',this.open)"><summary>' + title + " <b>" + rows.length + "</b></summary>" +
+      rows.map(function (c) { return '<div class="rv-row"><div><div class="rv-rn">' + nameLink(c) + '</div><div class="rv-sub">' + h(line(c)) + "</div></div>" + (key === "sent" || key === "checking" || blockedRow(c) ? "" : '<button class="rv-btn ghost" onclick="RV.back(' + c.id + ')">Undo</button>') + "</div>"; }).join("") + "</details>";
   }
 
   function draw() {
     if (!S.el) return;
-    var rows = S.rows;
-    var pending = rows.filter(function (c) { return (c.reviewStatus || "pending") === "pending" && !blockedRow(c); });
-    var approved = rows.filter(function (c) { return c.reviewStatus === "approved" && !blockedRow(c); });
-    var skipped = rows.filter(function (c) { return c.reviewStatus === "skipped" || blockedRow(c); });
-    var j = S.job || {};
-    var x = '<div class="rv">';
-    x += '<div class="rv-top"><div><div class="rv-job">' + h(j.title || "Job " + S.jobId) + "</div>";
-    x += '<div class="rv-jobsub">' + h([j.client, j.startDate ? "starts " + day(j.startDate) : ""].filter(Boolean).join(" · ")) + "</div></div>";
-    x += '<div class="rv-count"><b>' + pending.length + "</b> to review<br><b>" + approved.length + "</b> approved</div></div>";
-    x += jobDescription(j);
-    x += '<div id="rv-find-host" style="margin:0 12px 12px"></div>';
-
-    var tab = S.tab || (pending.length ? "people" : approved.length ? "messages" : "people");
-    S.tab = tab;
-    var msgWaiting = approved.filter(function (c) { return c.msgStatus !== "approved" && c.msgStatus !== "sent"; }).length;
-    x += '<div class="rv-steps">' +
-      '<button class="rv-step' + (tab === "people" ? " on" : "") + '" onclick="RV.tab(\'people\')"><b>1</b> People' + (pending.length ? ' <span class="rv-badge">' + pending.length + "</span>" : " ✓") + "</button>" +
-      '<button class="rv-step' + (tab === "messages" ? " on" : "") + '" onclick="RV.tab(\'messages\')"' + (approved.length ? "" : " disabled") + '><b>2</b> Messages' + (approved.length ? (msgWaiting ? ' <span class="rv-badge">' + msgWaiting + "</span>" : " ✓") : "") + "</button>" +
-      "</div>";
-
-    if (tab === "messages") { x += drawMessages(approved); x += "</div>"; S.el.innerHTML = x; return; }
-
-    if (!rows.length) x += '<div class="rv-empty">No one in this pipeline yet.</div>';
-    else if (!pending.length) x += '<div class="rv-next">All reviewed. ' + (approved.length ? '<b>' + approved.length + ' approved.</b> <button class="rv-btn go" onclick="RV.tab(\'messages\')">Next: their messages →</button>' : "No one approved.") + "</div>";
-    else {
-      var ok = pending.filter(function (c) { return !(c.overlap && (c.overlap.status === "unchecked" || c.overlap.clientFlag === "maybe")); });
-      if (ok.length > 1) x += '<div class="rv-bulk"><button class="rv-btn ghost" onclick="RV.approveAll()">Approve all ' + ok.length + "</button></div>";
-    }
-
-    x += sortRows(pending).map(card).join("");
-    if (approved.length) x += '<div class="rv-sec">Approved · ' + approved.length + "</div>" + sortRows(approved).map(card).join("");
-    if (skipped.length) {
-      x += '<button class="rv-sec rv-toggle" onclick="RV.toggleSkipped()">' + (S.showSkipped ? "▾" : "▸") + " Skipped · " + skipped.length + "</button>";
-      if (S.showSkipped) x += sortRows(skipped).map(card).join("");
-    }
-    x += "</div>";
+    var p = piles(S.rows), j = S.job || {}, c = p.deck[0];
+    var x = '<div class="rv"><div class="rv-top"><div><div class="rv-job">' + h(j.title || "Job " + S.jobId) + '</div><div class="rv-jobsub">' + h([j.client, j.startDate ? "starts " + day(j.startDate) : ""].filter(Boolean).join(" · ")) + "</div></div>" +
+      (p.deck.length ? '<div class="rv-count"><b>' + p.deck.length + "</b> to go</div>" : "") + "</div>";
+    if (S.last) x += '<div class="rv-last">' + h(S.last.text) + ' <button class="rv-btn ghost" onclick="RV.back(' + S.last.id + ')">Undo</button></div>';
+    if (c) x += card(c);
+    else x += '<div class="rv-next">' + (S.rows.length ? "<b>You're done with this list.</b> " + (p.ready.length ? p.ready.length + (p.ready.length === 1 ? " person is" : " people are") + " ready to message." : "") : "No one here yet. Tap Find people and Bella starts looking.") + "</div>";
+    x += jobDescription(j) + jobMessage(p);
+    x += list("ready", "Ready to send", p.ready, function (c) { return (c.liDegree === 1 ? "Goes from your personal LinkedIn" : "Goes from your Recruiter seat, up to 25 at a time"); }, true);
+    x += list("sent", "Sent", p.sent, function (c) { return "Sent " + ago(c.msgSentAt); });
+    x += list("checking", "Waiting on the team check", p.checking, function (c) { return [c.title, c.company].filter(Boolean).join(" · "); });
+    x += list("skipped", "Skipped", p.skipped, function (c) { return blockedRow(c) ? OV[c.overlap.status].label : [c.title, c.company].filter(Boolean).join(" · "); });
+    x += '<div id="rv-find-host" style="margin:16px 12px 12px"></div></div>';
     S.el.innerHTML = x;
     RV.find(document.getElementById("rv-find-host"), S.jobId);
   }
-
-  var CH = { recruiter: "InMail from your Recruiter seat", personal: "Message from your personal LinkedIn (1st connection)" };
-  function channel(c) { return c.liDegree === 1 ? "personal" : "recruiter"; }
-
-  function drawMessages(approved) {
-    var x = "";
-    if (!approved.length) return '<div class="rv-empty">Approve people first.</div>';
-    var draftable = approved.filter(function (c) { return c.msgStatus === "drafted" && c.msgDraft; });
-    var waiting = approved.filter(function (c) { return !c.msgDraft && c.msgStatus !== "sent"; });
-    x += '<div class="rv-next">Bella drafts each message in your style. Edit anything, then approve. Approved messages go out from your accounts, a few at a time.';
-    if (draftable.length > 1) x += '<br><button class="rv-btn go" style="margin-top:10px" onclick="RV.approveAllMsgs()">Approve all ' + draftable.length + " messages</button>";
-    x += "</div>";
-    var ORDER = { drafted: 0, hold: 1, none: 2, approved: 3, sent: 4 };
-    sortRows(approved).sort(function (a, b) { return (ORDER[a.msgStatus || "none"] || 0) - (ORDER[b.msgStatus || "none"] || 0); }).forEach(function (c) {
-      var st = c.msgStatus || "none";
-      x += '<article class="rv-card rv-msg-' + st + '"><div class="rv-head"><div class="rv-name">' + (c.publicLinkedinUrl ? '<a href="' + h(c.publicLinkedinUrl) + '" target="_blank" rel="noopener">' + h(c.name) + "</a>" : h(c.name)) + "</div>";
-      x += '<span class="rv-pill ' + (st === "sent" ? "ok" : st === "approved" ? "ok" : st === "hold" ? "warn" : "grey") + '">' + ({ none: "Drafting", drafted: "Needs your OK", hold: "On hold", approved: "Approved, queued", sent: "Sent" }[st] || st) + "</span></div>";
-      x += '<div class="rv-sub">' + CH[channel(c)] + "</div>";
-      if (c.msgNote) x += '<div class="rv-ov warn" style="margin-top:10px"><b>Before sending</b><div>' + h(c.msgNote) + "</div></div>";
-      if (!c.msgDraft) { x += '<div class="rv-empty" style="padding:16px 0">Bella is writing this one. It appears here in a few seconds.</div></article>'; return; }
-      var locked = st === "approved" || st === "sent";
-      if (c.msgSubject && channel(c) === "recruiter") x += '<label class="rv-lbl">Subject</label><input class="rv-in" id="rv-sub-' + c.id + '" value="' + h(c.msgSubject) + '"' + (locked ? " disabled" : "") + ">";
-      x += '<label class="rv-lbl">Message</label><textarea class="rv-ta" id="rv-msg-' + c.id + '" rows="' + Math.max(7, Math.ceil(c.msgDraft.length / 40) + (c.msgDraft.match(/\n/g) || []).length) + '"' + (locked ? " disabled" : "") + ">" + h(c.msgDraft) + "</textarea>";
-      x += '<div class="rv-act">';
-      if (st === "sent") x += '<span class="rv-done ok">✓ Sent ' + ago(c.msgSentAt) + "</span>";
-      else if (st === "approved") x += '<span class="rv-done ok">✓ Approved</span><button class="rv-btn ghost" onclick="RV.msg(' + c.id + ',\'drafted\')">Undo</button>';
-      else x += '<button class="rv-btn go" onclick="RV.msg(' + c.id + ',\'approved\')">Approve message</button><button class="rv-btn" onclick="RV.msg(' + c.id + ',\'hold\')">Hold</button>';
-      x += "</div></article>";
-    });
-    return x;
+  /** Keep whatever she is typing when something else on the page changes. */
+  function redraw() {
+    var keep = {}; if (S.el) S.el.querySelectorAll("textarea,input").forEach(function (e) { if (e.id) keep[e.id] = e.value; });
+    draw();
+    Object.keys(keep).forEach(function (id) { var e = document.getElementById(id); if (e) e.value = keep[id]; });
   }
-
-  function saveMsg(c, status) {
-    var body = { msgStatus: status };
-    var ta = document.getElementById("rv-msg-" + c.id), sub = document.getElementById("rv-sub-" + c.id);
-    if (ta && !ta.disabled && ta.value !== c.msgDraft) body.msgDraft = ta.value;
-    if (sub && !sub.disabled && sub.value !== c.msgSubject) body.msgSubject = sub.value;
-    var prev = { s: c.msgStatus, d: c.msgDraft, j: c.msgSubject };
-    c.msgStatus = status; if (body.msgDraft != null) c.msgDraft = body.msgDraft; if (body.msgSubject != null) c.msgSubject = body.msgSubject;
-    return apiFetch("sourcing/" + c.id, { method: "PUT", body: body }).catch(function (e) {
-      c.msgStatus = prev.s; c.msgDraft = prev.d; c.msgSubject = prev.j;
+  function loadMsg() {
+    var job = S.jobId; S.msg = null;
+    return apiFetch("job-message/" + job).then(function (m) { if (S.jobId === job) { S.msg = m; redraw(); } })
+      .catch(function (e) { if (typeof showToast === "function") showToast("Couldn't load the message: " + e.message, "error"); });
+  }
+  function reset(el, jobId) {
+    if (S.jobId !== jobId) { S.last = null; S.open = {}; S.msgOpen = false; S.msg = null; }
+    S.el = el; S.jobId = jobId;
+  }
+  /** Save a decision. The screen moves on right away and comes back if the save fails. */
+  function decide(c, change, text) {
+    var prev = { reviewStatus: c.reviewStatus, msgStatus: c.msgStatus, msgDraft: c.msgDraft }, last = S.last;
+    Object.assign(c, change); S.last = text ? { id: c.id, text: text, prev: prev } : null;
+    draw(); if (S.onChange) S.onChange();
+    return apiFetch("sourcing/" + c.id, { method: "PUT", body: Object.assign({}, change) }).catch(function (e) {
+      Object.assign(c, prev); S.last = last; draw(); if (S.onChange) S.onChange();
       if (typeof showToast === "function") showToast("Didn't save: " + e.message, "error");
-      throw e;
     });
   }
+  function byId(id) { return S.rows.find(function (x) { return x.id === id; }); }
 
   // ── Find people: Rachel requests a search; Claude's scheduled run picks it up ──
   function reqLine(r) {
@@ -281,65 +217,54 @@
 
   var RV = {
     jd: function (open) { S.jdOpen = open; },
-    plain: plain, jobDescription: jobDescription, takeDrafts: takeDrafts,
+    more: function (open) { S.moreOpen = open; },
+    msgOpen: function (open) { S.msgOpen = open; },
+    listOpen: function (k, open) { S.open[k] = open; },
+    plain: plain, jobDescription: jobDescription, pile: pile, card: card,
     load: function (el, jobId) {
-      if (S.jobId !== jobId) S.tab = null;
-      S.el = el; S.jobId = jobId; S.onChange = null;
+      reset(el, jobId); S.onChange = null;
       el.innerHTML = '<div class="rv-empty">Loading…</div>';
       return apiFetch("sourcing/" + jobId).then(function (r) {
-        S.rows = r.data || []; S.job = r.job || null; draw(); watchDrafts();
+        if (S.jobId !== jobId) return;
+        S.rows = r.data || []; S.job = r.job || null; draw(); return loadMsg();
       }).catch(function (e) {
-        el.innerHTML = '<div class="rv-empty">Couldn\'t load this pipeline. ' + h(e.message) + "</div>";
+        el.innerHTML = '<div class="rv-empty">Couldn\'t load this list. ' + h(e.message) + "</div>";
       });
     },
     // Draw from rows the host already fetched (desktop Sourcing Board).
     show: function (el, jobId, rows, job, onChange) {
-      if (S.jobId !== jobId) S.tab = null;
-      S.el = el; S.jobId = jobId; S.rows = rows || []; S.job = job || null; S.onChange = onChange || null; draw();
+      reset(el, jobId); S.rows = rows || []; S.job = job || null; S.onChange = onChange || null; draw();
+      if (!S.msg) loadMsg();
     },
-    set: function (id, val) {
-      var c = S.rows.find(function (x) { return x.id === id; });
-      if (!c) return;
-      var prev = c.reviewStatus;
-      c.reviewStatus = val; draw(); if (S.onChange) S.onChange();
-      apiFetch("sourcing/" + id, { method: "PUT", body: { reviewStatus: val } }).then(function () {
-        watchDrafts();
-        if (val !== "pending" && typeof showToast === "function") showToast((val === "approved" ? "Approved " : "Skipped ") + c.name);
-      }).catch(function (e) {
-        c.reviewStatus = prev; draw(); if (S.onChange) S.onChange();
-        if (typeof showToast === "function") showToast("Didn't save: " + e.message, "error");
-      });
+    yes: function (id) {
+      var c = byId(id); if (!c) return;
+      var change = { reviewStatus: "approved", msgStatus: "approved" }, ta = document.getElementById("rv-msg-" + id);
+      if (ta && ta.value !== c.msgDraft) change.msgDraft = ta.value;
+      decide(c, change, c.name + " is ready to message.");
+    },
+    skip: function (id) { var c = byId(id); if (c) decide(c, { reviewStatus: "skipped" }, "Skipped " + c.name + "."); },
+    // Undo: back to needing a decision. A message she typed for them stays.
+    back: function (id) {
+      var c = byId(id); if (!c || c.msgStatus === "sent") return;
+      decide(c, { reviewStatus: "pending", msgStatus: c.msgDraft ? "drafted" : "none" }, "");
+    },
+    saveJobMsg: function () {
+      var body = {}; ["subject", "fresh", "known"].forEach(function (k) { var e = document.getElementById("rv-jm-" + k); if (e) body[k] = e.value; });
+      apiFetch("job-message/" + S.jobId, { method: "PUT", body: body }).then(function (m) {
+        S.msg = m; S.msgOpen = false; draw();
+        if (typeof showToast === "function") showToast(m.updated ? "Saved. " + m.updated + " waiting messages updated too." : "Saved");
+      }).catch(function (e) { if (typeof showToast === "function") showToast("Didn't save: " + e.message, "error"); });
     },
     clientOk: function (id) {
-      var c = S.rows.find(function (x) { return x.id === id; });
-      if (!c) return;
+      var c = byId(id); if (!c) return;
       apiFetch("sourcing/" + id, { method: "PUT", body: { clientOk: true } }).then(function () {
         c.clientOk = true;
         if (c.overlap) {
           c.overlap.clientFlag = null;
           c.overlap.reasons = (c.overlap.reasons || []).map(function (r) { return /confirm before approving/.test(r) ? r.replace(/\. Could be part of current client (.*); confirm before approving\./, "; you confirmed this is not client $1.") : r; });
         }
-        draw(); if (S.onChange) S.onChange();
+        redraw(); if (S.onChange) S.onChange();
       }).catch(function (e) { if (typeof showToast === "function") showToast("Didn't save: " + e.message, "error"); });
-    },
-    tab: function (t) { S.tab = t; draw(); try { window.scrollTo(0, 0); } catch (e) {} },
-    approveAll: function () {
-      var ids = S.rows.filter(function (c) { return (c.reviewStatus || "pending") === "pending" && !blockedRow(c) && !(c.overlap && (c.overlap.status === "unchecked" || c.overlap.clientFlag === "maybe")); }).map(function (c) { return c.id; });
-      ids.forEach(function (id) { RV.set(id, "approved"); });
-    },
-    msg: function (id, status) {
-      var c = S.rows.find(function (x) { return x.id === id; });
-      if (!c) return;
-      saveMsg(c, status).then(function () {
-        if (status === "approved" && typeof showToast === "function") showToast("Message approved for " + c.name);
-      }).finally(draw);
-    },
-    approveAllMsgs: function () {
-      var list = S.rows.filter(function (c) { return c.reviewStatus === "approved" && c.msgStatus === "drafted" && c.msgDraft; });
-      Promise.all(list.map(function (c) { return saveMsg(c, "approved").catch(function () {}); })).then(function () {
-        if (typeof showToast === "function") showToast("Approved " + list.length + " messages");
-        draw();
-      });
     },
     // Renders the Find people control into el for a job, with the latest request's status.
     find: function (el, jobId) {
@@ -359,7 +284,6 @@
         if (typeof showToast === "function") showToast(r.existing ? "Already requested for this job" : "Search requested. You'll see people here when it's done.");
       }).catch(function (e) { if (typeof showToast === "function") showToast("Didn't save: " + e.message, "error"); });
     },
-    toggleSkipped: function () { S.showSkipped = !S.showSkipped; draw(); },
     // Small list of jobs waiting on review, for home screens.
     summary: function () { return apiFetch("sourcing-review").then(function (r) { return r.data || []; }); },
   };
@@ -391,6 +315,13 @@
     ".rv-done{font-weight:600;color:#64748b}.rv-done.ok{color:#15803d}" +
     ".rv-sec{display:block;width:calc(100% - 24px);margin:18px 12px 8px;padding:0;border:0;background:none;text-align:left;font:600 13px inherit;font-family:inherit;color:#64748b}" +
     ".rv-toggle{cursor:pointer;min-height:44px}" +
+    ".rv-chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.rv-chips span{background:#eef2f6;color:#334155;border-radius:999px;padding:5px 12px;font-size:14px}" +
+    ".rv-more{margin-top:10px}.rv-more summary{min-height:44px;display:flex;align-items:center;color:#176087;font-weight:600;cursor:pointer}.rv-more .rv-facts{flex-direction:column;gap:10px;margin:4px 0 12px}" +
+    ".rv-act.rv-big .rv-btn{flex:1;min-height:54px;font-size:17px}.rv-act.rv-big .rv-btn.go{flex:2;max-width:none}" +
+    ".rv-last{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 12px 10px;padding:4px 4px 4px 14px;background:#eef2f6;border-radius:12px;font-size:15px}" +
+    ".rv-jd .rv-plain{white-space:normal;max-height:none}.rv-plain p{margin:0;color:#475569}" +
+    ".rv-list{margin:0 12px 12px;background:#fff;border:1px solid #e3e8ef;border-radius:12px}.rv-list summary{padding:13px 14px;font-weight:600;cursor:pointer}.rv-list summary b{color:#64748b;margin-left:4px}" +
+    ".rv-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 14px;border-top:1px solid #eef1f5}.rv-rn{font-weight:600}.rv-rn a{color:#0E2E47;text-decoration:none}" +
     ".rv-empty{padding:28px 16px;text-align:center;color:#64748b}";
   var st = document.createElement("style"); st.textContent = css; document.head.appendChild(st);
 })();

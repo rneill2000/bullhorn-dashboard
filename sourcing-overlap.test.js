@@ -66,3 +66,18 @@ test("no reply from the team means try again; 1st-degree goes through Rachel's L
   const c = overlapFor({ overlapStatus: "team_touched", overlapDetail: "Suzie InMailed 7/10, no response yet", liDegree: 2 });
   assert.deepEqual(c.retouch, { channel: "recruiter" });
 });
+
+test("K69 a LinkedIn person is tied to Bullhorn only by profile link or employer, never by name alone", () => {
+  const { bullhornMatch } = require("./sourcing-overlap");
+  const c = [{ id: 7, firstName: "Liz", lastName: "Brown", company: "Ellit Groups", links: ["liz-brown-1"] }];
+  assert.deepEqual(bullhornMatch({ firstName: "Liz", lastName: "Brown", publicLinkedinUrl: "https://www.linkedin.com/in/Liz-Brown-1/" }, c), { id: 7 });
+  assert.deepEqual(bullhornMatch({ firstName: "Liz A.", lastName: "Brown, PMP", company: "Ellit Groups" }, c), { id: 7 });
+  assert.deepEqual(bullhornMatch({ firstName: "Liz", lastName: "Brown", company: "Nordic" }, c), { maybe: true });
+  assert.deepEqual(bullhornMatch({ firstName: "Li", lastName: "Brown", company: "Ellit Groups" }, c), { maybe: false });
+  assert.deepEqual(bullhornMatch({ firstName: "Liz", lastName: "Brown", company: "Ellit Groups" }, c.concat(Object.assign({}, c[0], { id: 8 }))), { maybe: true });
+});
+
+test("K69 recent Bullhorn outreach for other jobs shows who, what and when, newest first", () => {
+  const o = require("./sourcing-overlap").overlapFor({ candidateId: 7, overlapStatus: "clear" }, { teamTouches: [{ candidateId: 7, what: "Reached Out", at: Date.UTC(2026, 10, 1) }, { candidateId: 7, what: "Candidate", jobTitle: "Epic Access Analyst", by: "Jen", at: Date.UTC(2026, 11, 15) }, { candidateId: 8, what: "x", at: 1 }] });
+  assert.equal(o.status, "team_touched"); assert.deepEqual(o.reasons, ["Bullhorn: Candidate for Epic Access Analyst, Jen (2026-12-15)", "Bullhorn: Reached Out (2026-11-01)"]);
+});
