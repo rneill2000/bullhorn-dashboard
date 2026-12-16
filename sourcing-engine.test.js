@@ -20,5 +20,7 @@ test("K59 a finished search says so when LinkedIn didn't work", () => {
   r.stats.linkedin.read = 12;
   assert.match(engine.doneNote(r), /^LinkedIn stopped after 12 profiles/);
   r.stats.linkedin.problem = "";
-  assert.match(engine.doneNote(r), /^Read 15, kept 1 /);
+  assert.match(engine.doneNote(r), /^Kept 1 /);
+  Object.assign(r.stats.linkedin, { found: 312, skipped: 240, read: 40, left: 32 });
+  assert.match(engine.doneNote(r), /^LinkedIn: 312 found, 240 skipped from the blurb, 40 profiles read, 32 more worth reading\. Kept 1 /);
 });

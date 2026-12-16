@@ -186,3 +186,4 @@ Route tests need Postgres: CI sets CARD_TEST_DATABASE_URL (postgres service in t
 | K60 | Sourcing reads title, must-haves and internal notes before the public posting (#328 was searched as Inpatient) | sourcing-engine.test.js |
 | K61 | Job picker lists every open role with Find people / Review, searchable by title, client or number; extensions left out | job-picker.test.js |
 | K62 | PM roles rank real project managers first; no PM work on record is out; leads and Epic installers are a maybe at most | a-score.test.js |
+| K63 | Sourcing skims every blurb first and opens only people who could fit; unclear blurbs stay in, a failed skim skips nobody, profiles are never read twice | blurb-triage.test.js |
