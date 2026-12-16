@@ -32,6 +32,8 @@
       apiFetch("jobs/not-started").catch(function () { return { jobs: [] }; }),
       apiFetch("sourcing-engine/progress").catch(function () { return { jobs: [] }; }),
       apiFetch("bella-pipelines").catch(function () { return { jobs: [] }; }),
+      apiFetch("agent/awaiting").catch(function () { return { tasks: [] }; }),
+      apiFetch("agent/notes").catch(function () { return { notes: [] }; }),
     ]);
     S.data = {
       replies: (r[0].board && r[0].board.needs_you) || [],
@@ -42,6 +44,8 @@
       jobs: r[4].jobs || [],
       busy: r[5].jobs || [],
       pipes: r[6].jobs || [],
+      tasks: r[7].tasks || [],
+      notes: (r[8].notes || []).filter(function (x) { return x.kind === "screen"; }).slice(0, 5),
     };
     S.data.replies.forEach(function (t) { if (!S.drafts[t.id]) draft(t.id); });
   }
@@ -78,7 +82,7 @@
     var m = document.getElementById("main"); if (!m || window.tab !== "home") return;
     var d = S.data;
     if (!d) { m.innerHTML = '<div class="td-done">Loading…</div>'; return; }
-    var n = d.calls.length + d.replies.filter(function (t) { return !(S.drafts[t.id] && S.drafts[t.id].sent); }).length + d.lists.length + d.asks.length;
+    var n = d.tasks.length + d.calls.length + d.replies.filter(function (t) { return !(S.drafts[t.id] && S.drafts[t.id].sent); }).length + d.lists.length + d.asks.length;
     var h = '<div class="td-head">' + (n ? n + (n === 1 ? " thing needs you" : " things need you") : "You're clear") + '</div>';
     h += '<div class="td-sub">' + (d.working.length ? "Bella is working on " + d.working.length + (d.working.length === 1 ? " task" : " tasks") + "." : "Tell Bella what to work on below.") + '</div>';
     if (d.busy.length) {
@@ -100,6 +104,16 @@
         '<div class="td-btns"><a class="call" href="/reply-bot/claim/' + c.id + '">I\'ll call</a></div></div>';
     });
     d.replies.forEach(function (t) { h += replyCard(t); });
+    var KIND = { email: "Email · Grok sends from your Anura Outlook", text: "Text · Grok sends from your number", schedule: "Book a call · Grok puts it on the calendar", nudge: "Follow-up · Bella bumps everyone who hasn't replied" };
+    d.tasks.forEach(function (t) {
+      h += '<div class="td-card"><div class="td-k">' + e(KIND[t.kind] || t.kind) + '</div><div class="td-name">' + e(t.name || "") + '</div>' +
+        (t.to && t.kind !== "nudge" ? '<div class="td-meta">To ' + e(t.to) + (t.subject ? " · " + e(t.subject) : "") + '</div>' : "") +
+        '<textarea id="td-a-' + t.id + '" rows="' + (t.kind === "email" ? 7 : 3) + '">' + e(t.body || "") + '</textarea>' +
+        '<div class="td-btns"><button class="go" onclick="TD.approve(' + t.id + ',this)">' + (t.kind === "nudge" ? "Send follow-ups" : "Approve") + '</button><button onclick="TD.cancelTask(' + t.id + ')">Don\'t send</button></div></div>';
+    });
+    d.notes.forEach(function (x) {
+      h += '<div class="td-card"><div class="td-k">Screen notes · from CoRecruit</div><div class="td-name">' + e(x.name || x.email || "") + '</div><div class="td-quote" style="white-space:pre-wrap">' + e(String(x.text || "").slice(0, 700)) + '</div>' + (x.url ? '<div class="td-meta"><a href="' + e(x.url) + '" target="_blank" rel="noopener">Open the call ↗</a></div>' : "") + '</div>';
+    });
     d.lists.forEach(function (j) {
       h += '<div class="td-card"><div class="td-k">Review list</div><div class="td-name">' + e(j.title) + '</div><div class="td-meta">' + e(j.client || "") + '</div>' +
         '<div class="td-quote"><b>' + j.pending + '</b> new ' + (j.pending === 1 ? "person" : "people") + ' to approve or skip</div><div class="td-btns"><button class="go" onclick="openReview(' + j.jobId + ')">Review</button></div></div>';
@@ -149,6 +163,15 @@
       apiFetch("reply-bot/send", { method: "POST", body: { chatId: d.chatId, text: ta.value.trim(), threadPk: id, name: t.name } })
         .then(function () { d.sent = true; paint(); if (window.showToast) showToast("Sent to " + first(t.name)); })
         .catch(function (err) { b.disabled = false; b.textContent = "Send"; if (window.showToast) showToast("Not sent: " + err.message, "error"); });
+    },
+    approve: function (id, btn) {
+      var ta = document.getElementById("td-a-" + id); btn.disabled = true; btn.textContent = "Sending…";
+      apiFetch("agent/tasks/" + id + "/approve", { method: "POST", body: { body: ta ? ta.value : undefined } }).then(function () {
+        S.data.tasks = S.data.tasks.filter(function (t) { return t.id !== id; }); paint(); if (window.showToast) showToast("Approved. On its way");
+      }).catch(function (err) { btn.disabled = false; btn.textContent = "Approve"; if (window.showToast) showToast(err.message, "error"); });
+    },
+    cancelTask: function (id) {
+      apiFetch("agent/tasks/" + id + "/cancel", { method: "POST", body: {} }).then(function () { S.data.tasks = S.data.tasks.filter(function (t) { return t.id !== id; }); paint(); });
     },
     notTarget: function (id) {
       var d = S.drafts[id] || {}; var t = S.data.replies.find(function (x) { return x.id === id; }) || {};

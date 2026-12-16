@@ -56,6 +56,12 @@ function score(f, job) {
   else if (st.avgMonths >= 12) s += 5;
   if (f.trainerHistory) { s -= 10; why.push("trainer history"); }
   if (f.grade === "A") { s += 10; why.push("graded A"); } else if (f.grade === "B") s += 4;
+  // PM roles: led implementations count more than build depth.
+  if (/pm|program|manager/.test(job.role || "")) {
+    if (/pm|program_manager|lead|director/.test(f.roleType || "") || f.leadOrArchitect) { s += 15; why.push("leads projects"); }
+    else if (/analyst/.test(f.roleType || "")) { s -= 10; why.push("analyst, not a PM"); }
+    if (typeof f.goLives === "number" && f.goLives >= 3) { s += 5; why.push(f.goLives + " go-lives"); }
+  }
 
   s = Math.max(0, Math.min(100, s));
   return { score: s, band: s >= 70 ? "A" : s >= 45 ? "B" : "C", why: why.join(", ") };
