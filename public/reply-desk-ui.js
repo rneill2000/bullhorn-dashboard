@@ -188,6 +188,7 @@
       .catch(function (e) { btn.disabled = false; btn.textContent = "Send"; alertBox(e.message); });
   };
   function alertBox(msg) { var el = document.getElementById("rd-root"); if (el) el.insertAdjacentHTML("afterbegin", '<div class="rd-flag no">Not sent: ' + esc(msg) + '</div>'); }
+  window.rdThreadUrl = threadUrl;
   window.rdTab = function (c) { _tab = c; draw(); };
   window.rdToggle = function (id) { _open[id] = !_open[id]; draw(); };
   window.rdDone = function (id) { apiFetch("reply-desk/" + id + "/close", { method: "POST", body: { closed: true } }).then(window.rdLoad); };
