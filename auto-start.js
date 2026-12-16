@@ -13,6 +13,7 @@ module.exports = function registerAutoStart(app, deps) {
     return db.getAll(
       "SELECT j.id, j.title, j.client_name, j.type, j.date_added FROM jobs j " +
       "WHERE " + OPEN + (sinceDays ? " AND j.date_added > $1" : "") +
+      " AND j.title !~* '^\\s*extension' AND j.title !~* '(^|\\W)(sample|test)(\\W|$)'" +
       " AND NOT EXISTS (SELECT 1 FROM sourcing_requests r WHERE r.job_id = j.id)" +
       " AND NOT EXISTS (SELECT 1 FROM sourcing_candidates s WHERE s.job_id = j.id)" +
       " ORDER BY (j.type IN (1,2)) DESC, j.date_added DESC LIMIT 30",

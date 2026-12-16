@@ -30,6 +30,8 @@
       window.RV ? RV.summary().catch(function () { return []; }) : Promise.resolve([]),
       apiFetch("sourcing-requests").catch(function () { return { data: [] }; }),
       apiFetch("jobs/not-started").catch(function () { return { jobs: [] }; }),
+      apiFetch("sourcing-engine/progress").catch(function () { return { jobs: [] }; }),
+      apiFetch("bella-pipelines").catch(function () { return { jobs: [] }; }),
     ]);
     S.data = {
       replies: (r[0].board && r[0].board.needs_you) || [],
@@ -38,6 +40,8 @@
       asks: (r[3].data || []).filter(function (x) { return x.status === "failed"; }),
       working: (r[3].data || []).filter(function (x) { return x.status === "queued" || x.status === "running"; }),
       jobs: r[4].jobs || [],
+      busy: r[5].jobs || [],
+      pipes: r[6].jobs || [],
     };
     S.data.replies.forEach(function (t) { if (!S.drafts[t.id]) draft(t.id); });
   }
@@ -77,6 +81,20 @@
     var n = d.calls.length + d.replies.filter(function (t) { return !(S.drafts[t.id] && S.drafts[t.id].sent); }).length + d.lists.length + d.asks.length;
     var h = '<div class="td-head">' + (n ? n + (n === 1 ? " thing needs you" : " things need you") : "You're clear") + '</div>';
     h += '<div class="td-sub">' + (d.working.length ? "Bella is working on " + d.working.length + (d.working.length === 1 ? " task" : " tasks") + "." : "Tell Bella what to work on below.") + '</div>';
+    if (d.busy.length) {
+      h += '<div class="td-card"><div class="td-k">Bella is working on</div>';
+      d.busy.forEach(function (b) {
+        var p = b.progress, line;
+        if (b.status === "running" && p) line = p.step + (p.total ? " · " + p.done + " of " + p.total : "") + "…";
+        else if (b.status === "running") line = "Starting…";
+        else line = b.place === 0 ? "Next up" : "In line (" + (b.place + 1) + ")";
+        var pct = p && p.total ? Math.round(100 * p.done / p.total) : (b.status === "running" ? 8 : 0);
+        h += '<div style="padding:10px 0;border-top:1px solid #eef1f5"><div class="td-name" style="font-size:15px">#' + b.jobId + " " + e(b.title || "") + '</div><div class="td-meta">' + e(b.client || "") + " · " + e(line) + '</div>' +
+          (b.status === "running" ? '<div style="height:6px;background:#eef1f5;border-radius:3px;margin-top:6px"><div style="height:6px;width:' + Math.max(pct, 6) + '%;background:#0b6b3a;border-radius:3px"></div></div>' : "") + '</div>';
+      });
+      h += '<div class="td-meta" style="margin-top:6px">Takes about 2–3 minutes per job. The list shows up here when she\'s done.</div></div>';
+      if (!S.poll) S.poll = setInterval(function () { if (window.tab !== "home") return; load().then(paint); }, 15000);
+    }
     d.calls.forEach(function (c) {
       h += '<div class="td-card hot"><div class="td-k">Urgent call · first tap takes it</div><div class="td-name">' + e(c.name) + '</div><div class="td-meta">#' + e(c.job_id) + (c.why ? " · " + e(c.why) : "") + '</div>' +
         '<div class="td-btns"><a class="call" href="/reply-bot/claim/' + c.id + '">I\'ll call</a></div></div>';
@@ -99,6 +117,18 @@
           '<button style="font:600 15px -apple-system,system-ui,sans-serif;padding:10px 14px;border-radius:10px;border:0;background:#0b6b3a;color:#fff" onclick="TD.start(' + j.id + ',this)">Start</button></div>';
       });
       if (d.jobs.length > 3) h += '<div class="td-btns"><button onclick="TD.toggleJobs()">' + (S.allJobs ? "Show fewer" : "Show all " + d.jobs.length) + '</button></div>';
+      h += '</div>';
+    }
+    if (d.pipes.length) {
+      h += '<div class="td-card"><div class="td-k">Bella\'s pipelines</div>';
+      d.pipes.forEach(function (p) {
+        var bits = [];
+        if (p.to_review) bits.push("<b>" + p.to_review + "</b> to review");
+        if (p.approved) bits.push(p.approved + " approved");
+        if (p.messaged) bits.push(p.messaged + " messaged");
+        if (p.replied) bits.push(p.replied + " replied");
+        h += '<div onclick="openReview(' + p.job_id + ')" style="display:flex;align-items:center;gap:10px;padding:11px 0;border-top:1px solid #eef1f5;cursor:pointer"><div style="flex:1"><div class="td-name" style="font-size:15px">#' + p.job_id + " " + e(p.title || "") + '</div><div class="td-meta">' + e(p.client_name || "") + " · " + (bits.join(" · ") || p.total + " people") + '</div></div><div style="color:#9aa7b4;font-size:22px">›</div></div>';
+      });
       h += '</div>';
     }
     if (!n && !d.jobs.length) h += '<div class="td-done">Nothing waiting on you. Bella will ping you when someone replies.</div>';

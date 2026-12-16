@@ -66,7 +66,11 @@ function flatten(p) {
 
 module.exports = function registerSourcingEngine(app, deps) {
   const db = deps.db;
+  const active = new Set(); // job ids being worked; a recruiter keeps ~3 roles moving
+  const MAX_JOBS = 3;
   let busy = false;
+  const progress = {}; // jobId -> { step, done, total, at }
+  const step = function (jobId, text, done, total) { progress[jobId] = { step: text, done: done || 0, total: total || 0, at: new Date().toISOString() }; };
 
   async function ensure() { await db.query("CREATE TABLE IF NOT EXISTS engine_settings (k TEXT PRIMARY KEY, v TEXT)"); }
   async function enabled() { await ensure(); const r = await db.getOne("SELECT v FROM engine_settings WHERE k='sourcing'"); return r ? r.v === "on" : false; }
@@ -83,47 +87,54 @@ module.exports = function registerSourcingEngine(app, deps) {
     // Our own A/B people whose main app matches, scored with what made Rachel's A's A's.
     const rows = await db.getAll(
       "SELECT c.id, c.first_name, c.last_name, c.occupation, c.company_name, c.date_available, gs.grade, gs.data FROM grade_study gs JOIN candidates c ON c.id = gs.candidate_id " +
-      "WHERE gs.grade IN ('A','B') AND gs.error IS NULL AND COALESCE(c.is_deleted,false) = false").catch(function () { return []; });
+      "WHERE gs.grade IN ('A','B') AND gs.error IS NULL AND gs.data IS NOT NULL");
     const out = [];
+    const st = { graded: rows.length, appMatch: 0, out: {}, laterAvail: 0 };
     for (const r of rows) {
       const f = Object.assign({}, r.data || {}, { grade: r.grade });
-      if (!aScore.sameApp(f.mainApp, job.app) && !(f.certifications || []).some(function (c) { return aScore.sameApp(c, job.app); })) continue;
+      if (!aScore.sameApp(f.mainApp, job.app) && !(f.certifications || []).some(function (c) { return aScore.sameApp(c, job.app); }) && !Object.keys(f.buildYears || {}).some(function (a) { return aScore.sameApp(a, job.app); })) continue;
+      st.appMatch++;
       const sc = aScore.score(f, job);
-      if (sc.out) continue;
+      if (sc.out) { st.out[sc.out] = (st.out[sc.out] || 0) + 1; continue; }
       const avail = r.date_available ? Number(r.date_available) : null;
-      if (avail && avail > Date.now() + 120 * 864e5) continue; // not free for 4+ months
+      if (avail && avail > Date.now() + 120 * 864e5) { st.laterAvail++; continue; } // not free for 4+ months
       out.push({ source: "bullhorn", candidateId: r.id, firstName: r.first_name, lastName: r.last_name, title: r.occupation, company: r.company_name || f.currentEmployer,
         score: sc.score, band: sc.band, why: sc.why, facts: f, availableMs: avail });
     }
+    poolCandidates.stats = st;
     return out.sort(function (a, b) { return b.score - a.score; }).slice(0, 15);
   }
 
-  async function linkedinCandidates(job, clients, budget) {
+  async function linkedinCandidates(job, clients, budget, onProgress) {
     const seen = new Set(); const hits = [];
+    const st = linkedinCandidates.stats = { searches: [], read: 0, out: {}, aiFail: 0, client: 0 };
     for (const q of (job.searches || []).slice(0, 3)) {
       try {
         const j = await uni("/" + ACC() + "/linkedin/recruiter/search/people?limit=50", { method: "POST", body: JSON.stringify({ keywords: q }) });
-        for (const p of items(j)) { const id = p.id || p.provider_id || p.member_id || p.public_identifier; if (id && !seen.has(id)) { seen.add(id); hits.push(p); } }
-      } catch (e) { console.error("[Sourcing] search failed: " + e.message); }
+        const list = items(j);
+        st.searches.push({ q: q, hits: list.length, total: j.paging && (j.paging.total_count || j.paging.total), keys: list[0] ? Object.keys(list[0]).slice(0, 12) : Object.keys(j).slice(0, 8) });
+        for (const p of list) { const id = p.id || p.provider_id || p.member_id || p.public_identifier; if (id && !seen.has(id)) { seen.add(id); hits.push(p); } }
+      } catch (e) { st.searches.push({ q: q, error: e.message.slice(0, 160) }); }
     }
     const out = [];
     const queue = hits.slice(0, budget);
-    let k = 0;
-    await Promise.all([0, 1, 2, 3].map(async function () { while (k < queue.length) { const p = queue[k++]; await one(p); } }));
+    let k = 0, finished = 0;
+    await Promise.all([0, 1, 2, 3].map(async function () { while (k < queue.length) { const p = queue[k++]; await one(p); finished++; if (onProgress) onProgress(finished, queue.length); } }));
     return out;
     async function one(p) {
       const id = p.id || p.provider_id || p.member_id || p.public_identifier;
       let full = null;
       try { full = await uni("/" + ACC() + "/users/" + encodeURIComponent(id) + "?with_sections=linkedin_*"); } catch (e) { full = p; }
       const text = flatten(full || p).slice(0, 9000);
+      st.read++;
       const quick = rules.hardExclude({ profileText: text, headline: p.headline || p.title });
-      if (quick) return;
+      if (quick) { st.out[quick] = (st.out[quick] || 0) + 1; return; }
       let f;
-      try { f = (await claude(PERSON_SYS, "THE JOB'S APP: " + job.app + "\nPROFILE:\n" + text, 3000)).data; } catch (e) { return; }
+      try { f = (await claude(PERSON_SYS, "THE JOB'S APP: " + job.app + "\nPROFILE:\n" + text, 3000)).data; } catch (e) { st.aiFail++; return; }
       const sc = aScore.score(f, job);
-      if (sc.out) return;
+      if (sc.out) { st.out[sc.out] = (st.out[sc.out] || 0) + 1; return; }
       const employer = f.company || "";
-      if (clients.some(function (c) { return c && employer && (employer.toLowerCase().indexOf(String(c).toLowerCase()) >= 0); })) return;
+      if (clients.some(function (c) { return c && employer && (employer.toLowerCase().indexOf(String(c).toLowerCase()) >= 0); })) { st.client++; return; }
       out.push({ source: "linkedin", firstName: f.firstName || p.first_name, lastName: f.lastName || p.last_name, title: f.title || p.headline, company: employer, location: f.location || p.location,
         linkedinUrl: p.recruiter_profile_url || p.profile_url || (full && full.profile_url) || null, publicLinkedinUrl: p.public_profile_url || (full && full.public_profile_url) || null,
         currentRoles: f.currentRoles || [], score: sc.score, band: sc.band, why: sc.why, facts: f });
@@ -132,9 +143,13 @@ module.exports = function registerSourcingEngine(app, deps) {
 
   async function build(jobId) {
     const clients = deps.getClients ? (await deps.getClients().catch(function () { return []; })).map(function (c) { return c.name || c; }) : [];
+    step(jobId, "Reading the job");
     const job = await readJob(jobId);
+    step(jobId, "Checking your A/B people for " + (job.app || "this role"));
     const pool = await poolCandidates(job, clients);
-    const li = process.env.UNIPILE_API_KEY ? await linkedinCandidates(job, clients, MAX_PROFILES) : [];
+    step(jobId, "Searching LinkedIn Recruiter");
+    const li = process.env.UNIPILE_API_KEY ? await linkedinCandidates(job, clients, MAX_PROFILES, function (d, t) { step(jobId, "Reading LinkedIn profiles", d, t); }) : [];
+    step(jobId, "Checking who the team already contacted");
     let all = pool.concat(li).sort(function (a, b) { return b.score - a.score; });
     // Overlap: on this job already / team already reached out (Bullhorn submissions + other jobs' outreach).
     const ctx = await db.getSourcingOverlapContext(jobId, all).catch(function () { return null; });
@@ -142,7 +157,7 @@ module.exports = function registerSourcingEngine(app, deps) {
       const o = ctx ? overlap.overlapFor({ candidateId: c.candidateId, linkedinUrl: c.linkedinUrl, firstName: c.firstName, lastName: c.lastName, company: c.company }, ctx) : { status: "clear", reasons: [] };
       return Object.assign(c, { overlap: o });
     }).filter(function (c) { return !overlap.blocked({ overlap: c.overlap }); });
-    return { job: job, people: all.slice(0, KEEP), considered: pool.length + li.length };
+    return { job: job, people: all.slice(0, KEEP), considered: pool.length + li.length, stats: { pool: poolCandidates.stats, linkedin: linkedinCandidates.stats } };
   }
 
   function toRow(c) {
@@ -156,11 +171,11 @@ module.exports = function registerSourcingEngine(app, deps) {
   }
 
   async function runOne() {
-    if (busy || !db.ready || !(await enabled())) return;
-    const req = await db.getOne("SELECT * FROM sourcing_requests WHERE status='queued' AND job_id > 0 ORDER BY id LIMIT 1");
+    if (active.size >= MAX_JOBS || !db.ready || !(await enabled())) return;
+    // Claim one queued job atomically so parallel workers never take the same one.
+    const req = await db.getOne("UPDATE sourcing_requests SET status='running', started_at=NOW() WHERE id = (SELECT id FROM sourcing_requests WHERE status='queued' AND job_id > 0 AND NOT (job_id = ANY($1::int[])) ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *", [Array.from(active)]);
     if (!req) return;
-    busy = true;
-    await db.query("UPDATE sourcing_requests SET status='running', started_at=NOW() WHERE id=$1", [req.id]);
+    active.add(req.job_id); busy = true;
     try {
       const r = await build(req.job_id);
       const res = await db.bulkAddSourcing(req.job_id, r.people.map(toRow), null, "Bella");
@@ -169,9 +184,9 @@ module.exports = function registerSourcingEngine(app, deps) {
         [req.id, res.added, "Read " + r.considered + ", kept " + r.people.length + " (" + a + " look like your A's). App: " + (r.job.app || "?") + "."]);
     } catch (e) {
       await db.query("UPDATE sourcing_requests SET status='failed', finished_at=NOW(), note=$2 WHERE id=$1", [req.id, "Needs you: sourcing hit an error (" + e.message.slice(0, 160) + ")"]);
-    } finally { busy = false; }
+    } finally { active.delete(req.job_id); busy = active.size > 0; delete progress[req.job_id]; }
   }
-  setInterval(function () { runOne().catch(function (e) { console.error("[Sourcing] " + e.message); }); }, 60 * 1000).unref();
+  setInterval(function () { for (let i = 0; i < MAX_JOBS; i++) runOne().catch(function (e) { console.error("[Sourcing] " + e.message); }); }, 30 * 1000).unref();
 
   // Test run: starts in the background, writes nothing; GET the same path with ?jobId= for the result.
   const dry = {};
@@ -180,7 +195,7 @@ module.exports = function registerSourcingEngine(app, deps) {
     if (!jobId) return res.status(400).json({ error: "jobId required" });
     dry[jobId] = { running: true, startedAt: new Date().toISOString() };
     build(jobId).then(function (r) {
-      dry[jobId] = { running: false, job: r.job, considered: r.considered, people: r.people.map(function (c) { return { name: c.firstName + " " + c.lastName, source: c.source, title: c.title, company: c.company, score: c.score, band: c.band, why: c.why, overlap: c.overlap.status }; }) };
+      dry[jobId] = { running: false, job: r.job, considered: r.considered, stats: r.stats, people: r.people.map(function (c) { return { name: c.firstName + " " + c.lastName, source: c.source, title: c.title, company: c.company, score: c.score, band: c.band, why: c.why, overlap: c.overlap.status }; }) };
     }).catch(function (e) { dry[jobId] = { running: false, error: e.message }; });
     res.json({ started: true });
   });
@@ -188,6 +203,27 @@ module.exports = function registerSourcingEngine(app, deps) {
   app.post("/api/sourcing-engine/enable", async function (req, res) {
     try { await ensure(); const on = !!(req.body && req.body.on); await db.query("INSERT INTO engine_settings (k,v) VALUES ('sourcing',$1) ON CONFLICT (k) DO UPDATE SET v=EXCLUDED.v", [on ? "on" : "off"]); res.json({ on: on }); }
     catch (e) { res.status(500).json({ error: e.message }); }
+  });
+  // What Bella is doing right now, for Today.
+  app.get("/api/sourcing-engine/progress", async function (req, res) {
+    try {
+      const rows = await db.getAll("SELECT r.id, r.job_id, r.status, r.created_at, r.started_at, j.title, j.client_name FROM sourcing_requests r LEFT JOIN jobs j ON j.id = r.job_id WHERE r.status IN ('queued','running') AND r.job_id > 0 ORDER BY r.id");
+      res.json({ on: await enabled(), jobs: rows.map(function (r, i) { return { id: r.id, jobId: r.job_id, title: r.title, client: r.client_name, status: r.status, place: i, progress: progress[r.job_id] || null, startedAt: r.started_at }; }) });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+  // Every job Bella has a pipeline for, with where people are.
+  app.get("/api/bella-pipelines", async function (req, res) {
+    try {
+      const rows = await db.getAll(
+        "SELECT sc.job_id, j.title, j.client_name, COUNT(*)::int AS total," +
+        " COUNT(*) FILTER (WHERE COALESCE(sc.review_status,'pending')='pending' AND COALESCE(sc.overlap_status,'') NOT IN ('on_job','client'))::int AS to_review," +
+        " COUNT(*) FILTER (WHERE sc.review_status='approved')::int AS approved," +
+        " COUNT(*) FILTER (WHERE sc.msg_status='sent')::int AS messaged," +
+        " COUNT(*) FILTER (WHERE sc.msg_replied_at IS NOT NULL OR sc.stage IN ('talking','screened','submitted'))::int AS replied," +
+        " MAX(sc.created_at) AS last_added" +
+        " FROM sourcing_candidates sc LEFT JOIN jobs j ON j.id = sc.job_id GROUP BY sc.job_id, j.title, j.client_name ORDER BY MAX(sc.created_at) DESC NULLS LAST LIMIT 30");
+      res.json({ jobs: rows });
+    } catch (e) { res.status(500).json({ error: e.message }); }
   });
   app.get("/api/sourcing-engine/status", async function (req, res) {
     try { res.json({ on: await enabled(), busy: busy }); } catch (e) { res.status(500).json({ error: e.message }); }
