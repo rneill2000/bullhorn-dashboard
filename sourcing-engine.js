@@ -43,7 +43,7 @@ async function claude(system, user, maxTokens) {
 }
 const strip = function (s) { return String(s || "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim(); };
 
-const JOB_SYS = "You read an Epic healthcare IT job for a senior Epic recruiter. The title and the internal notes win when the public posting disagrees with them (postings get copied from other jobs). Rachel's must-haves win over everything. Return ONLY JSON: {\"app\":\"the one Epic application this role needs, e.g. Resolute HB\",\"role\":\"analyst|pm|architect|lead|other\",\"searches\":[\"2-3 short LinkedIn Recruiter keyword searches, e.g. 'Epic Resolute Hospital Billing analyst certified'\"],\"mustHave\":[\"short list\"],\"facts\":\"2-3 lines a recruiter can say to a candidate: work, remote/onsite, start, length. Ignore rate.\"}";
+const JOB_SYS = "You read an Epic healthcare IT job for a senior Epic recruiter. The title and the internal notes win when the public posting disagrees with them (postings get copied from other jobs). Rachel's must-haves win over everything. Return ONLY JSON: {\"app\":\"the one Epic application this role needs, e.g. Resolute HB\",\"apps\":[\"every Epic application the notes say would fit, e.g. Resolute HB, Resolute PB, Cadence, Prelude, HIM for a revenue cycle PM; just the one when only one fits\"],\"role\":\"analyst|pm|architect|lead|other\",\"searches\":[\"2-3 short LinkedIn Recruiter keyword searches, e.g. 'Epic Resolute Hospital Billing analyst certified'; for a pm role every search must say project manager or program manager\"],\"mustHave\":[\"short list\"],\"facts\":\"2-3 lines a recruiter can say to a candidate: work, remote/onsite, start, length. Ignore rate.\"}";
 const PERSON_SYS = [
   "You read one LinkedIn profile for Anura Connect, an Epic consulting firm, and extract facts only from the text. Never guess; use null when unknown.",
   "'Credentialed' (e.g. 'Credentialed in Resolute HB') is a TRAINER credential, not certification. Trainer, ATE, go-live support and super user are not analyst roles. Epic alumni = Epic Systems was their employer.",
@@ -107,7 +107,8 @@ module.exports = function registerSourcingEngine(app, deps) {
     const st = { graded: rows.length, appMatch: 0, out: {}, laterAvail: 0 };
     for (const r of rows) {
       const f = Object.assign({}, r.data || {}, { grade: r.grade });
-      if (!aScore.sameApp(f.mainApp, job.app) && !(f.certifications || []).some(function (c) { return aScore.sameApp(c, job.app); }) && !Object.keys(f.buildYears || {}).some(function (a) { return aScore.sameApp(a, job.app); })) continue;
+      if (!f.title) f.title = r.occupation;
+      if (!aScore.fitsJob(f.mainApp, job) && !(f.certifications || []).some(function (c) { return aScore.fitsJob(c, job); }) && !Object.keys(f.buildYears || {}).some(function (a) { return aScore.fitsJob(a, job); })) continue;
       st.appMatch++;
       const sc = aScore.score(f, job);
       if (sc.out) { st.out[sc.out] = (st.out[sc.out] || 0) + 1; continue; }
