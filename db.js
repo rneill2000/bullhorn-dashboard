@@ -3396,11 +3396,13 @@ function mapRequest(r) {
   return r && { id: r.id, jobId: r.job_id, jobTitle: r.job_title || "", client: r.client_name || "", status: r.status, mustHaves: r.must_haves || "",
     requestedBy: r.requested_by_name || "", createdAt: r.created_at, startedAt: r.started_at, finishedAt: r.finished_at, added: r.added, note: r.note || "" };
 }
-async function dbCreateSourcingRequest(jobId, mustHaves, user) {
+async function dbCreateSourcingRequest(jobId, mustHaves, user, isNote) {
   if (!dbReady) throw new Error("Database not enabled");
   // One open request per job: tapping again just updates the must-haves.
   var open = await getOne("SELECT * FROM sourcing_requests WHERE job_id=$1 AND status IN ('queued','running') ORDER BY id DESC LIMIT 1", [jobId]);
-  if (open) {
+  // A note is never lost: it joins a waiting search, or lines up another after the one that's running.
+  if (open && isNote && open.status === "queued") mustHaves = [open.must_haves, mustHaves].filter(Boolean).join("\n");
+  if (open && !(isNote && open.status === "running")) {
     if (mustHaves && open.status === "queued") await query("UPDATE sourcing_requests SET must_haves=$1 WHERE id=$2", [mustHaves, open.id]);
     return { request: mapRequest(await getOne("SELECT * FROM sourcing_requests WHERE id=$1", [open.id])), existing: true };
   }

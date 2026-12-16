@@ -18,6 +18,8 @@ const overlap = require("./sourcing-overlap");
 const unipile = require("./unipile");
 const blurbs = require("./blurb-triage");
 const clientMatch = require("./client-match");
+const roleNotes = require("./role-notes");
+const peopleDb = require("./people-db");
 
 const MODEL = process.env.SOURCING_MODEL || "claude-sonnet-5-5";
 const UNI = function () { return (process.env.UNIPILE_BASE || "https://api.unipile.com/v2").replace(/\/+$/, ""); };
@@ -25,6 +27,7 @@ const ACC = function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4t
 const MAX_PROFILES = 40;   // profiles opened per job, best blurbs first (LinkedIn-safe: about 100 a day for the account)
 const MAX_HITS = 400;      // blurbs skimmed per job; these don't count as profile reads
 const ENOUGH = 20;         // stop opening profiles once this many good people are found
+const STALE_MS = 90 * 864e5; // a remembered profile older than this is read again before she suggests them
 const KEEP = 25;           // people put in front of Rachel per run
 
 const client = unipile.create({ base: UNI, account: ACC, key: function () { return process.env.UNIPILE_API_KEY; } });
@@ -59,7 +62,7 @@ const PERSON_SYS = [
 function jobText(j, mustHaves) {
   const inside = strip(j.description).slice(0, 5000), pub = strip(j.public_description).slice(0, 3000);
   return ["JOB #" + j.id + ": " + j.title + " for " + (j.client_name || "?"),
-    mustHaves && "RACHEL'S MUST-HAVES: " + String(mustHaves).slice(0, 1000),
+    mustHaves && "RACHEL'S MUST-HAVES: " + String(mustHaves).slice(0, 4000),
     inside && "INTERNAL NOTES:\n" + inside,
     pub && pub !== inside && "PUBLIC POSTING:\n" + pub].filter(Boolean).join("\n\n");
 }
@@ -79,13 +82,25 @@ const publicUrl = function (p, full) {
 };
 const DEGREE = { FIRST_DEGREE: 1, SECOND_DEGREE: 2, THIRD_DEGREE: 3, OUT_OF_NETWORK: 3 };
 
+const MAX_THIN = 15;
+/** x: {p, score, why} from the blurb skim. A maybe at best: nobody has read the profile. */
+function fromBlurb(x) {
+  const p = x.p, roles = blurbs.currentRoles(p), full = String(p.display_name || p.name || [p.first_name, p.last_name].filter(Boolean).join(" ")).trim(), parts = full.split(/\s+/);
+  if (x.score < 75 || parts.length < 2 || /linkedin member/i.test(full)) return null;
+  const now = roles[0] || {};
+  return { source: "linkedin", thin: true, liId: blurbs.id(p), firstName: p.first_name || parts[0], lastName: p.last_name || parts.slice(1).join(" "), title: now.title || p.headline || "", company: now.company || "", location: typeof p.location === "string" ? p.location : "",
+    linkedinUrl: p.recruiter_profile_url || p.profile_url || null, publicLinkedinUrl: publicUrl(p), liDegree: DEGREE[p.network_distance] || null, project: p.hiring_project || null, currentRoles: roles,
+    score: Math.min(60, Math.round(x.score * 0.6)), band: "B", why: x.why, facts: { summary: "Not fully read yet, so check their LinkedIn first. " + (p.headline || x.why || ""), ask: ["Epic certified? In which applications?"] } };
+}
+
 /** The one line Rachel sees when a search finishes. LinkedIn trouble is said out loud, never hidden. */
 function doneNote(r) {
   const a = r.people.filter(function (c) { return c.band === "A"; }).length;
   const li = (r.stats && r.stats.linkedin) || {};
   const n = (li.found ? "LinkedIn: " + li.found + " found, " + (li.skipped || 0) + " skipped from the blurb, " + (li.read || 0) + " profiles read" + (li.cached ? " (plus " + li.cached + " read before)" : "") + (li.left ? ", " + li.left + " more worth reading" : "") + ". " : "") + (li.remembered ? li.remembered + " from profiles read for other jobs. " : "") +
-    "Kept " + r.people.length + " (" + a + " look like your A's). App: " + (r.job.app || "?") + ".";
+    (li.offNotes ? li.offNotes + " left out because of your notes. " : "") + "Kept " + r.people.length + " (" + a + " look like your A's). App: " + (r.job.app || "?") + ".";
   if (!li.problem) return n;
+  if (li.found && !li.read) return "No new profiles opened: " + li.problem + "." + (li.thin ? " Showing " + li.thin + " straight from the search results, not fully read." : "") + " " + n;
   return (li.read ? "LinkedIn stopped after " + li.read + " profiles: " : "LinkedIn search didn't work, so these are Bullhorn people only: ") + li.problem + ". " + n;
 }
 
@@ -115,7 +130,7 @@ function pickRemembered(rows, job, clients, onList) {
     if (sc.out || sc.band === "C") return;
     const on = new Date(r.fetched_at);
     out.push({ source: "linkedin", liId: r.li_id, firstName: who.firstName, lastName: who.lastName, title: f.title || who.headline, company: f.company || "", location: who.location, linkedinUrl: who.linkedinUrl, publicLinkedinUrl: who.publicLinkedinUrl, liDegree: who.liDegree,
-      currentRoles: f.currentRoles || [], score: sc.score, band: sc.band, why: sc.why + ". Profile read " + (on.getMonth() + 1) + "/" + on.getDate(), facts: f });
+      currentRoles: f.currentRoles || [], score: sc.score, band: sc.band, why: sc.why + ". Profile read " + (on.getMonth() + 1) + "/" + on.getDate() + (Date.now() - on > STALE_MS ? "/" + on.getFullYear() + ", so check it's current" : ""), readAt: on.getTime(), facts: f });
   });
   return out.sort(function (a, b) { return b.score - a.score; }).slice(0, 15);
 }
@@ -162,8 +177,7 @@ module.exports = function registerSourcingEngine(app, deps) {
   }
 
   async function cachedProfile(id) {
-    await db.query("CREATE TABLE IF NOT EXISTS li_profile_cache (li_id TEXT PRIMARY KEY, data JSONB NOT NULL, fetched_at TIMESTAMPTZ DEFAULT NOW())");
-    await db.query("ALTER TABLE li_profile_cache ADD COLUMN IF NOT EXISTS facts JSONB");
+    await peopleDb.ensure(db);
     const r = await db.getOne("SELECT data FROM li_profile_cache WHERE li_id = $1 AND fetched_at > NOW() - INTERVAL '60 days'", [id]);
     return r ? r.data : null;
   }
@@ -179,14 +193,25 @@ module.exports = function registerSourcingEngine(app, deps) {
   async function rememberedCandidates(job, clients) {
     await cachedProfile("none"); // makes sure the table is there
     // Profiles opened before she kept notes: take the notes now, from the saved copy.
-    const bare = await db.getAll("SELECT li_id, data FROM li_profile_cache WHERE facts IS NULL AND fetched_at > NOW() - INTERVAL '12 months' ORDER BY fetched_at DESC LIMIT 60");
+    const bare = await db.getAll("SELECT li_id, data FROM li_profile_cache WHERE facts IS NULL ORDER BY fetched_at DESC LIMIT 60");
     let k = 0;
     await Promise.all([0, 1, 2, 3].map(async function () {
       while (k < bare.length) { const r = bare[k++]; try { await remember(r.li_id, (await claude(PERSON_SYS, "THE JOB'S APP: " + job.app + "\nPROFILE:\n" + flatten(r.data).slice(0, 9000), 3000)).data, null, r.data); } catch (e) { console.error("[Sourcing] notes: " + e.message); } }
     }));
-    const rows = await db.getAll("SELECT li_id, facts, fetched_at FROM li_profile_cache WHERE facts IS NOT NULL AND fetched_at > NOW() - INTERVAL '12 months'");
+    const rows = await db.getAll("SELECT li_id, facts, fetched_at FROM li_profile_cache WHERE facts IS NOT NULL");
     const onList = new Set((await db.getSourcingForJob(job.id).catch(function () { return []; })).map(function (c) { return blurbs.nameKey((c.firstName || "") + " " + (c.lastName || "")); }));
-    return pickRemembered(rows, job, clients, onList);
+    const picked = pickRemembered(rows, job, clients, onList);
+    // Someone who fits but was read a while ago: look at their profile again first, so an old job or title isn't passed on.
+    const old = picked.filter(function (c) { return Date.now() - c.readAt > STALE_MS; }).slice(0, 10);
+    for (const c of old) {
+      try {
+        const full = await paced(function () { return uni("/" + ACC() + "/users/" + encodeURIComponent(c.liId) + "?with_sections=linkedin_*"); });
+        await db.query("UPDATE li_profile_cache SET data=$2, fetched_at=NOW() WHERE li_id=$1", [c.liId, JSON.stringify(full)]);
+        await remember(c.liId, (await claude(PERSON_SYS, "THE JOB'S APP: " + job.app + "\nPROFILE:\n" + flatten(full).slice(0, 9000), 3000)).data, null, full);
+      } catch (e) { if (e.rateLimited || e.sessionConflict || e.status === 401) break; }
+    }
+    if (!old.length) return picked;
+    return pickRemembered(await db.getAll("SELECT li_id, facts, fetched_at FROM li_profile_cache WHERE facts IS NOT NULL"), job, clients, onList);
   }
 
   // Search wide, skim every blurb, open only the people who could fit.
@@ -212,6 +237,7 @@ module.exports = function registerSourcingEngine(app, deps) {
       } catch (e) { rec.error = e.message.slice(0, 300); st.lastError = unipile.explain(e); if (e.rateLimited || e.status === 401) break; }
     }
     hits = hits.slice(0, MAX_HITS); st.found = hits.length;
+    await peopleDb.seen(db, hits, job.id).catch(function (e) { console.error("[People] " + e.message); }); // everyone, kept for good
     if (!hits.length && st.lastError) st.problem = st.lastError;
 
     const drop = function (p, why) { st.skipped++; st.skipWhy[why] = (st.skipWhy[why] || 0) + 1; };
@@ -236,6 +262,8 @@ module.exports = function registerSourcingEngine(app, deps) {
     const good = function () { return out.filter(function (c) { return c.band !== "C"; }).length; };
     await Promise.all([0, 1, 2, 3].map(async function () { while (k < queue.length && st.read < budget && !stop && good() < ENOUGH) { const p = queue[k++]; await one(p); finished++; say("Reading the best profiles", Math.min(finished, goal), goal); } }));
     st.left = Math.max(0, queue.length - k);
+    // Out of profile reads for today: show the strongest search results anyway, marked as not fully read.
+    if (stop) { const thin = t.open.slice(Math.max(0, k - 4)).filter(function (x) { const i = blurbs.id(x.p); return !out.some(function (c) { return c.liId === i; }); }).map(fromBlurb).filter(Boolean).slice(0, MAX_THIN); st.thin = thin.length; out.push.apply(out, thin); }
     return out;
     async function one(p) {
       const id = blurbs.id(p);
@@ -268,16 +296,19 @@ module.exports = function registerSourcingEngine(app, deps) {
   async function build(jobId, mustHaves) {
     const clients = deps.getClients ? (await deps.getClients().catch(function () { return []; })).map(function (c) { return c.name || c; }) : [];
     step(jobId, "Reading the job");
-    const job = await readJob(jobId, mustHaves);
+    const said = roleNotes.asText(await roleNotes.forJob(db, jobId).catch(function () { return { notes: [], skips: [] }; })) || mustHaves || "";
+    const job = await readJob(jobId, said);
     step(jobId, "Checking your A/B people for " + (job.app || "this role"));
     const pool = await poolCandidates(job, clients);
     step(jobId, "Looking back at profiles I've already read");
     const seenBefore = await rememberedCandidates(job, clients).catch(function (e) { console.error("[Sourcing] memory: " + e.message); return []; });
     step(jobId, "Searching LinkedIn Recruiter");
     const found = process.env.UNIPILE_API_KEY ? await linkedinCandidates(job, clients, MAX_PROFILES, function (text, d, t) { step(jobId, text, d, t); }) : [];
-    const again = new Set(found.map(function (c) { return c.liId; }));
-    const li = found.concat(seenBefore.filter(function (c) { return !again.has(c.liId); }));
-    if (linkedinCandidates.stats) linkedinCandidates.stats.remembered = li.length - found.length;
+    const known = new Set(seenBefore.map(function (c) { return c.liId; }));
+    const fresh = found.filter(function (c) { return !c.thin || !known.has(c.liId); });
+    const again = new Set(fresh.map(function (c) { return c.liId; }));
+    const li = fresh.concat(seenBefore.filter(function (c) { return !again.has(c.liId); }));
+    if (linkedinCandidates.stats) linkedinCandidates.stats.remembered = li.length - fresh.length;
     step(jobId, "Checking who the team already contacted");
     let all = pool.concat(li).sort(function (a, b) { return b.score - a.score; });
     // Overlap: on this job already / team already reached out (Bullhorn submissions + other jobs' outreach).
@@ -292,6 +323,10 @@ module.exports = function registerSourcingEngine(app, deps) {
       if (c.maybeBullhorn) o.reasons.push("Someone with this name is in Bullhorn. Check it's the same person.");
       return Object.assign(c, { overlap: o });
     }).filter(function (c) { return !overlap.blocked(c.overlap); });
+    // Last look: nobody reaches Rachel who goes against something she already said.
+    const off = await roleNotes.screen(all.slice(0, 60), job, said, claude);
+    all = all.filter(function (c) { return !off.has(c); });
+    if (linkedinCandidates.stats) linkedinCandidates.stats.offNotes = off.size;
     return { job: job, people: all.slice(0, KEEP), considered: pool.length + li.length, stats: { pool: poolCandidates.stats, linkedin: linkedinCandidates.stats } };
   }
 
@@ -335,6 +370,23 @@ module.exports = function registerSourcingEngine(app, deps) {
     }).catch(function (e) { dry[jobId] = { running: false, error: e.message }; });
     res.json({ started: true });
   });
+  // Rachel says what's wrong with a list: keep the note, take off the people it rules out now, search again.
+  app.post("/api/sourcing/:jobId/feedback", async function (req, res) {
+    try {
+      const jobId = Number(req.params.jobId), text = String((req.body || {}).text || "").trim().slice(0, 1000);
+      if (!jobId || !text) return res.status(400).json({ error: "Tell Bella what to change" });
+      const r = await db.createSourcingRequest(jobId, text, deps.getUser ? deps.getUser(req) : null, true);
+      const said = roleNotes.asText(await roleNotes.forJob(db, jobId));
+      const rows = (await db.getSourcingForJob(jobId)).filter(function (c) { return c.reviewStatus === "pending" && c.msgStatus !== "sent"; });
+      const j = await db.getOne("SELECT title FROM jobs WHERE id=$1", [jobId]);
+      const off = await roleNotes.screen(rows, j || {}, said, claude);
+      for (const e of off) await db.query("UPDATE sourcing_candidates SET review_status='skipped', review_note=$2, updated_at=NOW() WHERE id=$1 AND COALESCE(review_status,'pending')='pending'", [e[0].id, roleNotes.MINE + e[1]]);
+      res.json({ request: r.request, removed: Array.from(off.keys()).map(function (c) { return c.id; }), checked: rows.length });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+  app.delete("/api/sourcing-notes/:id", async function (req, res) {
+    try { await db.query("UPDATE sourcing_requests SET must_haves='' WHERE id=$1 AND job_id > 0", [Number(req.params.id) || 0]); res.json({ ok: true }); } catch (e) { res.status(500).json({ error: e.message }); }
+  });
   app.get("/api/sourcing-engine/dry-run", function (req, res) { res.json(dry[Number(req.query.jobId)] || { none: true }); });
   app.post("/api/sourcing-engine/enable", async function (req, res) {
     try { await ensure(); const on = !!(req.body && req.body.on); await db.query("INSERT INTO engine_settings (k,v) VALUES ('sourcing',$1) ON CONFLICT (k) DO UPDATE SET v=EXCLUDED.v", [on ? "on" : "off"]); res.json({ on: on }); }
@@ -369,4 +421,5 @@ module.exports.flatten = flatten;
 module.exports.jobText = jobText;
 module.exports.searchPlan = searchPlan;
 module.exports.pickRemembered = pickRemembered;
+module.exports.fromBlurb = fromBlurb;
 module.exports.doneNote = doneNote;

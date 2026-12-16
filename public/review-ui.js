@@ -154,18 +154,108 @@
     var p = piles(S.rows), j = S.job || {}, c = p.deck[0];
     var x = '<div class="rv"><div class="rv-top"><div><div class="rv-job">' + h(j.title || "Job " + S.jobId) + '</div><div class="rv-jobsub">' + h([j.client, j.startDate ? "starts " + day(j.startDate) : ""].filter(Boolean).join(" · ")) + "</div></div>" +
       (p.deck.length ? '<div class="rv-count"><b>' + p.deck.length + "</b> to go</div>" : "") + "</div>";
-    if (S.last) x += '<div class="rv-last">' + h(S.last.text) + ' <button class="rv-btn ghost" onclick="RV.back(' + S.last.id + ')">Undo</button></div>';
+    if (S.last) x += '<div class="rv-last"><div>' + h(S.last.text) + '</div><button class="rv-btn ghost" onclick="RV.back(' + S.last.id + ')">Undo</button></div>';
+    if (S.last && S.last.skipped) x += '<div class="rv-why"><span>Why?</span>' + WHY.map(function (w, i) { return '<button' + (S.last.why === w ? ' class="on"' : "") + ' onclick="RV.why(' + S.last.id + "," + i + ')">' + w + "</button>"; }).join("") + "</div>";
     if (c) x += card(c);
-    else x += '<div class="rv-next">' + (S.rows.length ? "<b>You're done with this list.</b> " + (p.ready.length ? p.ready.length + (p.ready.length === 1 ? " person is" : " people are") + " ready to message." : "") : "No one here yet. Tap Find people and Bella starts looking.") + "</div>";
+    else x += '<div class="rv-next">' + (S.rows.length ? "<b>You're done with this list.</b> " + (p.ready.length ? p.ready.length + (p.ready.length === 1 ? " person is" : " people are") + " ready to message." : "") : "No one here yet.") + (p.deck.length || !S.next ? "" : '<br><button class="rv-btn go" onclick="openReview(' + S.next.jobId + ')">Next: ' + h(S.next.title) + " (" + S.next.pending + ")</button>") + "</div>";
+    x += tellBella();
     x += jobDescription(j) + jobMessage(p);
     x += list("ready", "Ready to send", p.ready, function (c) { return (c.liDegree === 1 ? "Goes from your personal LinkedIn" : "Goes from your Recruiter seat, up to 25 at a time"); }, true);
     x += list("sent", "Sent", p.sent, function (c) { return "Sent " + ago(c.msgSentAt); });
     x += list("checking", "Waiting on the team check", p.checking, function (c) { return [c.title, c.company].filter(Boolean).join(" · "); });
-    x += list("skipped", "Skipped", p.skipped, function (c) { return blockedRow(c) ? OV[c.overlap.status].label : [c.title, c.company].filter(Boolean).join(" · "); });
-    x += '<div id="rv-find-host" style="margin:16px 12px 12px"></div></div>';
-    S.el.innerHTML = x;
-    RV.find(document.getElementById("rv-find-host"), S.jobId);
+    x += list("skipped", "Skipped", p.skipped, function (c) { return blockedRow(c) ? OV[c.overlap.status].label : [c.title, c.reviewNote].filter(Boolean).join(" · "); });
+    S.el.innerHTML = x + "</div>";
+    if (!c && !S.next && S.next !== false) findNext();
+    if (c) swipe(document.getElementById("rv-" + c.id), c);
   }
+
+  var WHY = ["Not enough experience", "Wrong Epic area", "Wrong kind of role", "Too senior", "Already talking to them"];
+
+  /** One box for "these aren't right" and "find more". Her notes for this job stay listed until she removes them. */
+  function tellBella() {
+    var r = S.req || [], now = r.find(function (q) { return q.status === "running"; }) || r.find(function (q) { return q.status === "queued"; }) || r[0];
+    var line = !now ? "" : now.status === "running" ? (S.step || "Searching now") + "…" : now.status === "queued" ? "Search is next in line." : reqLine(now);
+    var notes = r.filter(function (q) { return q.mustHaves; }).slice(0, 8);
+    return '<section class="rv-tell" id="rv-find-host"><label class="rv-tl" for="rv-tell">List not right? Tell Bella what to change.</label>' +
+      '<textarea class="rv-ta" id="rv-tell" rows="3" placeholder="e.g. These are too clinical. I need people who ran revenue cycle projects."></textarea>' +
+      '<div class="rv-act"><button class="rv-btn go" id="rv-tell-go" onclick="RV.tell()"' + (S.telling ? " disabled" : "") + ">" + (S.telling ? "Updating the list…" : "Update the list") + '</button><button class="rv-btn ghost" onclick="RV.more25()"' + (now && /queued|running/.test(now.status) ? " disabled" : "") + ">Find more people</button></div>" +
+      (line ? '<p class="rv-find-st">' + h(line) + "</p>" : "") +
+      (notes.length ? '<details class="rv-notes"' + (S.notesOpen ? " open" : "") + ' ontoggle="RV.notesOpen(this.open)"><summary>What Bella knows about this job <b>' + notes.length + "</b></summary>" + notes.map(function (q) { return '<div class="rv-row"><div>' + h(q.mustHaves) + '</div><button class="rv-btn ghost" onclick="RV.forget(' + q.id + ')">Remove</button></div>'; }).join("") + "</details>" : "") + "</section>";
+  }
+  function working() { return (S.req || []).some(function (q) { return q.status === "queued" || q.status === "running"; }); }
+  /** While Bella searches: show the step she's on, then bring new people in without a refresh. */
+  function follow() {
+    var job = S.jobId; clearTimeout(S.timer);
+    return Promise.all([apiFetch("sourcing-requests", { jobId: job }), apiFetch("sourcing-engine/progress").catch(function () { return { jobs: [] }; })]).then(function (r) {
+      if (S.jobId !== job) return;
+      var was = working(), mine = (r[1].jobs || []).find(function (b) { return b.jobId === job && b.status === "running"; }), pr = mine && mine.progress;
+      S.req = r[0].data || []; S.step = pr ? pr.step + (pr.total ? " · " + pr.done + " of " + pr.total : "") : "";
+      if (working()) S.timer = setTimeout(function () { if (S.jobId === job && document.getElementById("rv-tell")) follow(); }, 8000);
+      if (was && !working()) return refresh();
+      redraw();
+    }).catch(function () {});
+  }
+  function refresh() {
+    var job = S.jobId, had = {}; S.rows.forEach(function (c) { had[c.id] = 1; });
+    return apiFetch("sourcing/" + job).then(function (r) {
+      if (S.jobId !== job) return;
+      var rows = r.data || [], n = rows.filter(function (c) { return !had[c.id] && pile(c) === "deck"; }).length;
+      S.rows.splice.apply(S.rows, [0, S.rows.length].concat(rows)); // same array: the desktop board shares it
+      redraw(); if (S.onChange) S.onChange();
+      if (n && typeof showToast === "function") showToast(n + (n === 1 ? " new person" : " new people") + " to look at");
+    });
+  }
+  function findNext() {
+    if (typeof window.openReview !== "function") return;
+    var job = S.jobId; S.next = false;
+    RV.summary().then(function (l) { if (S.jobId !== job) return; S.next = l.filter(function (j) { return j.jobId !== job && j.pending > 0; })[0] || false; if (S.next) redraw(); }).catch(function () {});
+  }
+
+  /** Phone: drag the card right for yes, left for skip. The buttons do the same thing. */
+  function swipe(el, c) {
+    if (!el || !el.addEventListener || (c.overlap && c.overlap.clientFlag === "maybe")) return;
+    var x0 = null, y0, dx = 0, side = false;
+    el.addEventListener("touchstart", function (e) { if (e.touches.length > 1 || (e.target.closest && e.target.closest("textarea,input,a,button,summary"))) { x0 = null; return; } x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; dx = 0; side = false; el.style.transition = "none"; }, { passive: true });
+    el.addEventListener("touchmove", function (e) {
+      if (x0 === null) return;
+      dx = e.touches[0].clientX - x0; var dy = e.touches[0].clientY - y0;
+      if (!side) { if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { x0 = null; dx = 0; return; } if (Math.abs(dx) < 12) return; side = true; }
+      el.style.transform = "translateX(" + dx + "px) rotate(" + dx / 40 + "deg)";
+      el.setAttribute("data-go", dx > 110 ? "yes" : dx < -110 ? "skip" : "");
+    }, { passive: true });
+    var end = function (e) {
+      if (x0 === null) return;
+      var go = e.type === "touchend" && side && (dx > 110 ? "yes" : dx < -110 ? "skip" : ""); x0 = null;
+      el.style.transition = ""; el.setAttribute("data-go", "");
+      if (go === "yes" && !c.msgDraft && !S.msg) go = "";
+      if (!go) { el.style.transform = ""; return; }
+      leave(c.id, go);
+    };
+    el.addEventListener("touchend", end); el.addEventListener("touchcancel", end);
+  }
+  /** Slide the card off, then save. Nothing waits on the animation if motion is turned off. */
+  function leave(id, go) {
+    var el = document.getElementById("rv-" + id), still = window.matchMedia && window.matchMedia("(prefers-reduced-motion:reduce)").matches;
+    if (S.leaving) return;
+    if (!el || still) { act(id, go); return; }
+    S.leaving = true; el.style.transform = "translateX(" + (go === "yes" ? "" : "-") + "110%)"; el.style.opacity = "0";
+    setTimeout(function () { S.leaving = false; act(id, go); }, 170);
+  }
+  function act(id, go) {
+    var c = byId(id); if (!c) return;
+    if (go === "skip") { decide(c, { reviewStatus: "skipped" }, "Skipped " + c.name + "."); return; }
+    var change = { reviewStatus: "approved", msgStatus: "approved" }, ta = document.getElementById("rv-msg-" + id);
+    if (ta && ta.value !== c.msgDraft) change.msgDraft = ta.value;
+    decide(c, change, c.name + " is ready to message.");
+  }
+  // Desktop: right arrow = yes, left arrow = skip, unless she's typing or something else is open.
+  document.addEventListener("keydown", function (e) {
+    if ((e.key !== "ArrowRight" && e.key !== "ArrowLeft") || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || !S.el || !S.el.isConnected || !S.el.offsetParent) return;
+    var a = document.activeElement; if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+    var c = piles(S.rows).deck[0]; if (!c || (document.querySelector(".sheet.open") && !S.el.closest(".sheet"))) return;
+    if (e.key === "ArrowRight" && ((c.overlap && c.overlap.clientFlag === "maybe") || (!c.msgDraft && !S.msg))) return;
+    e.preventDefault(); leave(c.id, e.key === "ArrowRight" ? "yes" : "skip");
+  });
   /** Keep whatever she is typing when something else on the page changes. */
   function redraw() {
     var keep = {}; if (S.el) S.el.querySelectorAll("textarea,input").forEach(function (e) { if (e.id) keep[e.id] = e.value; });
@@ -178,13 +268,13 @@
       .catch(function (e) { if (typeof showToast === "function") showToast("Couldn't load the message: " + e.message, "error"); });
   }
   function reset(el, jobId) {
-    if (S.jobId !== jobId) { S.last = null; S.open = {}; S.msgOpen = false; S.msg = null; }
+    if (S.jobId !== jobId) { S.last = null; S.open = {}; S.msgOpen = false; S.msg = null; S.req = null; S.step = ""; S.next = null; S.telling = false; clearTimeout(S.timer); }
     S.el = el; S.jobId = jobId;
   }
   /** Save a decision. The screen moves on right away and comes back if the save fails. */
   function decide(c, change, text) {
     var prev = { reviewStatus: c.reviewStatus, msgStatus: c.msgStatus, msgDraft: c.msgDraft }, last = S.last;
-    Object.assign(c, change); S.last = text ? { id: c.id, text: text, prev: prev } : null;
+    Object.assign(c, change); S.last = text ? { id: c.id, text: text, skipped: change.reviewStatus === "skipped" } : null;
     draw(); if (S.onChange) S.onChange();
     return apiFetch("sourcing/" + c.id, { method: "PUT", body: Object.assign({}, change) }).catch(function (e) {
       Object.assign(c, prev); S.last = last; draw(); if (S.onChange) S.onChange();
@@ -226,7 +316,7 @@
       el.innerHTML = '<div class="rv-empty">Loading…</div>';
       return apiFetch("sourcing/" + jobId).then(function (r) {
         if (S.jobId !== jobId) return;
-        S.rows = r.data || []; S.job = r.job || null; draw(); return loadMsg();
+        S.rows = r.data || []; S.job = r.job || null; draw(); follow(); return loadMsg();
       }).catch(function (e) {
         el.innerHTML = '<div class="rv-empty">Couldn\'t load this list. ' + h(e.message) + "</div>";
       });
@@ -235,18 +325,43 @@
     show: function (el, jobId, rows, job, onChange) {
       reset(el, jobId); S.rows = rows || []; S.job = job || null; S.onChange = onChange || null; draw();
       if (!S.msg) loadMsg();
+      if (!S.req) follow();
     },
-    yes: function (id) {
-      var c = byId(id); if (!c) return;
-      var change = { reviewStatus: "approved", msgStatus: "approved" }, ta = document.getElementById("rv-msg-" + id);
-      if (ta && ta.value !== c.msgDraft) change.msgDraft = ta.value;
-      decide(c, change, c.name + " is ready to message.");
+    yes: function (id) { leave(id, "yes"); },
+    skip: function (id) { leave(id, "skip"); },
+    why: function (id, i) {
+      var c = byId(id); if (!c || !S.last || S.last.id !== id) return;
+      c.reviewNote = WHY[i]; S.last.why = WHY[i]; redraw();
+      apiFetch("sourcing/" + id, { method: "PUT", body: { reviewNote: WHY[i] } }).catch(function (e) { if (typeof showToast === "function") showToast("Didn't save: " + e.message, "error"); });
     },
-    skip: function (id) { var c = byId(id); if (c) decide(c, { reviewStatus: "skipped" }, "Skipped " + c.name + "."); },
+    notesOpen: function (open) { S.notesOpen = open; },
+    tell: function () {
+      var t = document.getElementById("rv-tell"), text = t ? t.value.trim() : "", job = S.jobId;
+      if (!text) { if (t) t.focus(); return; }
+      if (S.telling) return;
+      S.telling = true; redraw();
+      apiFetch("sourcing/" + job + "/feedback", { method: "POST", body: { text: text } }).then(function (r) {
+        if (S.jobId !== job) return;
+        S.telling = false; S.last = null; var e = document.getElementById("rv-tell"); if (e) e.value = "";
+        var gone = {}; (r.removed || []).forEach(function (id) { gone[id] = 1; });
+        S.rows.forEach(function (c) { if (gone[c.id]) c.reviewStatus = "skipped"; });
+        redraw(); if (S.onChange) S.onChange();
+        if (typeof showToast === "function") showToast((r.removed && r.removed.length ? "Took " + r.removed.length + " off this list. " : "No one on the list goes against that. ") + "Searching again with your note.");
+        return follow();
+      }).catch(function (e) { S.telling = false; redraw(); if (typeof showToast === "function") showToast("Didn't go through: " + e.message, "error"); });
+    },
+    more25: function () {
+      apiFetch("sourcing/" + S.jobId + "/find", { method: "POST", body: {} }).then(function () { if (typeof showToast === "function") showToast("Bella's looking"); return follow(); })
+        .catch(function (e) { if (typeof showToast === "function") showToast("Didn't start: " + e.message, "error"); });
+    },
+    forget: function (id) {
+      apiFetch("sourcing-notes/" + id, { method: "DELETE" }).then(function () { var q = (S.req || []).find(function (x) { return x.id === id; }); if (q) q.mustHaves = ""; redraw(); })
+        .catch(function (e) { if (typeof showToast === "function") showToast("Didn't remove: " + e.message, "error"); });
+    },
     // Undo: back to needing a decision. A message she typed for them stays.
     back: function (id) {
       var c = byId(id); if (!c || c.msgStatus === "sent") return;
-      decide(c, { reviewStatus: "pending", msgStatus: c.msgDraft ? "drafted" : "none" }, "");
+      decide(c, { reviewStatus: "pending", reviewNote: "", msgStatus: c.msgDraft ? "drafted" : "none" }, "");
     },
     saveJobMsg: function () {
       var body = {}; ["subject", "fresh", "known"].forEach(function (k) { var e = document.getElementById("rv-jm-" + k); if (e) body[k] = e.value; });
@@ -274,7 +389,7 @@
         el.innerHTML = findHtml(jobId, (r.data || [])[0] || null);
       }).catch(function () {});
     },
-    findOpen: function (jobId) { var f = document.getElementById("rv-find-form-" + jobId); if (f) f.style.display = "block"; },
+    findOpen: function (jobId) { var t = document.getElementById("rv-tell"); if (t) { t.focus(); return; } var f = document.getElementById("rv-find-form-" + jobId); if (f) f.style.display = "block"; },
     findCancel: function (jobId) { var f = document.getElementById("rv-find-form-" + jobId); if (f) f.style.display = "none"; },
     findGo: function (jobId) {
       var mh = (document.getElementById("rv-find-mh-" + jobId) || {}).value || "";
@@ -322,6 +437,10 @@
     ".rv-jd .rv-plain{white-space:normal;max-height:none}.rv-plain p{margin:0;color:#475569}" +
     ".rv-list{margin:0 12px 12px;background:#fff;border:1px solid #e3e8ef;border-radius:12px}.rv-list summary{padding:13px 14px;font-weight:600;cursor:pointer}.rv-list summary b{color:#64748b;margin-left:4px}" +
     ".rv-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 14px;border-top:1px solid #eef1f5}.rv-rn{font-weight:600}.rv-rn a{color:#0E2E47;text-decoration:none}" +
+    ".rv-card{transition:transform .17s ease-out,opacity .17s}.rv-card[data-go=yes]{border-color:#15803d;box-shadow:0 0 0 3px #bbf7d0}.rv-card[data-go=skip]{border-color:#94a3b8;box-shadow:0 0 0 3px #e2e8f0}.rv{overflow-x:clip}" +
+    "@media(max-width:700px){.rv-act.rv-big{position:sticky;bottom:calc(var(--tab,0px) + env(safe-area-inset-bottom));background:#fff;margin:14px -16px -16px;padding:10px 16px 14px;border-radius:0 0 14px 14px}}" +
+    ".rv-why{display:flex;gap:8px;align-items:center;margin:0 0 12px;padding:0 12px;overflow-x:auto;scrollbar-width:none}.rv-why::-webkit-scrollbar{display:none}.rv-why span{font-size:14px;font-weight:600;color:#475569;flex-shrink:0}.rv-why button{flex-shrink:0;min-height:40px;padding:0 14px;border-radius:999px;border:1.5px solid #cbd5e1;background:#fff;font:600 14px inherit;font-family:inherit;color:#334155;cursor:pointer}.rv-why button.on{background:#176087;border-color:#176087;color:#fff}" +
+    ".rv-tell{margin:0 12px 12px;background:#fff;border:1px solid #e3e8ef;border-radius:14px;padding:16px}.rv-tl{display:block;font-weight:700;font-size:16px;margin-bottom:8px}.rv-tell .rv-ta{min-height:84px}.rv-tell .rv-find-st{margin:12px 0 0}.rv-notes{margin-top:10px}.rv-notes summary{min-height:44px;display:flex;align-items:center;gap:6px;font-weight:600;color:#176087;cursor:pointer}.rv-notes .rv-row{padding:10px 0}" +
     ".rv-empty{padding:28px 16px;text-align:center;color:#64748b}";
   var st = document.createElement("style"); st.textContent = css; document.head.appendChild(st);
 })();
