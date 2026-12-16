@@ -187,3 +187,4 @@ Route tests need Postgres: CI sets CARD_TEST_DATABASE_URL (postgres service in t
 | K61 | Job picker lists every open role with Find people / Review, searchable by title, client or number; extensions left out | job-picker.test.js |
 | K62 | PM roles rank real project managers first; no PM work on record is out; leads and Epic installers are a maybe at most | a-score.test.js |
 | K63 | Sourcing skims every blurb first and opens only people who could fit; unclear blurbs stay in, a failed skim skips nobody, profiles are never read twice | blurb-triage.test.js |
+| K64 | Job description opens on the review page, escaped, and flags a public posting that differs from the internal one | review-ui.test.js |

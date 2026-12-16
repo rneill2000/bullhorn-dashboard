@@ -6512,8 +6512,8 @@ app.get("/api/sourcing/:jobId", async (req, res) => {
       else review[c.reviewStatus] = (review[c.reviewStatus] || 0) + 1;
       if (c.readyToMessage) review.ready++;
     });
-    var jobRow = await db.getOne("SELECT id, title, client_name, start_date FROM jobs WHERE id=$1", [jobId]).catch(function() { return null; });
-    var job = jobRow ? { id: jobRow.id, title: jobRow.title, client: jobRow.client_name, startDate: jobRow.start_date ? Number(jobRow.start_date) : null } : { id: jobId };
+    var jobRow = await db.getOne("SELECT id, title, client_name, start_date, description, public_description FROM jobs WHERE id=$1", [jobId]).catch(function() { return null; });
+    var job = jobRow ? { id: jobRow.id, title: jobRow.title, client: jobRow.client_name, startDate: jobRow.start_date ? Number(jobRow.start_date) : null, description: jobRow.description || "", publicDescription: jobRow.public_description || "" } : { id: jobId };
     res.json({ data: candidates, total: candidates.length, stages: SOURCING_STAGES, stageLabels: SOURCING_STAGE_LABELS, review: review, job: job });
   } catch (e) {
     console.error("[Sourcing] Get error:", e.message);

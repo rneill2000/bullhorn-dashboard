@@ -130,6 +130,21 @@
     return x;
   }
 
+  /** Bullhorn stores HTML. Keep the line breaks and bullets, drop every tag; the caller escapes the result. */
+  function plain(html) {
+    return String(html || "").replace(/<\s*li[^>]*>/gi, "\n• ").replace(/<\s*(br|\/p|\/div|\/li|\/h\d|\/ul|\/ol)\s*\/?[^>]*>/gi, "\n").replace(/<[^>]+>/g, " ")
+      .replace(/&nbsp;/gi, " ").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&#0?39;|&rsquo;/gi, "'").replace(/&amp;/gi, "&")
+      .replace(/[ \t]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+  /** The full job description, one tap away while reviewing. Says so when the public posting is different. */
+  function jobDescription(j) {
+    var inside = plain(j.description), pub = plain(j.publicDescription);
+    if (!inside && !pub) return "";
+    var body = h(inside || pub);
+    if (inside && pub && inside !== pub) body += '<div class="rv-jdalt"><b>The public posting says something different:</b>\n' + h(pub) + "</div>";
+    return '<details class="rv-jd"' + (S.jdOpen ? " open" : "") + ' ontoggle="RV.jd(this.open)"><summary>Job description</summary><div>' + body + "</div></details>";
+  }
+
   function draw() {
     if (!S.el) return;
     var rows = S.rows;
@@ -141,6 +156,7 @@
     x += '<div class="rv-top"><div><div class="rv-job">' + h(j.title || "Job " + S.jobId) + "</div>";
     x += '<div class="rv-jobsub">' + h([j.client, j.startDate ? "starts " + day(j.startDate) : ""].filter(Boolean).join(" · ")) + "</div></div>";
     x += '<div class="rv-count"><b>' + pending.length + "</b> to review<br><b>" + approved.length + "</b> approved</div></div>";
+    x += jobDescription(j);
     x += '<div id="rv-find-host" style="margin:0 12px 12px"></div>';
 
     var tab = S.tab || (pending.length ? "people" : approved.length ? "messages" : "people");
@@ -239,6 +255,8 @@
   }
 
   var RV = {
+    jd: function (open) { S.jdOpen = open; },
+    plain: plain, jobDescription: jobDescription,
     load: function (el, jobId) {
       if (S.jobId !== jobId) S.tab = null;
       S.el = el; S.jobId = jobId; S.onChange = null;
@@ -322,6 +340,8 @@
   window.RV = RV;
 
   var css = ".rv{max-width:760px;margin:0 auto;padding:12px 0 24px;font-size:15px;color:#0f172a}" +
+    ".rv-jd{margin:0 12px 12px;background:#fff;border:1px solid #e3e8ef;border-radius:12px}.rv-jd summary{padding:13px 14px;min-height:20px;font-weight:600;cursor:pointer;color:#176087}" +
+    ".rv-jd>div{padding:0 14px 14px;white-space:pre-line;font-size:15px;line-height:1.5;max-height:50vh;overflow:auto}.rv-jdalt{margin-top:14px;padding:10px 12px;background:#fff4dc;border-radius:8px;white-space:pre-line}" +
     ".rv-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:4px 16px 14px}" +
     ".rv-job{font-size:19px;font-weight:700;line-height:1.25}.rv-jobsub{color:#64748b;font-size:13px;margin-top:3px}" +
     ".rv-count{text-align:right;font-size:12px;color:#64748b;line-height:1.5;flex-shrink:0}.rv-count b{color:#0f172a;font-size:15px}" +
