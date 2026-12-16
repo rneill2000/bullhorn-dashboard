@@ -40,4 +40,16 @@ test("K68 people read for another job come back when they fit; misfits, clients 
   const out = engine.pickRemembered([r("1", "Ann", f()), r("2", "Bob", f({ mainApp: "Willow", certifications: ["Willow"] })), r("3", "Cat", f({ company: "ChristianaCare" })), r("4", "Dee", f()), r("5", "Eve", f({ credentialed: true }))],
     { app: "Resolute HB", role: "pm" }, ["ChristianaCare"], new Set(["dee x"]));
   assert.deepEqual(out.map(c => c.firstName), ["Ann"]); assert.match(out[0].why, /Profile read 12\/10/);
+  const old = engine.pickRemembered([Object.assign(r("1", "Ann", f()), { fetched_at: "2024-01-05T12:00:00Z" })], { app: "Resolute HB", role: "pm" }, [], new Set());
+  assert.match(old[0].why, /Profile read 1\/5\/2024, so check it's current/);
+});
+
+test("K72 with no profile reads left, strong search results still show, as a maybe that says it isn't fully read", () => {
+  const p = { id: "x", display_name: "Ann Bee", headline: "Epic PM", network_distance: "FIRST_DEGREE", public_identifier: "ann-bee", work_experience: [{ job_title: "Old", company: { name: "Z" }, ended_on: "01/01/2020" }, { job_title: "Epic PM", company: { name: "Nordic" } }] };
+  const c = engine.fromBlurb({ p: p, score: 95, why: "Epic PM, rev cycle" });
+  assert.deepEqual([c.firstName, c.lastName, c.title, c.company, c.band, c.liDegree, c.publicLinkedinUrl], ["Ann", "Bee", "Epic PM", "Nordic", "B", 1, "https://www.linkedin.com/in/ann-bee"]);
+  assert.ok(c.score < 70); assert.match(c.facts.summary, /^Not fully read yet/);
+  assert.equal(engine.fromBlurb({ p: p, score: 60, why: "" }), null);
+  assert.equal(engine.fromBlurb({ p: { id: "y", display_name: "LinkedIn Member" }, score: 95, why: "" }), null);
+  assert.match(engine.doneNote({ people: [], job: {}, stats: { linkedin: { found: 400, read: 0, thin: 12, problem: "limit used up" } } }), /^No new profiles opened: limit used up\. Showing 12 straight from the search results/);
 });

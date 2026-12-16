@@ -112,6 +112,7 @@ nav.tabs button.on{color:var(--teal)}
 <div id="toast"></div>
 <script src="/review-ui.js"></script>
 <script src="/job-picker.js"></script>
+<script src="/people.js"></script>
 <script>
 var API_BASE="", apiBase="/api", currentUser=null, tab="home", _rdFocusId=null;
 var _cache={};
@@ -134,7 +135,7 @@ function dt(ms){if(!ms)return "";var d=new Date(+ms);return (d.getMonth()+1)+"/"
 
 /* ── tabs ── */
 var TABS=[{k:"home",l:"Today",i:"\u2713"},{k:"jobs",l:"Jobs",i:"\u2630"},{k:"search",l:"Search",i:"\u2315"},{k:"more",l:"More",i:"\u22EF"}];
-var MORE_TABS=["replies","ask","tasks","capture","business"];
+var MORE_TABS=["people","replies","ask","tasks","capture","business"];
 function renderTabs(){document.getElementById("tabs").innerHTML=TABS.map(function(t){return '<button class="'+(tab===t.k||(t.k==="more"&&MORE_TABS.indexOf(tab)>=0)?"on":"")+'" onclick="go(\''+t.k+'\')"><span class="i">'+t.i+'</span>'+t.l+'</button>';}).join("");}
 function go(k){tab=k;location.hash=k;closeSheet();loadPage();}
 var _rvJob=null, RV_OPEN_RECORD=function(id){openCandidate(id);};
@@ -143,7 +144,7 @@ function openReview(jobId){_rvJob=jobId;tab="review";location.hash="review-"+job
 async function loadPage(){
   renderTabs();
   var m=document.getElementById("main");
-  var titles={replies:"All conversations",home:"Today",more:"More",business:"Business",ask:"Ask Anura",search:"Search",jobs:"Open jobs",tasks:"Tasks",capture:"Quick Capture"};
+  var titles={replies:"All conversations",home:"Today",more:"More",people:"People Bella knows",business:"Business",ask:"Ask Anura",search:"Search",jobs:"Open jobs",tasks:"Tasks",capture:"Quick Capture"};
   document.getElementById("ttl").textContent=titles[tab]||"Anura";
   if(tab==="capture"){m.innerHTML=renderCapture();if(_cap.items)_capRenderItems();return;}
   if(tab==="search"){renderSearch();return;}
@@ -151,7 +152,8 @@ async function loadPage(){
   if(tab==="jobs"){if(window.JP)JP.render(m,{onOpen:openJob,onReview:openReview});return;}
   if(tab==="review"){document.getElementById("ttl").textContent="Review pipeline";if(window.RV)RV.load(m,_rvJob);return;}
   if(tab==="home"){if(window.TD){await TD.render();}else{m.innerHTML='<div class="empty">Loading…</div>';}return;}
-  if(tab==="more"){m.innerHTML='<div class="list">'+[["replies","All conversations","Every LinkedIn thread, by status"],["ask","Ask Anura","Questions about candidates, jobs, placements"],["tasks","Bullhorn tasks","Due and overdue"],["capture","Quick capture","Notes, cards, screenshots"],["business","Business numbers","Revenue, margin, jobs, contracts ending"]].map(function(x){return '<div class="row" onclick="go(\''+x[0]+'\')"><div class="t"><b>'+x[1]+'</b><span>'+x[2]+'</span></div><div class="r">\u203A</div></div>';}).join("")+'</div>';return;}
+  if(tab==="more"){m.innerHTML='<div class="list">'+[["people","People Bella knows","Everyone she has seen. Search or download"],["replies","All conversations","Every LinkedIn thread, by status"],["ask","Ask Anura","Questions about candidates, jobs, placements"],["tasks","Bullhorn tasks","Due and overdue"],["capture","Quick capture","Notes, cards, screenshots"],["business","Business numbers","Revenue, margin, jobs, contracts ending"]].map(function(x){return '<div class="row" onclick="go(\''+x[0]+'\')"><div class="t"><b>'+x[1]+'</b><span>'+x[2]+'</span></div><div class="r">\u203A</div></div>';}).join("")+'</div>';return;}
+  if(tab==="people"){if(window.PP)PP.render(m);return;}
   if(tab==="replies"){
     for(var w=0;w<100&&typeof renderReplyDesk!=="function";w++) await new Promise(function(r){setTimeout(r,50);});
     if(_rdFocusId){rdFocus(_rdFocusId);_rdFocusId=null;}

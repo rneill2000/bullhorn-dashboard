@@ -33,6 +33,25 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     const now = (await db.getSourcingForJob(328)).find(c => c.candidateId === 7);
     assert.deepEqual([now.msgStatus, now.msgDraft], ["approved", "Hey Liz"]);
     assert.deepEqual((await db.getSourcingReviewSummary()).map(r => r.jobId), [328]);
+
+    // Everyone seen is kept: skimmed or read, found again for another job without losing anything.
+    const pdb = require("./people-db");
+    await pdb.seen(db, [{ id: "a1", display_name: "Ann Bee", headline: "Epic PM 100%", location: "Maine", public_identifier: "ann-bee" }, { id: "a1", display_name: "Ann Bee", headline: "Epic PM 100%" }, { id: "b2", display_name: "Bo Cee", headline: "HB Analyst" }], 328);
+    await pdb.seen(db, [{ id: "a1", display_name: "Ann Bee", headline: "" }], 460);
+    await db.query("INSERT INTO li_profile_cache (li_id, data, facts) VALUES ('b2','{}',$1),('z9','{}',$2)", [JSON.stringify({ who: {}, facts: { mainApp: "Resolute HB", certifications: ["Resolute HB", "PB"] } }), JSON.stringify({ who: { firstName: "Zed", lastName: "Old" }, facts: { certifications: null } })]);
+    const all = await pdb.search(db, "", 50);
+    assert.equal(all.total, 3); assert.deepEqual(all.rows.map(r => r.name).sort(), ["Ann Bee", "Bo Cee", "Zed Old"]);
+    const ann = (await pdb.search(db, "100% maine pm", 50)).rows[0];
+    assert.deepEqual([ann.title, ann.jobs, ann.url], ["Epic PM 100%", [328, 460], "https://www.linkedin.com/in/ann-bee"]);
+    assert.equal((await pdb.search(db, "resolute pb", 50)).rows[0].certs, "Resolute HB, PB");
+
+    // A note is never lost: it joins a waiting search, or lines up another behind the one running.
+    const first = (await db.createSourcingRequest(328, "PMP", null)).request;
+    assert.equal((await db.createSourcingRequest(328, "no clinical", null, true)).request.mustHaves, "PMP\nno clinical");
+    await db.updateSourcingRequest(first.id, { status: "running" });
+    const second = (await db.createSourcingRequest(328, "more senior", null, true)).request;
+    assert.notEqual(second.id, first.id); assert.equal(second.status, "queued");
+    assert.deepEqual((await require("./role-notes").forJob(db, 328)).notes.map(x => x.text), ["more senior", "PMP\nno clinical"]);
   } finally { // dropping with FORCE also closes db.js's own connections
 
     await admin.query("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)").catch(() => {});

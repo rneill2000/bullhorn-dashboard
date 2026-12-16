@@ -193,3 +193,6 @@ Route tests need Postgres: CI sets CARD_TEST_DATABASE_URL (postgres service in t
 | K67 | Searches start with job titles, Rachel's 1st connections first, then keywords | sourcing-engine.test.js |
 | K68 | Profiles already read are checked for every new job before LinkedIn is searched | sourcing-engine.test.js |
 | K69 | LinkedIn people are tied to Bullhorn by profile link or employer, never name alone; recent Bullhorn outreach shows on the person | sourcing-overlap.test.js, sourcing-db.test.js |
+| K70 | "Tell Bella" on a list: the note is kept for the job, clear misses come off now (undoable), and every later search follows it; a failed check takes nobody off | role-notes.test.js, sourcing-db.test.js |
+| K71 | Everyone Bella sees is kept for good, searchable, downloadable as a safe spreadsheet; a profile older than 90 days is read again before she suggests them | people-db.test.js, sourcing-db.test.js, sourcing-engine.test.js |
+| K72 | Out of LinkedIn profile reads: the strongest search results still reach Rachel, as a maybe marked not fully read | sourcing-engine.test.js |
