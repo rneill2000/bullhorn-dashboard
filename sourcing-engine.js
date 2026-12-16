@@ -156,7 +156,7 @@ module.exports = function registerSourcingEngine(app, deps) {
     all = all.map(function (c) {
       const o = ctx ? overlap.overlapFor({ candidateId: c.candidateId, linkedinUrl: c.linkedinUrl, firstName: c.firstName, lastName: c.lastName, company: c.company }, ctx) : { status: "clear", reasons: [] };
       return Object.assign(c, { overlap: o });
-    }).filter(function (c) { return !overlap.blocked({ overlap: c.overlap }); });
+    }).filter(function (c) { return !overlap.blocked(c.overlap); });
     return { job: job, people: all.slice(0, KEEP), considered: pool.length + li.length, stats: { pool: poolCandidates.stats, linkedin: linkedinCandidates.stats } };
   }
 
