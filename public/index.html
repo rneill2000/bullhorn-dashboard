@@ -3808,6 +3808,7 @@ var DISABLED_PAGES={
 var NAV_GROUPS=[
   {section:null, items:[
     {key:"home",label:"Home",emoji:"\uD83C\uDFE0"},
+    {key:"bella",label:"Bella",emoji:"\uD83D\uDC38",href:"/m.html#home"},
     {key:"capture",label:"Quick Capture",emoji:"\u26A1"},
     {key:"ask",label:"Ask Anura",emoji:"\uD83E\uDD16"},
     {key:"bhtasks",label:"Tasks",emoji:"\u2705"},
@@ -6890,7 +6891,7 @@ function renderSourcingBoard() {
   html += '<div id="src-board-area">';
   if (!_srcJobId) {
     html += '<div id="src-job-picker"></div>';
-    setTimeout(srcShowJobPicker, 0); // after this page is in the DOM
+    setTimeout(function() { srcShowJobPicker(0); }, 0); // after this page is in the DOM
   } else {
     html += renderSrcContent();
   }
@@ -7069,8 +7070,10 @@ function srcSearchJobs(q) {
   }, 300);
 }
 var _srcJobLabel = "";
-function srcShowJobPicker() {
+function srcShowJobPicker(tries) {
   var el = document.getElementById("src-job-picker");
+  // Opened straight from a link, the board is drawn before the page (and job-picker.js) is ready: look again.
+  if ((!el || !window.JP) && (tries || 0) < 50 && currentPage === "sourcing" && !_srcJobId) { setTimeout(function() { srcShowJobPicker((tries || 0) + 1); }, 100); return; }
   var pick = function(id, r) { srcSelectJob(id, r ? r.title + " — " + r.client : ""); };
   if (el && window.JP) JP.render(el, { onOpen: pick, onReview: pick });
 }
