@@ -18,6 +18,7 @@
     return days <= 0 ? "today" : days === 1 ? "yesterday" : days + " days ago";
   }
 
+  var CACHE = {};
   var OV = {
     client: { cls: "bad", label: "Works at a current client", note: "We don't recruit from clients." },
     on_job: { cls: "bad", label: "Already on this job", note: "Someone is working them for this role. Skip." },
@@ -53,16 +54,19 @@
   }
   function unchecked(c) { return !c.overlap || c.overlap.status === "unchecked"; }
   function queued(c) { return c.reviewStatus === "approved" && c.msgStatus === "approved"; }
+  function going(c) { return c.msgStatus === "queued" || c.msgStatus === "sending"; }
   function knowsUs(c) { return !!c.candidateId || c.liDegree === 1; }
   /** Everyone falls in exactly one pile. "deck" is what still needs Rachel. */
   function pile(c) {
     if (c.msgStatus === "sent") return "sent";
+    if (going(c)) return "going";
+    if (c.msgStatus === "failed") return "failed";
     if (c.reviewStatus === "skipped" || blockedRow(c)) return "skipped";
     if (queued(c)) return "ready";
     return unchecked(c) ? "checking" : "deck";
   }
   function piles(rows) {
-    var p = { deck: [], ready: [], sent: [], checking: [], skipped: [] };
+    var p = { deck: [], ready: [], going: [], failed: [], sent: [], checking: [], skipped: [] };
     sortRows(rows).forEach(function (c) { p[pile(c)].push(c); });
     return p;
   }
@@ -76,46 +80,39 @@
     return url ? '<a href="' + h(url) + '" target="_blank" rel="noopener">' + h(c.name) + " ↗</a>" : h(c.name);
   }
 
-  /** One person. Who they are, why they fit, anything to know first. The rest is under "More". */
+  /** One person: who they are, where they've worked, anything to know first. Decide from this, without opening LinkedIn. */
   function card(c) {
-    var r = c.aiRead || {}, v = VERDICT[r.verdict], ov = c.overlap || {};
-    var maybeClient = ov.clientFlag === "maybe";
-    var x = '<article class="rv-card" id="rv-' + c.id + '"><div class="rv-head"><div class="rv-name">' + nameLink(c) + "</div>" + (v ? '<span class="rv-pill ' + v[0] + '">' + v[1] + "</span>" : "") + "</div>";
-    var sub = [c.title, c.company].filter(Boolean).join(" · ");
+    var r = c.aiRead || {}, ov = c.overlap || {}, maybeClient = ov.clientFlag === "maybe", url = c.publicLinkedinUrl || c.recruiterUrl || c.linkedinUrl;
+    var x = '<article class="rv-card" id="rv-' + c.id + '"><div class="rv-head"><h2 class="rv-name">' + h(c.name) + "</h2>" + (url ? '<a class="rv-li" href="' + h(url) + '" target="_blank" rel="noopener">LinkedIn ↗</a>' : "") + "</div>";
+    var sub = [c.title, c.company].filter(Boolean).join(", ");
     if (sub) x += '<div class="rv-sub">' + h(sub) + "</div>";
-    if (r.summary || r.why) x += '<p class="rv-sum">' + h(r.summary || r.why) + "</p>";
-
-    var chips = [];
-    chips.push(c.candidateId ? "Knows us: in Bullhorn" : c.liDegree === 1 ? "Knows you: 1st connection" : "New to us");
-    if (c.availableMs && c.availableMs > Date.now() - 90 * 86400000) chips.push(c.availableMs <= Date.now() ? "Available now" : "Available " + day(c.availableMs));
-    if (c.location) chips.push(c.location);
-    x += '<div class="rv-chips">' + chips.map(function (t) { return "<span>" + h(t) + "</span>"; }).join("") + "</div>";
+    var line = [c.candidateId ? "In Bullhorn" : c.liDegree === 1 ? "Your 1st connection" : "New to us", c.location, c.availableMs && c.availableMs > Date.now() ? "Available " + day(c.availableMs) : ""].filter(Boolean);
+    x += '<div class="rv-line' + (knowsUs(c) ? " known" : "") + '">' + line.map(h).join(" · ") + "</div>";
 
     var first = (ov.reasons || []).slice(0, 3);
     if (maybeClient || ov.status === "team_touched" || c.msgNote) {
-      x += '<div class="rv-ov warn"><b>' + (maybeClient ? "Could be a current client" : ov.status === "team_touched" ? "The team has been in touch" : "Before sending") + "</b><ul>" + [c.msgNote].concat(first).filter(Boolean).map(function (t) { return "<li>" + h(t) + "</li>"; }).join("") + "</ul></div>";
+      x += '<div class="rv-ov warn"><b>' + (maybeClient ? "Could be a current client" : ov.status === "team_touched" ? "The team has been in touch" : "Before sending") + "</b>" + [c.msgNote].concat(first).filter(Boolean).map(function (t) { return "<div>" + h(t) + "</div>"; }).join("") + "</div>";
     }
+    var bio = String(r.summary || r.why || "").replace(/^Not fully read yet, so check their LinkedIn first\. */, "");
+    if (bio) x += '<p class="rv-sum">' + h(bio) + "</p>";
+    var jobs = (r.history || []).slice(0, 5);
+    if (jobs.length) x += '<ol class="rv-jobs">' + jobs.map(function (j) { return "<li><span>" + h(j.from ? j.from + (j.to && j.to !== j.from ? "–" + j.to : "") : "") + "</span><div>" + h(j.title) + (j.company ? "<i>" + h(j.company) + (j.contract ? " · contract" : "") + "</i>" : "") + "</div></li>"; }).join("") + "</ol>";
+    if (c.certs) x += '<div class="rv-cert"><b>Epic certified:</b> ' + h(c.certs) + "</div>";
+    if ((r.concerns || []).length || (r.strengths || []).length) x += '<div class="rv-pts">' + bullets("Strengths", (r.strengths || []).slice(0, 3)) + bullets("Watch", (r.concerns || []).slice(0, 3)) + "</div>";
 
     // Someone whose message was written just for them: show it, since it isn't the job's message.
-    if (c.msgDraft) x += '<label class="rv-lbl" for="rv-msg-' + c.id + '">Their message</label><textarea class="rv-ta" id="rv-msg-' + c.id + '" rows="' + Math.max(7, Math.ceil(c.msgDraft.length / 40) + (c.msgDraft.match(/\n/g) || []).length) + '">' + h(c.msgDraft) + "</textarea>";
-
-    var em = c.employment, more = "";
-    if (em) more += "<div><i>Works as</i>" + h([(EMP[em.type] || EMP.unknown)[1], where(em), em.detail].filter(Boolean).join(" · ")) + "</div>";
-    if (c.certs) more += "<div><i>Certified in</i>" + h(c.certs) + "</div>";
-    if (r.lastInApp) more += "<div><i>Last hands-on</i>" + h(r.lastInApp) + "</div>";
-    if (r.why && r.summary) more += "<div><i>Why Bella picked them</i>" + h(r.why) + "</div>";
-    if (!first.length) more += "<div><i>Team contact</i>None in Bullhorn or on the dashboard. Bella can't see the team's Recruiter messages.</div>";
-    else if (ov.status === "clear") more += "<div><i>Team contact</i>" + h(first.join(" ")) + "</div>";
-    more = '<div class="rv-facts">' + more + "</div>" + bullets("Strengths", r.strengths) + bullets("Watch", r.concerns) + bullets("Ask them", r.ask);
-    if (c.recruiterUrl && c.publicLinkedinUrl) more += '<div class="rv-links"><a href="' + h(c.recruiterUrl) + '" target="_blank" rel="noopener">Open in Recruiter ↗</a></div>';
-    if (c.candidateId && window.RV_OPEN_RECORD) more += '<div class="rv-links"><a href="#" onclick="RV_OPEN_RECORD(' + c.candidateId + ');return false">Open in Bullhorn</a></div>';
-    x += '<details class="rv-more"' + (S.moreOpen ? " open" : "") + ' ontoggle="RV.more(this.open)"><summary>More about ' + h(c.firstName || c.name) + "</summary>" + more + "</details>";
-
-    x += '<div class="rv-act rv-big"><button class="rv-btn" onclick="RV.skip(' + c.id + ')">Skip</button>';
-    if (maybeClient) x += '<button class="rv-btn" onclick="RV.clientOk(' + c.id + ')">Not a client</button>';
-    else x += '<button class="rv-btn go" onclick="RV.yes(' + c.id + ')"' + (c.msgDraft || S.msg ? "" : " disabled") + ">" + (c.msgDraft || S.msg ? "Yes, message them" : "Writing the message…") + "</button>";
-    return x + "</div></article>";
+    if (c.msgDraft && c.msgDraft !== jobText(c)) x += '<label class="rv-lbl" for="rv-msg-' + c.id + '">Their message</label><textarea class="rv-ta" id="rv-msg-' + c.id + '" rows="' + Math.max(7, Math.ceil(c.msgDraft.length / 40) + (c.msgDraft.match(/\n/g) || []).length) + '">' + h(c.msgDraft) + "</textarea>";
+    return x + "</article>";
   }
+  /** The two buttons for the person on screen. Always in the same place. */
+  function actions(c) {
+    var who = h(c.firstName ? String(c.firstName).split(" ")[0] : "them"), ok = c.msgDraft || S.msg;
+    return '<div class="rv-bar"><button class="rv-btn" onclick="RV.skip(' + c.id + ')">Skip</button>' +
+      (c.overlap && c.overlap.clientFlag === "maybe" ? '<button class="rv-btn go" onclick="RV.clientOk(' + c.id + ')">Not a client</button>'
+        : '<button class="rv-btn go" onclick="RV.yes(' + c.id + ')"' + (ok ? "" : " disabled") + ">" + (ok ? "Message " + who : "Loading the message…") + "</button>") + "</div>";
+  }
+  /** What the job's message says once this person's name is in it (same rule as the server). */
+  function jobText(c) { return S.msg ? String(knowsUs(c) ? S.msg.known : S.msg.fresh).replace(/\{\s*first[ _]?name\s*\}/gi, String(c.firstName || "").split(" ")[0]) : null; }
 
   /** Bullhorn stores HTML. Keep the line breaks and bullets, drop every tag; the caller escapes the result. */
   function plain(html) {
@@ -133,40 +130,61 @@
   }
 
   /** The job's one message. Rachel reads it once; each person gets it with their own first name. */
-  function jobMessage(p) {
-    if (!S.msg) return "";
-    var m = S.msg, mixed = p.deck.concat(p.ready), both = mixed.some(knowsUs) && mixed.some(function (c) { return !knowsUs(c); }), known = mixed.length > 0 && mixed.every(knowsUs);
-    var box = function (k, label) { return '<label class="rv-lbl" for="rv-jm-' + k + '">' + label + '</label><textarea class="rv-ta" id="rv-jm-' + k + '" rows="11">' + h(m[k]) + "</textarea>"; };
-    return '<details class="rv-jd"' + (S.msgOpen ? " open" : "") + ' ontoggle="RV.msgOpen(this.open)"><summary>The message they get</summary><div class="rv-plain">' +
-      "<p>{firstName} becomes each person's first name.</p>" +
-      '<label class="rv-lbl" for="rv-jm-subject">Subject</label><input class="rv-in" id="rv-jm-subject" value="' + h(m.subject) + '">' +
-      (both || !known ? box("fresh", both ? "People who are new to us" : "Message") : "") + (both || known ? box("known", both ? "People who know us" : "Message") : "") +
-      '<div class="rv-act"><button class="rv-btn go" onclick="RV.saveJobMsg()">Save</button></div></div></details>';
+  function jobMessage() {
+    if (!S.msg) return '<div class="rv-empty">Loading…</div>';
+    var m = S.msg, box = function (k, label) { return '<label class="rv-lbl" for="rv-jm-' + k + '">' + label + '</label><textarea class="rv-ta" id="rv-jm-' + k + '" rows="10">' + h(m[k]) + "</textarea>"; };
+    return '<p class="rv-hint">{firstName} becomes each person\'s first name.</p><label class="rv-lbl" for="rv-jm-subject">Subject</label><input class="rv-in" id="rv-jm-subject" value="' + h(m.subject) + '">' +
+      box("known", "People who know us") + box("fresh", "People who are new to us") + '<button class="rv-btn go wide" onclick="RV.saveJobMsg()">Save</button>';
   }
-  function list(key, title, rows, line, open) {
+  function list(title, rows, line, undo) {
     if (!rows.length) return "";
-    return '<details class="rv-list"' + (S.open[key] != null ? (S.open[key] ? " open" : "") : open ? " open" : "") + ' ontoggle="RV.listOpen(\'' + key + '\',this.open)"><summary>' + title + " <b>" + rows.length + "</b></summary>" +
-      rows.map(function (c) { return '<div class="rv-row"><div><div class="rv-rn">' + nameLink(c) + '</div><div class="rv-sub">' + h(line(c)) + "</div></div>" + (key === "sent" || key === "checking" || blockedRow(c) ? "" : '<button class="rv-btn ghost" onclick="RV.back(' + c.id + ')">Undo</button>') + "</div>"; }).join("") + "</details>";
+    return '<h3 class="rv-lh">' + title + " <span>" + rows.length + "</span></h3>" + rows.map(function (c) {
+      return '<div class="rv-row"><div><div class="rv-rn">' + nameLink(c) + '</div><div class="rv-sub">' + h(line(c)) + "</div></div>" + (undo && !blockedRow(c) ? '<button class="rv-btn small" onclick="RV.back(' + c.id + ')">' + undo + "</button>" : "") + "</div>";
+    }).join("");
+  }
+  function everyone(p) {
+    var job = function (c) { return [c.title, c.company].filter(Boolean).join(", "); };
+    return list("Ready to send", p.ready, job, "Undo") + list("Didn't send", p.failed, function (c) { return c.msgNote || "Try again"; }, "Undo") + list("Sending", p.going, job) + list("Sent", p.sent, function (c) { return "Sent " + ago(c.msgSentAt); }) +
+      list("Still to review", p.deck, job) + list("Waiting on the team check", p.checking, job) + list("Skipped", p.skipped, function (c) { return blockedRow(c) ? OV[c.overlap.status].label : [c.title, c.reviewNote].filter(Boolean).join(" · "); }, "Bring back") || '<div class="rv-empty">No one here yet.</div>';
+  }
+
+  /** The one thing to do about messages, right at the top. */
+  function sendBar(p) {
+    var n = p.ready.length, x = "";
+    if (p.going.length) {
+      var w = S.waiting && S.waiting.until && new Date(S.waiting.until) > new Date() ? S.waiting : null;
+      x = '<div class="rv-send on"><div><b>' + (w ? "Paused: " + h(w.why) : "Sending " + p.going.length + (p.going.length === 1 ? " message" : " messages") + "…") + "</b><span>" + (w ? "Goes on by itself around " + new Date(w.until).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) + "." : "Spaced out so it looks natural. You can keep reviewing.") + '</span></div><button class="rv-btn small" onclick="RV.stop()">Stop</button></div>';
+    } else if (n) {
+      x = '<div class="rv-send"><div><b>' + n + (n === 1 ? " message" : " messages") + " ready</b><span>" + h(p.ready.slice(0, 3).map(function (c) { return c.firstName; }).join(", ") + (n > 3 ? " and " + (n - 3) + " more" : "")) + '</span></div><button class="rv-btn go" onclick="RV.send()"' + (S.sendTap ? " disabled" : "") + ">Send " + (n === 1 ? "it" : "all " + n) + " now</button></div>";
+    }
+    if (p.failed.length) x += '<button class="rv-fail" onclick="RV.sheet(\'all\')">' + p.failed.length + (p.failed.length === 1 ? " message" : " messages") + " didn't send. See why ›</button>";
+    return x;
   }
 
   function draw() {
     if (!S.el) return;
-    var p = piles(S.rows), j = S.job || {}, c = p.deck[0];
-    var x = '<div class="rv"><div class="rv-top"><div><div class="rv-job">' + h(j.title || "Job " + S.jobId) + '</div><div class="rv-jobsub">' + h([j.client, j.startDate ? "starts " + day(j.startDate) : ""].filter(Boolean).join(" · ")) + "</div></div>" +
-      (p.deck.length ? '<div class="rv-count"><b>' + p.deck.length + "</b> to go</div>" : "") + "</div>";
-    if (S.last) x += '<div class="rv-last"><div>' + h(S.last.text) + '</div><button class="rv-btn ghost" onclick="RV.back(' + S.last.id + ')">Undo</button></div>';
+    var p = piles(S.rows), j = S.job || {}, c = p.deck[0], done = S.rows.length - p.deck.length - p.checking.length, all = done + p.deck.length;
+    var x = '<div class="rv' + (typeof window.openReview === "function" ? " rv-page" : "") + '"><div class="rv-top"><div class="rv-job">' + h(j.title || "Job " + S.jobId) + '</div><div class="rv-jobsub">' + h(j.client || "") + (p.deck.length ? " · <b>" + p.deck.length + " to review</b>" : "") + "</div>" +
+      (all ? '<div class="rv-prog" role="img" aria-label="' + done + " of " + all + ' reviewed"><i style="width:' + Math.round(100 * done / all) + '%"></i></div>' : "") + "</div>";
+    x += '<nav class="rv-nav"><button onclick="RV.sheet(\'tell\')">Not right?</button><button onclick="RV.sheet(\'job\')">Job</button><button onclick="RV.sheet(\'msg\')">Edit message</button><button onclick="RV.sheet(\'all\')">Everyone</button></nav>';
+    x += sendBar(p);
+    if (S.last) x += '<div class="rv-last"><div>' + h(S.last.text) + '</div><button class="rv-btn small" onclick="RV.back(' + S.last.id + ')">Undo</button></div>';
     if (S.last && S.last.skipped) x += '<div class="rv-why"><span>Why?</span>' + WHY.map(function (w, i) { return '<button' + (S.last.why === w ? ' class="on"' : "") + ' onclick="RV.why(' + S.last.id + "," + i + ')">' + w + "</button>"; }).join("") + "</div>";
-    if (c) x += card(c);
-    else x += '<div class="rv-next">' + (S.rows.length ? "<b>You're done with this list.</b> " + (p.ready.length ? p.ready.length + (p.ready.length === 1 ? " person is" : " people are") + " ready to message." : "") : "No one here yet.") + (p.deck.length || !S.next ? "" : '<br><button class="rv-btn go" onclick="openReview(' + S.next.jobId + ')">Next: ' + h(S.next.title) + " (" + S.next.pending + ")</button>") + "</div>";
-    x += tellBella();
-    x += jobDescription(j) + jobMessage(p);
-    x += list("ready", "Ready to send", p.ready, function (c) { return (c.liDegree === 1 ? "Goes from your personal LinkedIn" : "Goes from your Recruiter seat, up to 25 at a time"); }, true);
-    x += list("sent", "Sent", p.sent, function (c) { return "Sent " + ago(c.msgSentAt); });
-    x += list("checking", "Waiting on the team check", p.checking, function (c) { return [c.title, c.company].filter(Boolean).join(" · "); });
-    x += list("skipped", "Skipped", p.skipped, function (c) { return blockedRow(c) ? OV[c.overlap.status].label : [c.title, c.reviewNote].filter(Boolean).join(" · "); });
-    S.el.innerHTML = x + "</div>";
+    if (c) x += card(c) + actions(c);
+    else x += '<div class="rv-done2"><div class="rv-tick">✓</div><b>' + (S.rows.length ? "You've been through everyone" : "No one here yet") + "</b>" +
+      (working() ? "<p>" + h((S.step || "Bella is searching") + "…") + "</p>" : '<button class="rv-btn go wide" onclick="RV.more25()">Find more people</button>') +
+      (S.next ? '<button class="rv-btn wide" onclick="openReview(' + S.next.jobId + ')">Next job: ' + h(S.next.title) + " (" + S.next.pending + ")</button>" : "") + "</div>";
+    if (c && working()) x += '<p class="rv-find-st" style="text-align:center">' + h((S.step || "Bella is searching") + "…") + "</p>";
+    S.el.innerHTML = x + sheetHtml(p, j) + "</div>";
     if (!c && !S.next && S.next !== false) findNext();
     if (c) swipe(document.getElementById("rv-" + c.id), c);
+    document.body.style.overflow = S.sheet ? "hidden" : "";
+  }
+  function sheetHtml(p, j) {
+    if (!S.sheet) return "";
+    var T = { tell: "What should Bella change?", job: "Job description", msg: "The message they get", all: "Everyone on this list" };
+    var body = S.sheet === "tell" ? tellBella() : S.sheet === "msg" ? jobMessage() : S.sheet === "all" ? everyone(p) : '<div class="rv-jdtext">' + (jobDescription(j) || "No description on file.") + "</div>";
+    return '<div class="rv-shade" onclick="if(event.target===this)RV.sheet(null)"><section class="rv-sheet" role="dialog" aria-modal="true" aria-label="' + T[S.sheet] + '"><header><h2>' + T[S.sheet] + '</h2><button class="rv-btn small" onclick="RV.sheet(null)">Close</button></header><div class="rv-body" id="rv-body">' + body + "</div></section></div>";
   }
 
   var WHY = ["Not enough experience", "Wrong Epic area", "Wrong kind of role", "Too senior", "Already talking to them"];
@@ -176,13 +194,32 @@
     var r = S.req || [], now = r.find(function (q) { return q.status === "running"; }) || r.find(function (q) { return q.status === "queued"; }) || r[0];
     var line = !now ? "" : now.status === "running" ? (S.step || "Searching now") + "…" : now.status === "queued" ? "Search is next in line." : reqLine(now);
     var notes = r.filter(function (q) { return q.mustHaves; }).slice(0, 8);
-    return '<section class="rv-tell" id="rv-find-host"><label class="rv-tl" for="rv-tell">List not right? Tell Bella what to change.</label>' +
-      '<textarea class="rv-ta" id="rv-tell" rows="3" placeholder="e.g. These are too clinical. I need people who ran revenue cycle projects."></textarea>' +
-      '<div class="rv-act"><button class="rv-btn go" id="rv-tell-go" onclick="RV.tell()"' + (S.telling ? " disabled" : "") + ">" + (S.telling ? "Updating the list…" : "Update the list") + '</button><button class="rv-btn ghost" onclick="RV.more25()"' + (now && /queued|running/.test(now.status) ? " disabled" : "") + ">Find more people</button></div>" +
-      (line ? '<p class="rv-find-st">' + h(line) + "</p>" : "") +
-      (notes.length ? '<details class="rv-notes"' + (S.notesOpen ? " open" : "") + ' ontoggle="RV.notesOpen(this.open)"><summary>What Bella knows about this job <b>' + notes.length + "</b></summary>" + notes.map(function (q) { return '<div class="rv-row"><div>' + h(q.mustHaves) + '</div><button class="rv-btn ghost" onclick="RV.forget(' + q.id + ')">Remove</button></div>'; }).join("") + "</details>" : "") + "</section>";
+    return '<textarea class="rv-ta" id="rv-tell" aria-label="What should Bella change?" rows="3" placeholder="e.g. These are too clinical. I need people who ran revenue cycle projects."></textarea>' +
+      '<p class="rv-hint">She takes off the ones that don\'t fit, searches again and remembers it for this job.</p>' +
+      '<button class="rv-btn go wide" onclick="RV.tell()"' + (S.telling ? " disabled" : "") + ">" + (S.telling ? "Updating the list…" : "Fix this list") + "</button>" +
+      '<button class="rv-btn wide" onclick="RV.more25()"' + (now && /queued|running/.test(now.status) ? " disabled" : "") + ">Just find more people</button>" +
+      (line ? '<p class="rv-hint">' + h(line) + "</p>" : "") +
+      (notes.length ? '<h3 class="rv-lh">What she already knows</h3>' + notes.map(function (q) { return '<div class="rv-row"><div>' + h(q.mustHaves) + '</div><button class="rv-btn small" onclick="RV.forget(' + q.id + ')">Remove</button></div>'; }).join("") : "");
   }
   function working() { return (S.req || []).some(function (q) { return q.status === "queued" || q.status === "running"; }); }
+  /** While messages go out, show each one land. */
+  function watchSend() {
+    var job = S.jobId; clearTimeout(S.sendTimer);
+    if (!S.rows.some(going)) return;
+    S.sendTimer = setTimeout(function () {
+      if (S.jobId !== job || !S.el || !S.el.isConnected) return;
+      apiFetch("sourcing/" + job + "/sending").then(function (r) {
+        if (S.jobId !== job) return;
+        var was = JSON.stringify(S.rows.map(function (c) { return c.msgStatus; })) + JSON.stringify(S.waiting || 0), by = {};
+        (r.people || []).forEach(function (q) { by[q.id] = q; });
+        S.waiting = r.waiting;
+        S.rows.forEach(function (c) { var q = by[c.id]; if (q && (going(c) || q.msg_status !== "queued")) { c.msgStatus = q.msg_status; c.msgNote = q.msg_note || ""; c.msgSentAt = q.msg_sent_at; } });
+        if (was !== JSON.stringify(S.rows.map(function (c) { return c.msgStatus; })) + JSON.stringify(S.waiting || 0)) { redraw(); if (S.onChange) S.onChange(); }
+        if (!S.rows.some(going) && typeof showToast === "function") showToast("All done sending");
+        watchSend();
+      }).catch(function () { watchSend(); });
+    }, 4000);
+  }
   /** While Bella searches: show the step she's on, then bring new people in without a refresh. */
   function follow() {
     var job = S.jobId; clearTimeout(S.timer);
@@ -190,7 +227,7 @@
       if (S.jobId !== job) return;
       var was = working(), mine = (r[1].jobs || []).find(function (b) { return b.jobId === job && b.status === "running"; }), pr = mine && mine.progress;
       S.req = r[0].data || []; S.step = pr ? pr.step + (pr.total ? " · " + pr.done + " of " + pr.total : "") : "";
-      if (working()) S.timer = setTimeout(function () { if (S.jobId === job && document.getElementById("rv-tell")) follow(); }, 8000);
+      if (working()) S.timer = setTimeout(function () { if (S.jobId === job && S.el && S.el.isConnected) follow(); }, 8000);
       if (was && !working()) return refresh();
       redraw();
     }).catch(function () {});
@@ -250,25 +287,29 @@
   }
   // Desktop: right arrow = yes, left arrow = skip, unless she's typing or something else is open.
   document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && S.sheet) { RV.sheet(null); return; }
     if ((e.key !== "ArrowRight" && e.key !== "ArrowLeft") || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || !S.el || !S.el.isConnected || !S.el.offsetParent) return;
     var a = document.activeElement; if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
-    var c = piles(S.rows).deck[0]; if (!c || (document.querySelector(".sheet.open") && !S.el.closest(".sheet"))) return;
+    var c = piles(S.rows).deck[0]; if (!c || S.sheet || (document.querySelector(".sheet.open") && !S.el.closest(".sheet"))) return;
     if (e.key === "ArrowRight" && ((c.overlap && c.overlap.clientFlag === "maybe") || (!c.msgDraft && !S.msg))) return;
     e.preventDefault(); leave(c.id, e.key === "ArrowRight" ? "yes" : "skip");
   });
   /** Keep whatever she is typing when something else on the page changes. */
   function redraw() {
-    var keep = {}; if (S.el) S.el.querySelectorAll("textarea,input").forEach(function (e) { if (e.id) keep[e.id] = e.value; });
+    var keep = {}, on = document.activeElement && document.activeElement.id, b = document.getElementById("rv-body"), y = b && b.scrollTop;
+    if (S.el) S.el.querySelectorAll("textarea,input").forEach(function (e) { if (e.id && e.value !== e.defaultValue) keep[e.id] = e.value; });
     draw();
     Object.keys(keep).forEach(function (id) { var e = document.getElementById(id); if (e) e.value = keep[id]; });
+    if (y) { b = document.getElementById("rv-body"); if (b) b.scrollTop = y; }
+    var f = on && document.getElementById(on); if (f) f.focus();
   }
   function loadMsg() {
-    var job = S.jobId; S.msg = null;
-    return apiFetch("job-message/" + job).then(function (m) { if (S.jobId === job) { S.msg = m; redraw(); } })
+    var job = S.jobId;
+    return apiFetch("job-message/" + job).then(function (m) { if (S.jobId === job) { S.msg = m; if (CACHE[job]) CACHE[job].msg = m; redraw(); } })
       .catch(function (e) { if (typeof showToast === "function") showToast("Couldn't load the message: " + e.message, "error"); });
   }
   function reset(el, jobId) {
-    if (S.jobId !== jobId) { S.last = null; S.open = {}; S.msgOpen = false; S.msg = null; S.req = null; S.step = ""; S.next = null; S.telling = false; clearTimeout(S.timer); }
+    if (S.jobId !== jobId) { S.last = null; S.open = {}; S.msgOpen = false; S.msg = null; S.req = null; S.step = ""; S.next = null; S.telling = false; S.sheet = null; S.waiting = null; S.sendTap = false; clearTimeout(S.timer); clearTimeout(S.sendTimer); }
     S.el = el; S.jobId = jobId;
   }
   /** Save a decision. The screen moves on right away and comes back if the save fails. */
@@ -307,16 +348,31 @@
 
   var RV = {
     jd: function (open) { S.jdOpen = open; },
-    more: function (open) { S.moreOpen = open; },
-    msgOpen: function (open) { S.msgOpen = open; },
-    listOpen: function (k, open) { S.open[k] = open; },
-    plain: plain, jobDescription: jobDescription, pile: pile, card: card,
+    sheet: function (k) { S.sheet = k; S.jdOpen = k === "job"; draw(); var b = document.querySelector(".rv-sheet .rv-btn.small"); if (k === "tell") { var t = document.getElementById("rv-tell"); if (t) t.focus(); } else if (b) b.focus(); },
+    send: function () {
+      var ready = piles(S.rows).ready, job = S.jobId; if (!ready.length || S.sendTap) return;
+      S.sendTap = true; redraw();
+      apiFetch("sourcing/" + job + "/send", { method: "POST", body: {} }).then(function (r) {
+        if (S.jobId !== job) return;
+        S.sendTap = false; S.last = null;
+        if (r.queued) ready.forEach(function (c) { c.msgStatus = "queued"; });
+        redraw(); watchSend(); if (S.onChange) S.onChange();
+      }).catch(function (e) { S.sendTap = false; redraw(); if (typeof showToast === "function") showToast(e.message.replace(/^API \d+: /, ""), "error"); });
+    },
+    stop: function () {
+      apiFetch("sourcing/" + S.jobId + "/send/stop", { method: "POST", body: {} }).then(function () { S.rows.forEach(function (c) { if (c.msgStatus === "queued") c.msgStatus = "approved"; }); redraw(); if (typeof showToast === "function") showToast("Stopped. The rest are waiting for you."); })
+        .catch(function (e) { if (typeof showToast === "function") showToast("Didn't stop: " + e.message, "error"); });
+    },
+    plain: plain, jobDescription: jobDescription, pile: pile, card: card, actions: actions, sendBar: sendBar,
     load: function (el, jobId) {
       reset(el, jobId); S.onChange = null;
-      el.innerHTML = '<div class="rv-empty">Loading…</div>';
+      // Seen this list before? Show it straight away and freshen it behind.
+      var had = CACHE[jobId];
+      if (had) { S.rows = had.rows; S.job = had.job; S.msg = had.msg; draw(); }
+      else el.innerHTML = '<div class="rv"><div class="rv-skel"></div><div class="rv-skel big"></div></div>';
       return apiFetch("sourcing/" + jobId).then(function (r) {
-        if (S.jobId !== jobId) return;
-        S.rows = r.data || []; S.job = r.job || null; draw(); follow(); return loadMsg();
+        if (S.jobId !== jobId || S.el !== el) return;
+        S.rows = r.data || []; S.job = r.job || null; CACHE[jobId] = { rows: S.rows, job: S.job, msg: S.msg }; redraw(); follow(); watchSend(); return loadMsg();
       }).catch(function (e) {
         el.innerHTML = '<div class="rv-empty">Couldn\'t load this list. ' + h(e.message) + "</div>";
       });
@@ -334,7 +390,6 @@
       c.reviewNote = WHY[i]; S.last.why = WHY[i]; redraw();
       apiFetch("sourcing/" + id, { method: "PUT", body: { reviewNote: WHY[i] } }).catch(function (e) { if (typeof showToast === "function") showToast("Didn't save: " + e.message, "error"); });
     },
-    notesOpen: function (open) { S.notesOpen = open; },
     tell: function () {
       var t = document.getElementById("rv-tell"), text = t ? t.value.trim() : "", job = S.jobId;
       if (!text) { if (t) t.focus(); return; }
@@ -342,7 +397,7 @@
       S.telling = true; redraw();
       apiFetch("sourcing/" + job + "/feedback", { method: "POST", body: { text: text } }).then(function (r) {
         if (S.jobId !== job) return;
-        S.telling = false; S.last = null; var e = document.getElementById("rv-tell"); if (e) e.value = "";
+        S.telling = false; S.last = null; S.sheet = null; var e = document.getElementById("rv-tell"); if (e) e.value = "";
         var gone = {}; (r.removed || []).forEach(function (id) { gone[id] = 1; });
         S.rows.forEach(function (c) { if (gone[c.id]) c.reviewStatus = "skipped"; });
         redraw(); if (S.onChange) S.onChange();
@@ -351,7 +406,7 @@
       }).catch(function (e) { S.telling = false; redraw(); if (typeof showToast === "function") showToast("Didn't go through: " + e.message, "error"); });
     },
     more25: function () {
-      apiFetch("sourcing/" + S.jobId + "/find", { method: "POST", body: {} }).then(function () { if (typeof showToast === "function") showToast("Bella's looking"); return follow(); })
+      apiFetch("sourcing/" + S.jobId + "/find", { method: "POST", body: {} }).then(function () { if (typeof showToast === "function") showToast("Bella's looking"); S.sheet = null; redraw(); return follow(); })
         .catch(function (e) { if (typeof showToast === "function") showToast("Didn't start: " + e.message, "error"); });
     },
     forget: function (id) {
@@ -366,7 +421,7 @@
     saveJobMsg: function () {
       var body = {}; ["subject", "fresh", "known"].forEach(function (k) { var e = document.getElementById("rv-jm-" + k); if (e) body[k] = e.value; });
       apiFetch("job-message/" + S.jobId, { method: "PUT", body: body }).then(function (m) {
-        S.msg = m; S.msgOpen = false; draw();
+        S.msg = m; S.sheet = null; draw();
         if (typeof showToast === "function") showToast(m.updated ? "Saved. " + m.updated + " waiting messages updated too." : "Saved");
       }).catch(function (e) { if (typeof showToast === "function") showToast("Didn't save: " + e.message, "error"); });
     },
@@ -389,7 +444,7 @@
         el.innerHTML = findHtml(jobId, (r.data || [])[0] || null);
       }).catch(function () {});
     },
-    findOpen: function (jobId) { var t = document.getElementById("rv-tell"); if (t) { t.focus(); return; } var f = document.getElementById("rv-find-form-" + jobId); if (f) f.style.display = "block"; },
+    findOpen: function (jobId) { if (document.querySelector(".rv")) { RV.sheet("tell"); return; } var f = document.getElementById("rv-find-form-" + jobId); if (f) f.style.display = "block"; },
     findCancel: function (jobId) { var f = document.getElementById("rv-find-form-" + jobId); if (f) f.style.display = "none"; },
     findGo: function (jobId) {
       var mh = (document.getElementById("rv-find-mh-" + jobId) || {}).value || "";
@@ -420,15 +475,15 @@
     ".rv-facts{display:flex;flex-wrap:wrap;gap:6px 18px;margin:12px 0;font-size:14px}.rv-facts i{display:block;font-style:normal;font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:.04em}" +
     ".rv-ov{border-radius:10px;padding:10px 12px;font-size:13px;line-height:1.45}.rv-ov b{font-size:13px}.rv-ov ul{margin:4px 0 0;padding-left:18px}" +
     ".rv-ov.ok{background:#f0fdf4;color:#166534}.rv-ov.warn{background:#fffbeb;color:#92400e}.rv-ov.bad{background:#fef2f2;color:#991b1b}.rv-ov.grey{background:#f1f5f9;color:#475569}" +
-    ".rv-emp{margin-top:8px;font-size:14px;color:#0f172a}.rv-empd{color:#64748b}.rv-tag{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:6px;margin-right:4px;vertical-align:1px}.rv-tag.comp{background:#ede9fe;color:#5b21b6}.rv-tag.cons{background:#dcfce7;color:#166534}.rv-tag.fte{background:#dbeafe;color:#1e40af}.rv-tag.grey{background:#eef2f6;color:#475569}.rv-tag.warn{background:#fef3c7;color:#92400e}.rv-links{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:14px;font-size:14px;font-weight:600}.rv-links a{color:#176087;text-decoration:none;padding:6px 0}.rv-links a:hover{text-decoration:underline}.rv-retry{margin-top:6px;font-weight:600;color:#166534}.rv-steps{display:flex;gap:8px;margin:0 12px 14px}.rv-step{flex:1;min-height:44px;border:1.5px solid #cbd5e1;background:#fff;border-radius:10px;font:600 15px inherit;font-family:inherit;color:#475569;cursor:pointer}.rv-step b{display:inline-block;width:22px;height:22px;line-height:22px;border-radius:50%;background:#e2e8f0;color:#334155;margin-right:6px;font-size:12px}.rv-step.on{border-color:#176087;color:#0E2E47;background:#f0f7fb}.rv-step.on b{background:#176087;color:#fff}.rv-step:disabled{opacity:.5;cursor:not-allowed}.rv-badge{background:#dc2626;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px;margin-left:4px}.rv-next{background:#f0f7fb;border:1px solid #cfe3ee;border-radius:12px;margin:0 12px 12px;padding:14px 16px;line-height:1.5}.rv-next .rv-btn{margin-left:6px}.rv-bulk{margin:0 12px 8px;text-align:right}.rv-lbl{display:block;font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:.04em;margin:12px 0 4px}.rv-in,.rv-ta{width:100%;box-sizing:border-box;border:1.5px solid #cbd5e1;border-radius:10px;padding:10px 12px;font:15px/1.5 inherit;font-family:inherit;color:#0f172a;background:#fff}.rv-ta{resize:vertical;min-height:150px}.rv-in:disabled,.rv-ta:disabled{background:#f8fafc;color:#475569}.rv-find{background:#fff;border:1px solid #e5e9ef;border-radius:12px;padding:12px 14px}.rv-find-row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.rv-find-st{color:#475569;font-size:14px;flex:1;min-width:200px}.rv-stale{font-style:normal;font-size:12px;color:#b45309;font-weight:600}.rv-when{font-size:11px;opacity:.75;margin-top:4px}" +
+    ".rv-emp{margin-top:8px;font-size:14px;color:#0f172a}.rv-empd{color:#64748b}.rv-tag{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:6px;margin-right:4px;vertical-align:1px}.rv-tag.comp{background:#ede9fe;color:#5b21b6}.rv-tag.cons{background:#dcfce7;color:#166534}.rv-tag.fte{background:#dbeafe;color:#1e40af}.rv-tag.grey{background:#eef2f6;color:#475569}.rv-tag.warn{background:#fef3c7;color:#92400e}.rv-links{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:14px;font-size:14px;font-weight:600}.rv-links a{color:#176087;text-decoration:none;padding:6px 0}.rv-links a:hover{text-decoration:underline}.rv-retry{margin-top:6px;font-weight:600;color:#166534}.rv-steps{display:flex;gap:8px;margin:0 12px 14px}.rv-step{flex:1;min-height:44px;border:1.5px solid #cbd5e1;background:#fff;border-radius:10px;font-family:inherit;font-weight:600;font-size:15px;color:#475569;cursor:pointer}.rv-step b{display:inline-block;width:22px;height:22px;line-height:22px;border-radius:50%;background:#e2e8f0;color:#334155;margin-right:6px;font-size:12px}.rv-step.on{border-color:#176087;color:#0E2E47;background:#f0f7fb}.rv-step.on b{background:#176087;color:#fff}.rv-step:disabled{opacity:.5;cursor:not-allowed}.rv-badge{background:#dc2626;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px;margin-left:4px}.rv-next{background:#f0f7fb;border:1px solid #cfe3ee;border-radius:12px;margin:0 12px 12px;padding:14px 16px;line-height:1.5}.rv-next .rv-btn{margin-left:6px}.rv-bulk{margin:0 12px 8px;text-align:right}.rv-lbl{display:block;font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:.04em;margin:12px 0 4px}.rv-in,.rv-ta{width:100%;box-sizing:border-box;border:1.5px solid #cbd5e1;border-radius:10px;padding:10px 12px;font:15px/1.5 inherit;font-family:inherit;color:#0f172a;background:#fff}.rv-ta{resize:vertical;min-height:150px}.rv-in:disabled,.rv-ta:disabled{background:#f8fafc;color:#475569}.rv-find{background:#fff;border:1px solid #e5e9ef;border-radius:12px;padding:12px 14px}.rv-find-row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.rv-find-st{color:#475569;font-size:14px;flex:1;min-width:200px}.rv-stale{font-style:normal;font-size:12px;color:#b45309;font-weight:600}.rv-when{font-size:11px;opacity:.75;margin-top:4px}" +
     ".rv-sum{margin:12px 0 4px;line-height:1.5}" +
     ".rv-b{font-size:14px;margin-top:8px}.rv-b b{font-size:12px;color:#64748b;text-transform:uppercase;letter-spacing:.04em}.rv-b ul{margin:2px 0 0;padding-left:18px;line-height:1.5}" +
     ".rv-act{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px}" +
-    ".rv-btn{min-height:44px;padding:0 18px;border-radius:10px;border:1.5px solid #cbd5e1;background:#fff;font:600 15px inherit;font-family:inherit;color:#334155;cursor:pointer}" +
+    ".rv-btn{min-height:44px;padding:0 18px;border-radius:10px;border:1.5px solid #cbd5e1;background:#fff;font-family:inherit;font-weight:600;font-size:15px;color:#334155;cursor:pointer}" +
     ".rv-btn.go{background:#15803d;border-color:#15803d;color:#fff;flex:1;max-width:220px}.rv-btn.go:disabled{background:#cbd5e1;border-color:#cbd5e1;cursor:not-allowed}" +
     ".rv-btn.ghost{border-color:transparent;color:#176087}.rv-btn:active{transform:scale(.98)}" +
     ".rv-done{font-weight:600;color:#64748b}.rv-done.ok{color:#15803d}" +
-    ".rv-sec{display:block;width:calc(100% - 24px);margin:18px 12px 8px;padding:0;border:0;background:none;text-align:left;font:600 13px inherit;font-family:inherit;color:#64748b}" +
+    ".rv-sec{display:block;width:calc(100% - 24px);margin:18px 12px 8px;padding:0;border:0;background:none;text-align:left;font-family:inherit;font-weight:600;font-size:13px;color:#64748b}" +
     ".rv-toggle{cursor:pointer;min-height:44px}" +
     ".rv-chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.rv-chips span{background:#eef2f6;color:#334155;border-radius:999px;padding:5px 12px;font-size:14px}" +
     ".rv-more{margin-top:10px}.rv-more summary{min-height:44px;display:flex;align-items:center;color:#176087;font-weight:600;cursor:pointer}.rv-more .rv-facts{flex-direction:column;gap:10px;margin:4px 0 12px}" +
@@ -439,8 +494,19 @@
     ".rv-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 14px;border-top:1px solid #eef1f5}.rv-rn{font-weight:600}.rv-rn a{color:#0E2E47;text-decoration:none}" +
     ".rv-card{transition:transform .17s ease-out,opacity .17s}.rv-card[data-go=yes]{border-color:#15803d;box-shadow:0 0 0 3px #bbf7d0}.rv-card[data-go=skip]{border-color:#94a3b8;box-shadow:0 0 0 3px #e2e8f0}.rv{overflow-x:clip}" +
     "@media(max-width:700px){.rv-act.rv-big{position:sticky;bottom:calc(var(--tab,0px) + env(safe-area-inset-bottom));background:#fff;margin:14px -16px -16px;padding:10px 16px 14px;border-radius:0 0 14px 14px}}" +
-    ".rv-why{display:flex;gap:8px;align-items:center;margin:0 0 12px;padding:0 12px;overflow-x:auto;scrollbar-width:none}.rv-why::-webkit-scrollbar{display:none}.rv-why span{font-size:14px;font-weight:600;color:#475569;flex-shrink:0}.rv-why button{flex-shrink:0;min-height:40px;padding:0 14px;border-radius:999px;border:1.5px solid #cbd5e1;background:#fff;font:600 14px inherit;font-family:inherit;color:#334155;cursor:pointer}.rv-why button.on{background:#176087;border-color:#176087;color:#fff}" +
+    ".rv-why{display:flex;gap:8px;align-items:center;margin:0 0 12px;padding:0 12px;overflow-x:auto;scrollbar-width:none}.rv-why::-webkit-scrollbar{display:none}.rv-why span{font-size:14px;font-weight:600;color:#475569;flex-shrink:0}.rv-why button{flex-shrink:0;min-height:40px;padding:0 14px;border-radius:999px;border:1.5px solid #cbd5e1;background:#fff;font-family:inherit;font-weight:600;font-size:14px;color:#334155;cursor:pointer}.rv-why button.on{background:#176087;border-color:#176087;color:#fff}" +
     ".rv-tell{margin:0 12px 12px;background:#fff;border:1px solid #e3e8ef;border-radius:14px;padding:16px}.rv-tl{display:block;font-weight:700;font-size:16px;margin-bottom:8px}.rv-tell .rv-ta{min-height:84px}.rv-tell .rv-find-st{margin:12px 0 0}.rv-notes{margin-top:10px}.rv-notes summary{min-height:44px;display:flex;align-items:center;gap:6px;font-weight:600;color:#176087;cursor:pointer}.rv-notes .rv-row{padding:10px 0}" +
+    ".rv{max-width:640px}.rv-top{display:block;padding:6px 16px 12px}.rv-job{font-size:20px}.rv-jobsub{font-size:15px}.rv-jobsub b{color:#0f172a}.rv-prog{height:6px;border-radius:3px;background:#dde5ec;margin-top:10px;overflow:hidden}.rv-prog i{display:block;height:100%;background:#15803d;border-radius:3px;transition:width .25s}" +
+    ".rv h2.rv-name{margin:0;font-size:24px;line-height:1.2;letter-spacing:-.01em}.rv-li{flex-shrink:0;display:flex;align-items:center;min-height:44px;padding:0 4px;color:#176087;font-weight:600;font-size:15px;text-decoration:none}.rv-card{padding:14px 18px 18px;border-radius:18px}.rv-card .rv-head{align-items:flex-start}.rv-card .rv-name{padding-top:8px}.rv-card .rv-sub{font-size:16px;color:#334155}.rv-line{font-size:14px;color:#64748b;margin-top:6px}.rv-line.known{color:#15803d;font-weight:600}.rv-card .rv-ov{margin-top:12px;font-size:14px}.rv-sum{font-size:17px;line-height:1.45;margin:14px 0 4px}" +
+    ".rv-jobs{list-style:none;margin:14px 0 0;padding:12px 0 0;border-top:1px solid #eef1f5}.rv-jobs li{display:flex;gap:12px;padding:5px 0;font-size:15px;line-height:1.35}.rv-jobs span{flex:0 0 88px;white-space:nowrap;color:#64748b;font-variant-numeric:tabular-nums}.rv-jobs i{display:block;font-style:normal;color:#64748b;font-size:14px}.rv-cert{margin-top:12px;font-size:15px}.rv-pts{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:4px 20px;margin-top:8px}" +
+    ".rv-bar{display:flex;gap:10px;margin:0 12px 12px}.rv-bar .rv-btn{flex:1;min-height:56px;font-size:18px;border-radius:14px}.rv-bar .rv-btn.go{flex:2;max-width:none}.rv-page .rv-bar{position:fixed;z-index:15;left:0;right:0;bottom:calc(var(--tab,0px) + env(safe-area-inset-bottom));max-width:640px;margin:0 auto;padding:10px 12px;background:#f6f8fa;border-top:1px solid #e3e8ef}.rv-page{padding-bottom:96px}" +
+    ".rv-btn.small{min-height:44px;padding:0 14px;font-size:15px;flex-shrink:0}.rv-btn.wide{display:block;width:100%;max-width:none;min-height:52px;margin-top:10px;font-size:16px}.rv-btn:disabled{opacity:.6}" +
+    ".rv-send{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:0 12px 12px;padding:12px 12px 12px 16px;border-radius:14px;background:#dcfce7;color:#14532d}.rv-send.on{background:#e0eff7;color:#0E2E47}.rv-send b{display:block;font-size:16px}.rv-send span{font-size:14px}.rv-send .rv-btn.go{flex:0 0 auto;max-width:none}.rv-fail{display:block;width:calc(100% - 24px);margin:0 12px 12px;min-height:44px;border:0;border-radius:12px;background:#fee2e2;color:#991b1b;font-family:inherit;font-weight:600;font-size:15px;cursor:pointer}" +
+    ".rv-nav{display:flex;gap:6px;margin:0 12px 12px}.rv-nav button{flex:1 1 auto;min-height:44px;padding:0 8px;white-space:nowrap;border:0;border-radius:12px;background:#e8eef3;color:#334155;font-family:inherit;font-weight:600;font-size:14px;cursor:pointer}" +
+    ".rv-done2{margin:0 12px 12px;background:#fff;border:1px solid #e5e9ef;border-radius:18px;padding:32px 20px 20px;text-align:center}.rv-done2>b{font-size:20px}.rv-tick{width:52px;height:52px;line-height:52px;margin:0 auto 12px;border-radius:50%;background:#dcfce7;color:#15803d;font-size:26px;font-weight:700}.rv-done2 .rv-btn:first-of-type{margin-top:18px}" +
+    ".rv-shade{position:fixed;inset:0;z-index:35;background:rgba(15,23,42,.45);display:flex;align-items:flex-end;justify-content:center}.rv-sheet{display:flex;flex-direction:column;width:100%;max-width:640px;max-height:88vh;background:#fff;border-radius:20px 20px 0 0;padding-bottom:env(safe-area-inset-bottom)}.rv-sheet header{position:static;background:none;color:#0f172a;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 18px 8px}.rv-sheet h2{margin:0;font-size:20px}.rv-body{overflow:auto;padding:4px 18px 22px;-webkit-overflow-scrolling:touch}@media(min-width:700px){.rv-shade{align-items:center}.rv-sheet{border-radius:20px}}" +
+    ".rv-hint{font-size:14px;color:#64748b;line-height:1.45;margin:8px 0}.rv-lh{font-size:15px;margin:20px 0 4px}.rv-lh:first-child{margin-top:0}.rv-lh span{color:#64748b}.rv-body .rv-row{padding:10px 0}.rv-jdtext .rv-jd{margin:0;border:0}.rv-jdtext .rv-jd summary{display:none}.rv-jdtext .rv-jd>div{max-height:none;padding:0;font-size:16px}" +
+    ".rv-skel{height:64px;margin:12px;border-radius:14px;background:#e8eef3;animation:rvsk 1.1s ease-in-out infinite alternate}.rv-skel.big{height:380px}@keyframes rvsk{to{opacity:.5}}@media(prefers-reduced-motion:reduce){.rv-skel{animation:none}}" +
     ".rv-empty{padding:28px 16px;text-align:center;color:#64748b}";
   var st = document.createElement("style"); st.textContent = css; document.head.appendChild(st);
 })();

@@ -3449,7 +3449,7 @@ async function dbGetSourcingReviewSummary() {
        WHERE s.overlap_status IS NOT NULL
      ) sc LEFT JOIN jobs j ON j.id = sc.job_id
      GROUP BY sc.job_id, j.title, j.client_name
-     HAVING COUNT(*) FILTER (WHERE COALESCE(sc.review_status,'pending')<>'skipped' AND COALESCE(sc.msg_status,'none') NOT IN ('approved','sent') AND NOT on_job) > 0
+     HAVING COUNT(*) FILTER (WHERE COALESCE(sc.review_status,'pending')<>'skipped' AND COALESCE(sc.msg_status,'none') NOT IN ('approved','queued','sending','failed','sent') AND NOT on_job) > 0
      ORDER BY MAX(sc.created_at) DESC`
   )).rows.map(function(r) { return { jobId: r.job_id, title: r.title || ("Job " + r.job_id), client: r.client_name || "", pending: Number(r.pending), approved: Number(r.approved) }; });
 }

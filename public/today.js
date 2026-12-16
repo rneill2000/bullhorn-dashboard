@@ -4,6 +4,7 @@
 (function () {
   var S = { drafts: {}, data: null, loading: false };
   var CSS = "" +
+    "#main .td-wrap{max-width:720px;margin:0 auto}.td-row{display:flex;align-items:center;gap:12px;margin:8px 12px;padding:12px 12px 12px 16px;border-radius:14px;background:#fff;box-shadow:0 1px 3px rgba(15,35,55,.12)}.td-row>div{flex:1;min-width:0}.td-row button{flex-shrink:0;min-height:48px;font:600 16px -apple-system,system-ui,sans-serif;padding:0 18px;border-radius:12px;border:0;background:#0b6b3a;color:#fff}.td-row button:disabled{opacity:.6}.td-row.send{background:#dcfce7}.td-sec{padding:18px 16px 2px;font-size:15px;font-weight:700;color:#334155}" +
     ".td-head{padding:16px 16px 4px;font-size:22px;font-weight:700}.td-sub{padding:0 16px 10px;color:#5b6b7a;font-size:14px}" +
     ".td-card{margin:10px 12px;padding:14px;border-radius:14px;background:#fff;box-shadow:0 1px 3px rgba(15,35,55,.12)}" +
     ".td-card.hot{border-left:5px solid #c2410c}.td-k{font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#5b6b7a;margin-bottom:6px}" +
@@ -44,6 +45,7 @@
       jobs: r[4].jobs || [],
       busy: r[5].jobs || [],
       pipes: r[6].jobs || [],
+      ready: (r[6].jobs || []).filter(function (p) { return p.ready > 0; }),
       tasks: r[7].tasks || [],
       notes: (r[8].notes || []).filter(function (x) { return x.kind === "screen"; }).slice(0, 5),
     };
@@ -82,7 +84,7 @@
     var m = document.getElementById("main"); if (!m || window.tab !== "home") return;
     var d = S.data;
     if (!d) { m.innerHTML = '<div class="td-done">Loading…</div>'; return; }
-    var n = d.tasks.length + d.calls.length + d.replies.filter(function (t) { return !(S.drafts[t.id] && S.drafts[t.id].sent); }).length + d.lists.length + d.asks.length;
+    var n = d.tasks.length + d.calls.length + d.replies.filter(function (t) { return !(S.drafts[t.id] && S.drafts[t.id].sent); }).length + d.lists.length + d.asks.length + d.ready.length;
     var h = '<div class="td-head">' + (n ? n + (n === 1 ? " thing needs you" : " things need you") : "You're clear") + '</div>';
     h += '<div class="td-sub">' + (d.working.length ? "Bella is working on " + d.working.length + (d.working.length === 1 ? " task" : " tasks") + "." : "Tell Bella what to work on below.") + '</div>';
     if (d.busy.length) {
@@ -103,6 +105,9 @@
       h += '<div class="td-card hot"><div class="td-k">Urgent call · first tap takes it</div><div class="td-name">' + e(c.name) + '</div><div class="td-meta">#' + e(c.job_id) + (c.why ? " · " + e(c.why) : "") + '</div>' +
         '<div class="td-btns"><a class="call" href="/reply-bot/claim/' + c.id + '">I\'ll call</a></div></div>';
     });
+    d.ready.forEach(function (p) {
+      h += '<div class="td-row send"><div><div class="td-name">' + p.ready + (p.ready === 1 ? " message" : " messages") + ' ready to send</div><div class="td-meta">' + e(p.title || "") + '</div></div><button onclick="TD.sendAll(' + p.job_id + ',this)">Send now</button></div>';
+    });
     d.replies.forEach(function (t) { h += replyCard(t); });
     var KIND = { email: "Email · Grok sends from your Anura Outlook", text: "Text · Grok sends from your number", schedule: "Book a call · Grok puts it on the calendar", nudge: "Follow-up · Bella bumps everyone who hasn't replied" };
     d.tasks.forEach(function (t) {
@@ -114,9 +119,9 @@
     d.notes.forEach(function (x) {
       h += '<div class="td-card"><div class="td-k">Screen notes · from CoRecruit</div><div class="td-name">' + e(x.name || x.email || "") + '</div><div class="td-quote" style="white-space:pre-wrap">' + e(String(x.text || "").slice(0, 700)) + '</div>' + (x.url ? '<div class="td-meta"><a href="' + e(x.url) + '" target="_blank" rel="noopener">Open the call ↗</a></div>' : "") + '</div>';
     });
+    if (d.lists.length) h += '<div class="td-sec">People to review</div>';
     d.lists.forEach(function (j) {
-      h += '<div class="td-card"><div class="td-k">Review list</div><div class="td-name">' + e(j.title) + '</div><div class="td-meta">' + e(j.client || "") + '</div>' +
-        '<div class="td-quote"><b>' + j.pending + '</b> new ' + (j.pending === 1 ? "person" : "people") + ' to approve or skip</div><div class="td-btns"><button class="go" onclick="openReview(' + j.jobId + ')">Review</button></div></div>';
+      h += '<div class="td-row"><div><div class="td-name">' + e(j.title) + '</div><div class="td-meta">' + e(j.client || "") + '</div></div><button onclick="openReview(' + j.jobId + ')">Review ' + j.pending + '</button></div>';
     });
     d.asks.forEach(function (a) {
       h += '<div class="td-card"><div class="td-k">Bella has a question</div><div class="td-quote">' + e((a.note || "").replace(/^Needs you:\s*/, "")) + '</div>' +
@@ -134,7 +139,7 @@
       h += '</div>';
     }
     if (d.pipes.length) {
-      h += '<div class="td-card"><div class="td-k">Bella\'s pipelines</div>';
+      h += '<div class="td-card"><div class="td-k">All of Bella\'s jobs</div>';
       d.pipes.forEach(function (p) {
         var bits = [];
         if (p.to_review) bits.push("<b>" + p.to_review + "</b> to review");
@@ -148,7 +153,7 @@
     if (!n && !d.jobs.length) h += '<div class="td-done">Nothing waiting on you. Bella will ping you when someone replies.</div>';
     h += '<div class="td-ask"><input id="td-ask" placeholder="Tell Bella… e.g. find HB analysts for #458" onkeydown="if(event.key===\'Enter\')TD.ask()"><button onclick="TD.ask()">Send</button></div>';
     var keep = {}; d.replies.forEach(function (t) { var el = document.getElementById("td-t-" + t.id); if (el) keep[t.id] = el.value; });
-    m.innerHTML = h;
+    m.innerHTML = '<div class="td-wrap">' + h + "</div>";
     Object.keys(keep).forEach(function (id) { var el = document.getElementById("td-t-" + id); if (el) el.value = keep[id]; });
   }
 
@@ -194,6 +199,11 @@
       apiFetch("reply-desk/" + id + "/close", { method: "POST", body: { closed: true } }).then(function () {
         S.data.replies = S.data.replies.filter(function (t) { return t.id !== id; }); paint();
       });
+    },
+    sendAll: function (jobId, btn) {
+      btn.disabled = true; btn.textContent = "Starting…";
+      apiFetch("sourcing/" + jobId + "/send", { method: "POST", body: {} }).then(function (r) { if (window.showToast) showToast(r.queued ? "Sending " + r.queued + ", spaced out" : "Nothing left to send"); return load().then(paint); })
+        .catch(function (err) { btn.disabled = false; btn.textContent = "Send now"; if (window.showToast) showToast(err.message.replace(/^API \d+: /, ""), "error"); });
     },
     toggleJobs: function () { S.allJobs = !S.allJobs; paint(); },
     start: function (id, btn) {

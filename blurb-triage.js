@@ -94,4 +94,4 @@ async function triage(people, job, ask, onBatch) {
   return { open: open, skipped: skipped, unjudged: unjudged };
 }
 
-module.exports = { OURS: OURS, id: id, nameKey: nameKey, blurbText: blurbText, currentRoles: currentRoles, rulesOut: rulesOut, triage: triage };
+module.exports = { OURS: OURS, name: name, id: id, nameKey: nameKey, blurbText: blurbText, currentRoles: currentRoles, rulesOut: rulesOut, triage: triage };
