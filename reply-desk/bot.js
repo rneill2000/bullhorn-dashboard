@@ -14,6 +14,7 @@
 // draft; default), "auto" (send routine replies). Flip to auto only after a day of drafts.
 
 const store = require("./store");
+const pull = require("./pull");
 const clientMatch = require("../client-match");
 const sourcingRules = require("../sourcing-rules");
 
@@ -438,8 +439,9 @@ module.exports = function registerReplyBot(app, deps) {
 
   async function handle(ev) {
     const chatId = ev.chatId;
-    if (!chatId || inflight.has(chatId)) return;
+    if (!chatId || inflight.has(chatId)) return false;
     inflight.add(chatId);
+    let ok = true;
     try {
       await ready();
       let ctx = await context(chatId, ev);
@@ -451,6 +453,10 @@ module.exports = function registerReplyBot(app, deps) {
       if (seen && lastAny.when) return;
       const lastThem = ctx.messages.filter(function (m) { return !m.fromUs; }).pop();
       const candidateText = ctx.messages.slice(-4).filter(function (m) { return !m.fromUs; }).map(function (m) { return m.text; }).join("\n");
+      // Close the loop on the review list: they answered.
+      const who = cleanName(ctx.name).split(/\s+/);
+      await db.query("UPDATE sourcing_candidates SET msg_replied_at=COALESCE(msg_replied_at,NOW()), stage=CASE WHEN stage IN ('identified','reached_out') THEN 'talking' ELSE stage END, updated_at=NOW() WHERE msg_status='sent' AND (msg_chat_id=$1 OR (LOWER(SPLIT_PART(TRIM(first_name),' ',1))=LOWER($2) AND LOWER(SPLIT_PART(TRIM(last_name),',',1)) LIKE LOWER($3) || '%' AND LENGTH($3) > 1 AND msg_sent_at > NOW() - INTERVAL '60 days'))",
+        [chatId, who[0] || "", who[who.length - 1] || ""]).catch(function (e) { console.error("[ReplyBot] mark replied: " + e.message); });
       // Personal inbox: only candidate conversations come into the tool.
       const box = inboxOf(chatId);
       const clientsEarly = deps.getClients ? await deps.getClients().catch(function () { return []; }) : [];
@@ -466,7 +472,7 @@ module.exports = function registerReplyBot(app, deps) {
       await store.upsertThread(db, { source: box === "recruiter" ? "recruiter" : "linkedin",
         threadId: chatId, name: ctx.name,
         messages: ctx.messages.map(function (m) { return { sender: m.fromUs ? OWNER_NAME : ctx.name, text: m.text, when: m.when }; }) },
-        { ownerName: OWNER_NAME, autoReplyOn: MODE() === "auto" }).catch(function () {});
+        { ownerName: OWNER_NAME, autoReplyOn: MODE() === "auto", stayClosed: /^Rachel marked not a target/.test(ctx.excluded || "") });
       const clients = deps.getClients ? await deps.getClients().catch(function () { return []; }) : [];
       const t0 = Date.now();
       ctx.clients = clients.map(function (c) { return c.name || c; });
@@ -519,10 +525,23 @@ module.exports = function registerReplyBot(app, deps) {
           "Why you: " + d.why.join("; ") + "\n\nBella's draft:\n" + (ai.reply || "(none)") + "\n\nReply Desk: " + base + "/m#replies");
       }
     } catch (e) {
+      ok = false;
       console.error("[ReplyBot] " + e.message);
-      notifyRachel("Bella: reply bot error", "Chat " + chatId + ": " + e.message).catch(function () {});
+      if (!blocked(e)) notifyRachel("Bella: reply bot error", "Chat " + chatId + ": " + e.message).catch(function () {}); // at a limit, the next look picks it up
     } finally { inflight.delete(chatId); }
+    return ok;
   }
+
+  pull.current = pull.create({
+    list: async function (inbox) { await ready(); return items(await uni("/" + UNI_ACC() + "/inboxes/" + inbox + "/chats?limit=50")); },
+    norm: normMsg, explain: unipileApi.explain,
+    seen: { get: async function (id) { const r = await db.getOne("SELECT stamp FROM reply_desk_seen WHERE chat_id=$1", [id]); return r && r.stamp; },
+      set: function (id, s) { return db.query("INSERT INTO reply_desk_seen (chat_id, stamp) VALUES ($1,$2) ON CONFLICT (chat_id) DO UPDATE SET stamp=EXCLUDED.stamp", [id, s]); } },
+    ours: function (c, m) { return db.query("UPDATE reply_desk_threads SET last_sender=$2, last_text=$3, last_at=COALESCE($4::timestamptz,NOW()), column_key=CASE WHEN column_key='needs_you' THEN 'waiting' ELSE column_key END, updated_at=NOW() WHERE thread_id=$1", [c.id, OWNER_NAME, String(m.text || "").slice(0, 500), m.when || null]); },
+    theirs: function (c) { return handle({ chatId: c.id, senderName: c.name || c.title || null, receivedAt: new Date().toISOString() }); },
+    saveTime: function (t) { return db.query("INSERT INTO reply_desk_looks (id, looked_at) VALUES (1,$1) ON CONFLICT (id) DO UPDATE SET looked_at=EXCLUDED.looked_at", [t]); },
+  });
+  setInterval(function () { if (db.ready && uniOn() && MODE() !== "off" && pull.current.due()) pull.current.run().catch(function (e) { console.error("[Inbox] " + e.message); }); }, 60000).unref();
 
   // Public. Safe without a shared secret: we never trust the payload, only the chat id,
   // and re-read the thread from Unipile with our own key before doing anything.

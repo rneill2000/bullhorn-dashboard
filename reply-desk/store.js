@@ -36,6 +36,8 @@ async function ensureSchema(db) {
       text TEXT NOT NULL,
       UNIQUE (thread_pk, sender, when_raw, text)
     )`);
+  await db.query(`CREATE TABLE IF NOT EXISTS reply_desk_looks (id INTEGER PRIMARY KEY DEFAULT 1, looked_at TIMESTAMPTZ NOT NULL)`);
+  await db.query(`CREATE TABLE IF NOT EXISTS reply_desk_seen (chat_id TEXT PRIMARY KEY, stamp TEXT NOT NULL)`);
   await db.query(`CREATE INDEX IF NOT EXISTS idx_reply_desk_column ON reply_desk_threads(column_key, last_at DESC)`);
 }
 
@@ -72,8 +74,10 @@ async function upsertThread(db, t, opts) {
   const rel = classify.relationship(match);
   const msgs = (t.messages || []).filter(function (m) { return m.text; });
   const last = msgs[msgs.length - 1] || {};
-  const existing = await db.query(`SELECT id, closed FROM reply_desk_threads WHERE source=$1 AND thread_id=$2`, [t.source, t.threadId]);
-  const closed = existing.rows[0] ? existing.rows[0].closed : false;
+  const existing = await db.query(`SELECT id, closed, last_text FROM reply_desk_threads WHERE source=$1 AND thread_id=$2`, [t.source, t.threadId]);
+  // Closed means "done for now": when they write again, it comes back. (Same last message seen twice isn't writing again.)
+  const was = existing.rows[0], theirs = !!last.sender && last.sender.indexOf(ownerName) !== 0;
+  const closed = !!(was && was.closed) && !(theirs && !opts.stayClosed && (last.text || "").slice(0, 500) !== (was.last_text || ""));
   const facts = { relationship: rel, messages: msgs, lastSender: last.sender, ownerName: ownerName, closed: closed, autoReplyOn: !!opts.autoReplyOn };
   const column = classify.columnFor(facts);
   if (column === null) {
@@ -85,15 +89,15 @@ async function upsertThread(db, t, opts) {
 
   const row = await db.query(`
     INSERT INTO reply_desk_threads (source, thread_id, name, name_key, candidate_id, contact_id, relationship,
-      last_sender, last_at, last_text, column_key, reason, updated_at)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW())
+      last_sender, last_at, last_text, column_key, reason, closed, updated_at)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NOW())
     ON CONFLICT (source, thread_id) DO UPDATE SET
       name=EXCLUDED.name, name_key=EXCLUDED.name_key, candidate_id=EXCLUDED.candidate_id, contact_id=EXCLUDED.contact_id,
       relationship=EXCLUDED.relationship, last_sender=EXCLUDED.last_sender, last_at=EXCLUDED.last_at,
-      last_text=EXCLUDED.last_text, column_key=EXCLUDED.column_key, reason=EXCLUDED.reason, updated_at=NOW()
+      last_text=EXCLUDED.last_text, column_key=EXCLUDED.column_key, reason=EXCLUDED.reason, closed=$13, updated_at=NOW()
     RETURNING id`,
     [t.source, t.threadId, t.name, nameKey, match.candidateId || null, match.contactId || null, rel,
-      last.sender || null, last.when || null, (last.text || "").slice(0, 500), column, reason]);
+      last.sender || null, last.when || null, (last.text || "").slice(0, 500), column, reason, closed]);
   const pk = row.rows[0].id;
   for (const m of msgs) {
     await db.query(
@@ -127,7 +131,8 @@ async function setClosed(db, id, closed, ownerName) {
 }
 
 async function lastChecked(db) {
-  const r = await db.query(`SELECT MAX(updated_at) AS t FROM reply_desk_threads`);
+  // When we last looked at LinkedIn, not when a conversation last changed.
+  const r = await db.query(`SELECT MAX(looked_at) AS t FROM reply_desk_looks`);
   return r.rows[0] && r.rows[0].t;
 }
 
