@@ -19,3 +19,9 @@ test("K64 a public posting that differs is called out; the same one isn't repeat
   assert.doesNotMatch(RV.jobDescription({ description: "<p>Same</p>", publicDescription: "Same" }), /different/);
   assert.equal(RV.jobDescription({}), "");
 });
+
+test("K65 drafts appear without a refresh, and never replace what Rachel has", () => {
+  const rows = [{ id: 1, reviewStatus: "approved", msgStatus: "none" }, { id: 2, reviewStatus: "approved", msgStatus: "drafted", msgDraft: "her edit" }, { id: 3, reviewStatus: "pending" }];
+  const n = RV.takeDrafts(rows, [{ id: 1, msgDraft: "new", msgStatus: "drafted" }, { id: 2, msgDraft: "old", msgStatus: "drafted" }, { id: 3, msgDraft: "x" }]);
+  assert.equal(n, 1); assert.equal(rows[0].msgDraft, "new"); assert.equal(rows[1].msgDraft, "her edit"); assert.equal(rows[2].msgDraft, undefined);
+});

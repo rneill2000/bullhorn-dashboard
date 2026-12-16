@@ -321,6 +321,7 @@ replyDesk(app, { db: db });
 require("./grade-study")(app, { db: db });
 grokKey(app, { db: db });
 require("./auto-start")(app, { db: db });
+var messageWriter = require("./message-writer").register(app, { db: db });
 require("./sourcing-engine")(app, { db: db, getClients: function () { return db.getCurrentClients(); } });
 var agentQueue = require("./agent-queue");
 agentQueue(app, { db: db });
@@ -6650,6 +6651,10 @@ app.put("/api/sourcing/:id", async (req, res) => {
     var result = await db.updateSourcingCandidate(id, body);
     if (!result) return res.status(404).json({ error: "Not found" });
     console.log("[Sourcing] Updated", id);
+    if (body.reviewStatus === "approved") {
+      // Write the first message right away, in the background. It waits for Rachel's OK.
+      db.getOne("SELECT job_id FROM sourcing_candidates WHERE id=$1", [id]).then(function (r) { if (r) return messageWriter.approved(r.job_id, id); }).catch(function (e) { console.error("[Messages] " + e.message); });
+    }
     res.json({ success: true });
   } catch (e) {
     console.error("[Sourcing] Update error:", e.message);
