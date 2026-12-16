@@ -1027,7 +1027,48 @@ test("Card routes (Postgres)", { skip: DB_URL ? false : "set CARD_TEST_DATABASE_
       assert.equal((await get("https://www.client.example/old.png", rec)).status, 400, "a redirect to a private address");
       r = await get("https://www.client.example/page.html", rec);
       assert.equal(r.status, 400);
-      assert.match(r.json.error, /isn't a PNG, JPG or WebP/);
+      assert.match(r.json.error, /Couldn't find a logo there/);
+    });
+
+    await t.test("K38b a client's logo comes from their own website by itself, and never over a person's choice", async function () {
+      const rec = { "x-test-user": "ben@anuraconnect.com" };
+      const logo = '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="80"><rect width="300" height="80" fill="#a41e35"/></svg>';
+      const page = function (title) { return '<html><head><title>' + title + '</title></head><body><header><a href="/"><img class="site-logo" src="/logo.svg" alt="logo"></a></header></body></html>'; };
+      const reply = function (body) { return { ok: true, status: 200, headers: { get: function () { return null; } }, arrayBuffer: async function () { return Buffer.from(body); } }; };
+      await h.db.query("INSERT INTO clients (id, name) VALUES (970, 'Client Example Health'), (971, 'Other Place Health'), (972, 'No Emails Health')");
+      await h.db.query("INSERT INTO client_contacts (id, name, email, client_id, is_deleted) VALUES (970, 'A', 'a@client.example', 970, false), (971, 'B', 'b@client.example', 971, false), (972, 'C', 'c@gmail.com', 972, false)");
+      h.net.handler = async function (url) {
+        if (url === "https://www.client.example/") return reply(page("Home | Client Example Health"));
+        if (url === "https://www.client.example/logo.svg") return reply(logo);
+        throw new Error("unexpected " + url);
+      };
+      const find = async function (id) { return (await req(h.port, "POST", "/api/cards/systems/" + id + "/logo/find", { headers: rec })).json; };
+      const settings = async function (id) { return (await req(h.port, "GET", "/api/cards/systems/" + id, { headers: rec })).json.settings; };
+      assert.equal((await settings(970)).findLogo, true);
+      assert.deepEqual(await find(970), { found: true, source: "client.example", accent: "#a41e35" });
+      let st = await settings(970);
+      assert.deepEqual([st.hasLogo, st.accent, st.logoSource, st.findLogo], [true, "#a41e35", "client.example", false]);
+      const other = await find(971);
+      assert.deepEqual([other.found, other.maybe], [false, "client.example"], "a site that isn't clearly theirs is offered, not used");
+      assert.equal((await settings(971)).hasLogo, false);
+      assert.match((await find(972)).message, /work email/);
+
+      const pasted = await req(h.port, "GET", "/api/cards/logo-fetch?client=971&url=www.client.example", { headers: rec });
+      assert.equal(pasted.status, 200, pasted.text);
+      assert.equal(pasted.headers["content-type"], "image/png", "a recruiter can type the website");
+
+      await req(h.port, "DELETE", "/api/cards/systems/970/logo", { headers: rec });
+      await h.db.query("UPDATE card_logo_finds SET tried_at = now() - interval '90 days'");
+      await h.db.query("INSERT INTO jobs (id, title, is_open, is_deleted, client_id) VALUES (970, 'X', true, false, 970), (971, 'Y', true, false, 971)");
+      assert.equal((await settings(970)).findLogo, false);
+      h.net.calls.length = 0;
+      await h.api._logoSweep();
+      assert.equal((await settings(970)).hasLogo, false, "removed on purpose stays removed");
+      assert.ok(h.net.calls.length > 0, "the sweep retries others");
+      const up = Buffer.alloc(16); Buffer.from([0x89, 0x50, 0x4e, 0x47]).copy(up);
+      await req(h.port, "POST", "/api/cards/systems/970/logo", { headers: rec, raw: up, type: "image/png" });
+      assert.deepEqual(await find(970), { found: true });
+      assert.equal((await settings(970)).logoSource, "", "a person's upload is kept");
     });
 
     await t.test("K39 a demo in a client's branding: their name, logo and color, made-up candidates, nothing real", async function () {
@@ -1346,7 +1387,7 @@ test("K19 server: Card paths are public, the recruiter page is not", function ()
   const m = src.match(/const PUBLIC_PREFIX = (\[[^\]]*\])/);
   const prefixes = JSON.parse(m[1]);
   ["/card/", "/card-edit/", "/api/card-public/", "/api/card-edit/", "/h/", "/api/hs-public/"].forEach(function (p) { assert.ok(prefixes.indexOf(p) >= 0, p); });
-  ["/cards", "/cards/preview/12", "/api/cards/preview/12", "/cards/system/900/preview", "/api/cards/systems/900", "/api/cards/systems/900/view", "/api/cards/overview", "/api/cards/candidate/1/approve", "/api/cards/links/1/content"].forEach(function (p) {
+  ["/cards", "/cards/preview/12", "/api/cards/preview/12", "/cards/system/900/preview", "/api/cards/systems/900", "/api/cards/systems/900/view", "/api/cards/systems/900/logo/find", "/api/cards/logo-fetch", "/api/cards/overview", "/api/cards/candidate/1/approve", "/api/cards/links/1/content"].forEach(function (p) {
     assert.ok(!prefixes.some(function (x) { return p.startsWith(x); }), p + " must stay behind login");
   });
   // The real gate: plain demo is team-only, demo links are public, dot-segment tricks never are.

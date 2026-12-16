@@ -521,9 +521,9 @@ header a{display:inline-flex;align-items:center;min-height:32px}
         '<a class="btn primary" href="/cards/system/' + id + '/preview" target="_blank" rel="noopener">Preview as client</a></div>';
       h += '<h3>Branding</h3><div class="grid2"><div>' +
         '<div class="fieldbox"><label>Logo</label><input type="file" id="sysLogo" accept="image/png,image/jpeg,image/webp" style="display:none">' +
-        '<div class="row"><button class="btn" id="sysLogoBtn">' + (st.hasLogo ? "Replace logo" : "Upload logo") + '</button>' + (st.hasLogo ? '<button class="btn danger" id="sysLogoRm">Remove</button>' : '') + '</div>' +
-        '<div class="row" style="margin-top:8px"><label for="sysLogoUrl" class="sr-only">Logo link</label><input type="url" id="sysLogoUrl" placeholder="Or paste a link to their logo image" style="flex:1;min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:8px;font:inherit;font-size:14px;min-height:36px"><button class="btn" id="sysLogoUrlBtn">Use link</button></div>' +
-        '<div class="muted" style="margin-top:6px">PNG with a transparent background looks best. We pick the brand color from it.</div></div>' +
+        '<div class="row"><button class="btn" id="sysLogoBtn">' + (st.hasLogo ? "Replace logo" : "Upload logo") + '</button>' + (st.hasLogo ? '' : '<button class="btn" id="sysLogoFind">Find it for me</button>') + (st.hasLogo ? '<button class="btn danger" id="sysLogoRm">Remove</button>' : '') + '</div>' +
+        '<div class="row" style="margin-top:8px"><label for="sysLogoUrl" class="sr-only">Their website or a link to their logo</label><input type="text" inputmode="url" autocapitalize="none" spellcheck="false" id="sysLogoUrl" placeholder="Or type their website, like templehealth.org" style="flex:1;min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:8px;font:inherit;font-size:14px;min-height:36px"><button class="btn" id="sysLogoUrlBtn">Get logo</button></div>' +
+        '<div class="muted" id="sysLogoNote" role="status" style="margin-top:6px">' + (st.logoSource ? "Pulled from " + esc(st.logoSource) + ". Wrong one? Replace or remove it." : "We pick the brand color from the logo.") + '</div></div>' +
         '<div class="fieldbox"><label for="sysColor">Accent color</label><div class="swatch"><input type="color" id="sysColor" value="' + esc(st.accent || "#53A2BE") + '"><span class="muted" id="sysColorHex">' + esc(st.accent || "Anura blue (default)") + '</span></div></div>' +
         '</div><div>' +
         '<div class="fieldbox"><label for="sysName">Name on the page</label><input type="text" id="sysName" maxlength="120" value="' + esc(st.displayName) + '" placeholder="' + esc(d.client.name) + '"></div>' +
@@ -583,11 +583,29 @@ header a{display:inline-flex;align-items:center;min-height:32px}
       $("sysLogoUrlBtn").onclick = function () {
         var u = $("sysLogoUrl").value.trim(); if (!u) { $("sysLogoUrl").focus(); return; }
         var btn = this; btn.disabled = true; btn.textContent = "Getting it…";
-        fetch("/api/cards/logo-fetch?url=" + encodeURIComponent(u)).then(function (r) {
+        fetch("/api/cards/logo-fetch?client=" + id + "&url=" + encodeURIComponent(u)).then(function (r) {
           if (!r.ok) return r.json().then(function (b) { throw new Error(b.error || "Couldn't get that image."); });
           return r.blob();
-        }).then(saveLogo).catch(function (e) { toast(e.message); }).then(function () { btn.disabled = false; btn.textContent = "Use link"; });
+        }).then(saveLogo).catch(function (e) { toast(e.message); }).then(function () { btn.disabled = false; btn.textContent = "Get logo"; });
       };
+      // No logo yet: look on the client's own website. Reload the form only if nobody has started editing it.
+      var edited = false, detail = $("detail"), findBtn = $("sysLogoFind"), note = $("sysLogoNote");
+      ["input", "change"].forEach(function (ev) { detail.addEventListener(ev, function () { edited = true; }, { once: true }); });
+      function findLogo() {
+        findBtn.disabled = true; note.textContent = "Looking for their logo…";
+        call("POST", "/api/cards/systems/" + id + "/logo/find").then(function (r) {
+          if (!document.body.contains(findBtn)) return; // they've moved on to something else
+          if (r.found) {
+            if (!edited) return openSystem(id);
+            if (r.accent && !st.accent && !$("sysColor").dataset.touched) { st.accent = r.accent; $("sysColor").value = r.accent; $("sysColorHex").textContent = r.accent + " (from the logo)"; }
+            note.textContent = "Logo added" + (r.source ? " from " + r.source : "") + ". Save your changes to see it.";
+            return;
+          }
+          findBtn.disabled = false; note.textContent = r.message;
+          if (r.maybe && !$("sysLogoUrl").value) $("sysLogoUrl").value = r.maybe;
+        }).catch(function (e) { findBtn.disabled = false; note.textContent = errorText(e); });
+      }
+      if (findBtn) { findBtn.onclick = findLogo; if (st.findLogo) findLogo(); }
       if ($("sysLogoRm")) $("sysLogoRm").onclick = function () { call("DELETE", "/api/cards/systems/" + id + "/logo").then(function () { toast("Logo removed"); openSystem(id); }); };
       $("mgrAdd").onchange = function () {
         var cid = this.value; if (!cid) return;
