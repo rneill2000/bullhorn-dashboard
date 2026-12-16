@@ -92,7 +92,7 @@ module.exports = function registerAgentQueue(app, deps) {
         tasksAwaitingApproval: (await q("SELECT COUNT(*)::int n FROM agent_tasks WHERE status='awaiting'")).n || 0,
         doneLast24h: (await q("SELECT COUNT(*)::int n FROM agent_tasks WHERE status='done' AND done_at > NOW() - INTERVAL '24 hours'")).n || 0,
         newScreenNotes: (await q("SELECT COUNT(*)::int n FROM candidate_notes WHERE kind='screen' AND created_at > NOW() - INTERVAL '24 hours'")).n || 0,
-        listsToReview: await db.getAll("SELECT sc.job_id, j.title, COUNT(*)::int n FROM sourcing_candidates sc LEFT JOIN jobs j ON j.id=sc.job_id WHERE COALESCE(sc.review_status,'pending')='pending' GROUP BY 1,2 HAVING COUNT(*) > 0 ORDER BY 3 DESC LIMIT 5").catch(function () { return []; }),
+        listsToReview: await db.getAll("SELECT sc.job_id, j.title, COUNT(*)::int n FROM sourcing_candidates sc LEFT JOIN jobs j ON j.id=sc.job_id WHERE COALESCE(sc.review_status,'pending')='pending' AND sc.created_at > NOW() - INTERVAL '14 days' GROUP BY 1,2 HAVING COUNT(*) > 0 ORDER BY 3 DESC LIMIT 5").catch(function () { return []; }),
       };
     }));
   });

@@ -223,7 +223,7 @@ module.exports = function registerSourcingEngine(app, deps) {
         " COUNT(*) FILTER (WHERE sc.msg_status='sent')::int AS messaged," +
         " COUNT(*) FILTER (WHERE sc.msg_replied_at IS NOT NULL OR sc.stage IN ('talking','screened','submitted'))::int AS replied," +
         " MAX(sc.created_at) AS last_added" +
-        " FROM sourcing_candidates sc LEFT JOIN jobs j ON j.id = sc.job_id GROUP BY sc.job_id, j.title, j.client_name ORDER BY MAX(sc.created_at) DESC NULLS LAST LIMIT 30");
+        " FROM sourcing_candidates sc LEFT JOIN jobs j ON j.id = sc.job_id GROUP BY sc.job_id, j.title, j.client_name HAVING MAX(sc.created_at) > NOW() - INTERVAL '30 days' ORDER BY MAX(sc.created_at) DESC NULLS LAST LIMIT 30");
       res.json({ jobs: rows });
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
