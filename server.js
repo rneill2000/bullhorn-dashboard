@@ -321,6 +321,7 @@ replyDesk(app, { db: db });
 require("./grade-study")(app, { db: db });
 grokKey(app, { db: db });
 require("./auto-start")(app, { db: db });
+require("./sourcing-engine")(app, { db: db, getClients: function () { return db.getCurrentClients(); } });
 replyBot(app, { db: db, getUser: getUser, getClients: function () { return db.getCurrentClients(); } });
 app.use(express.static(path.join(__dirname, "public")));
 
