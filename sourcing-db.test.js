@@ -91,6 +91,8 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     const eve = () => rd.upsertThread(db, { source: "linkedin", threadId: "CLASSIC_Eve", name: "Eve Newby, PMP", messages: talk }, { ownerName: "Rachel Neill", recruiting: true });
     await eve(); await eve(); await rd.addOurs(db, "CLASSIC_Eve", "Rachel Neill", "Great, talk soon", ago(59));
     assert.equal((await q("SELECT COUNT(*)::int n FROM reply_desk_messages")).rows[0].n, 3, "seen twice, kept once");
+    await q("CREATE TABLE IF NOT EXISTS reply_bot_log (chat_id TEXT, draft TEXT, action TEXT, created_at TIMESTAMPTZ DEFAULT NOW())");
+    await q("INSERT INTO reply_bot_log (chat_id,draft,action,created_at) VALUES ('CLASSIC_Eve','Do you have a resume?','sent_by_rachel',$1),('CLASSIC_Eve','Great, talk soon','sent_by_rachel',$1),('CLASSIC_Eve','never sent','drafted',$1)", [ago(30)]);
     const wrote = []; let nextId = 5000;
     const bl = require("./bullhorn-log").register(null, { db, noTimer: true, sleep: async () => {},
       read: async (p, o) => /\/notes$/.test(p) ? { data: /\/77\//.test(p) ? [{ id: 900, action: "LinkedIn Note", dateAdded: Date.now() - 3 * 36e5, commentingPerson: { id: 7 } }] : [] } : /^entity/.test(p) ? { data: { id: 5000, email: "", phone: "", mobile: "" } } : { data: /Twin/i.test(o.query) && /Candidate/.test(p) ? [{ id: 44, firstName: "Gus", lastName: "Twin", occupation: "Chef" }] : [] },
@@ -103,7 +105,7 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     const eveRec = wrote.find(w => w[1] === "entity/Candidate" && w[2].firstName === "Eve")[2]; assert.deepEqual([eveRec.email, eveRec.mobile], ["eve@x.co", "608-555-0101"]);
     const eveId = (await db.getOne("SELECT candidate_id FROM sourcing_candidates WHERE first_name='Eve'")).candidate_id, eveNotes = wrote.filter(w => w[1] === "entity/Note" && w[2].personReference.id === eveId).map(w => w[2]);
     assert.equal(eveNotes.length, 2); assert.match(eveNotes[0].comments, /Rachel messaged them on LinkedIn about #328[\s\S]*who do you know/); assert.equal(eveNotes[0].commentingPerson.id, 12);
-    assert.match(eveNotes[1].comments, /Eve, [\s\S]*I'm interested[\s\S]*Rachel, [\s\S]*Great, talk soon/); assert.doesNotMatch(eveNotes[1].comments, /who do you know/);
+    assert.match(eveNotes[1].comments, /Eve, [\s\S]*I'm interested[\s\S]*Rachel, [\s\S]*Great, talk soon[\s\S]*Do you have a resume/); assert.doesNotMatch(eveNotes[1].comments, /who do you know|never sent/);
     assert.ok(wrote.some(w => /\/jobOrders\/328$/.test(w[1])));
     const n1 = wrote.length; await bl.run({ limit: 50 }); assert.equal(wrote.length, n1, "nothing is written twice, not even the one that may have gone in");
     assert.deepEqual((await bl.asks()).map(x => [x.name, (x.choices[0] || {}).id]).sort(), [["Gus Twin", 44], ["Kim S.", undefined]]);

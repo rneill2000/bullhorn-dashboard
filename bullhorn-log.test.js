@@ -21,3 +21,9 @@ test("K89 the right record by LinkedIn link, email or employer; a bare name is a
   assert.deepEqual(b.settle(p, [], [{ id: 3, firstName: "Ann", lastName: "Lee", clientCorporation: { name: "Acme Health" } }]), { contact: 3 });
   assert.deepEqual(b.settle(p, [], [{ id: 3, firstName: "Ann", lastName: "Lee", clientCorporation: { name: "Elsewhere" } }]), {});
 });
+
+test("K89 a hidden last name is read from the LinkedIn address only when it fits the initial", () => {
+  const f = (a, l, u) => b.shown({ first_name: a, last_name: l, url: "https://www.linkedin.com/in/" + u }).last_name;
+  assert.deepEqual([f("Jessica", "S.", "jessicasinke81"), f("Reena", "J.", "reenajogi"), f("Vanja", "M.", "vanjamedlin123"), f("Ann", "L.", "ann-lee-5b2c881a")], ["Sinke", "Jogi", "Medlin", "Lee"]);
+  assert.deepEqual([f("Lynn", "S.", "lynn-s-318a006"), f("Elvina", "M.", "elvina-m-4b4b47191"), f("Tej", "E", "tej-e-815735166"), f("Amy", "K.", "amyrose22"), f("Kate", "Grimm", "katelgrimm")], ["S.", "M.", "E", "K.", "Grimm"]);
+});

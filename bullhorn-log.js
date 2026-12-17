@@ -65,6 +65,14 @@ const contactOf = function (texts) {
 /** Refused outright = safe to try again. Anything else (timeout, dropped line) may have gone in. */
 const refused = function (e) { return /error \(4\d\d\)/.test(String(e && e.message)); };
 
+/** "Jessica S." at /in/jessicasinke81 is Jessica Sinke: LinkedIn hides the name but not the address. */
+function shown(p) {
+  const first = squash(p.first_name).split(" ")[0], ln = String(p.last_name || "").replace(/[^a-z]/gi, ""), s = slug(p.url).replace(/-[0-9a-f]*\d[0-9a-f]*$/, "").replace(/\d+$/, "").replace(/-/g, "");
+  if (ln.length !== 1 || s.indexOf(first) !== 0) return p;
+  const rest = s.slice(first.length); if (rest.length < 3 || rest[0] !== ln.toLowerCase()) return p;
+  return Object.assign({}, p, { last_name: rest[0].toUpperCase() + rest.slice(1) });
+}
+
 function register(app, deps) {
   const db = deps.db, read = deps.read, write = deps.write, sleep = deps.sleep || function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
   let ready = null, busy = false, last = null;
@@ -79,8 +87,11 @@ function register(app, deps) {
   const mark = function (key, state, o) { o = o || {}; return db.query("INSERT INTO bh_log (key,state,person_id,note_id,why,data,at) VALUES ($1,$2,$3,$4,$5,$6,NOW()) ON CONFLICT (key) DO UPDATE SET state=EXCLUDED.state, person_id=COALESCE(EXCLUDED.person_id,bh_log.person_id), note_id=COALESCE(EXCLUDED.note_id,bh_log.note_id), why=EXCLUDED.why, data=COALESCE(EXCLUDED.data,bh_log.data), at=NOW()", [key, state, o.person || null, o.note || null, o.why || null, o.data ? JSON.stringify(o.data) : null]); };
   const on = async function () { const r = await db.getOne("SELECT v FROM engine_settings WHERE k='bullhorn_log'"); return !!r && r.v === "on"; };
 
+  /** Replies sent before conversations kept our side: they're in the send log. */
+  const earlier = function () { return db.query("INSERT INTO reply_desk_messages (thread_pk, sender, sent_at, text) SELECT t.id, 'Rachel Neill', l.created_at, TRIM(l.draft) FROM reply_bot_log l JOIN reply_desk_threads t ON t.thread_id=l.chat_id WHERE l.action IN ('sent','sent_by_rachel') AND COALESCE(TRIM(l.draft),'')<>'' AND NOT EXISTS (SELECT 1 FROM reply_desk_messages m WHERE m.thread_pk=t.id AND m.sender LIKE 'Rachel Neill%' AND TRIM(m.text)=TRIM(l.draft))"); };
   /** Their Bullhorn person, found or created. null = waiting on Rachel or trying again later. */
   async function person(p, dry, out) {
+    p = shown(p);
     if (p.candidate_id) return { id: p.candidate_id, type: "Candidate" };
     const key = "person:" + (slug(p.url) || squash(p.first_name + " " + p.last_name)), was = await entry(key);
     if (was && was.state === "done") { if (!dry) await link(p, was); return { id: was.person_id, type: (was.data && was.data.type) || "Candidate" }; }
@@ -160,6 +171,7 @@ function register(app, deps) {
     const out = { created: 0, found: 0, notes: 0, already: 0, filled: 0, asks: 0, failed: 0 };
     try {
       await ensure();
+      await earlier().catch(function (e) { console.error("[Bullhorn log] earlier replies: " + e.message); });
       // 1. First messages from the job lists.
       const rows = await db.getAll("SELECT sc.id AS row_id, sc.job_id, sc.candidate_id, sc.first_name, sc.last_name, sc.title, sc.company, sc.location, sc.certs, sc.ai_read, sc.email, sc.phone, sc.li_degree, COALESCE(NULLIF(sc.public_linkedin_url,''), sc.linkedin_url) AS url, sc.msg_draft, sc.msg_subject, sc.msg_sent_at, sc.msg_chat_id, j.title AS job_title, j.client_name" +
         " FROM sourcing_candidates sc LEFT JOIN jobs j ON j.id=sc.job_id WHERE sc.msg_status='sent' AND sc.msg_sent_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM bh_log b WHERE b.key='sent:'||sc.id) AND NOT EXISTS (SELECT 1 FROM bh_log b WHERE b.key='hold:'||sc.id AND b.at > NOW() - INTERVAL '30 minutes') ORDER BY sc.msg_sent_at DESC LIMIT $1", [limit]);
@@ -217,4 +229,4 @@ function register(app, deps) {
   if (!deps.noTimer) setInterval(function () { if (busy || !db.ready) return; ensure().then(on).then(function (y) { if (y) return run({ limit: 10 }); }).catch(function (e) { console.error("[Bullhorn log] " + e.message); }); }, 2 * 60000).unref();
   return { run: run, asks: asks, answer: answer };
 }
-module.exports = { register: register, record: record, settle: settle, place: place, contactOf: contactOf };
+module.exports = { register: register, record: record, settle: settle, place: place, contactOf: contactOf, shown: shown };
