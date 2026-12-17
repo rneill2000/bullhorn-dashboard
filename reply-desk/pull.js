@@ -13,10 +13,12 @@ function create(deps) {
   const stamp = function (c, m) { return String(m.when || c.updated_at || "") + "|" + String(m.text || "").slice(0, 120); };
 
   async function once() {
-    const out = { checked: 0, fresh: 0, failed: 0 };
+    const out = { checked: 0, fresh: 0, failed: 0 }, wrong = [];
+    let looked = 0;
     last = now();
-    try {
-      for (const inbox of INBOXES) {
+    for (const inbox of INBOXES) {
+      // One inbox refusing must not hide the other.
+      try {
         for (const c of await deps.list(inbox)) {
           if (!c || !c.id || c.is_group) continue;
           out.checked++;
@@ -27,13 +29,15 @@ function create(deps) {
           if (m.fromUs) { await deps.ours(c, m); await deps.seen.set(c.id, s); continue; }
           if (await deps.theirs(c)) { out.fresh++; await deps.seen.set(c.id, s); } else out.failed++; // tried again next time
         }
+        looked++;
+      } catch (e) {
+        wrong.push((/^RECRUITER/.test(inbox) ? "Recruiter inbox: " : "Personal inbox: ") + (deps.explain ? deps.explain(e) : e.message));
+        if (e.rateLimited) { waitUntil = now() + (e.retryAfterSec ? e.retryAfterSec * 1000 : 3600000); break; }
       }
-      problem = out.failed ? out.failed + (out.failed === 1 ? " conversation" : " conversations") + " couldn't be opened yet" : "";
-      await deps.saveTime(new Date(now()).toISOString());
-    } catch (e) {
-      problem = deps.explain ? deps.explain(e) : e.message;
-      if (e.rateLimited) waitUntil = now() + (e.retryAfterSec ? e.retryAfterSec * 1000 : 3600000);
     }
+    if (out.failed) wrong.push(out.failed + (out.failed === 1 ? " conversation" : " conversations") + " couldn't be opened yet");
+    problem = wrong.join(". ");
+    if (looked) await deps.saveTime(new Date(now()).toISOString());
     return Object.assign(out, { problem: problem });
   }
   /** Look now, unless we just did. Callers at the same moment share one look. */

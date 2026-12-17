@@ -225,6 +225,7 @@ function uniOn() { return !!process.env.UNIPILE_API_KEY; }
 const unipileApi = require("../unipile");
 const uniClient = unipileApi.create({ base: UNI_BASE, account: UNI_ACC, key: function () { return process.env.UNIPILE_API_KEY; } });
 const uni = function (path, init) { return uniClient.call(path, init); };
+const perPage = function (inbox) { return /^CLASSIC/.test(inbox) ? 20 : 50; }; // the personal inbox refuses bigger pages
 const blocked = function (e) { return !!(e && (e.rateLimited || e.status === 401)); }; // trying again right away only makes it worse
 function items(j) { return (j && (j.items || j.data || j.messages || j.chats)) || (Array.isArray(j) ? j : []); }
 /** Normalize a v1 or v2 message object. */
@@ -533,7 +534,7 @@ module.exports = function registerReplyBot(app, deps) {
   }
 
   pull.current = pull.create({
-    list: async function (inbox) { await ready(); return items(await uni("/" + UNI_ACC() + "/inboxes/" + inbox + "/chats?limit=50")); },
+    list: async function (inbox) { await ready(); return items(await uni("/" + UNI_ACC() + "/inboxes/" + inbox + "/chats?limit=" + perPage(inbox))); },
     norm: normMsg, explain: unipileApi.explain,
     seen: { get: async function (id) { const r = await db.getOne("SELECT stamp FROM reply_desk_seen WHERE chat_id=$1", [id]); return r && r.stamp; },
       set: function (id, s) { return db.query("INSERT INTO reply_desk_seen (chat_id, stamp) VALUES ($1,$2) ON CONFLICT (chat_id) DO UPDATE SET stamp=EXCLUDED.stamp", [id, s]); } },
@@ -637,7 +638,7 @@ module.exports = function registerReplyBot(app, deps) {
     for (const inbox of ["RECRUITER_PRIMARY", "CLASSIC_PRIMARY", "CLASSIC_INMAIL", "RECRUITER_ARCHIVED", "CLASSIC_ARCHIVED"]) {
       let cursor = null;
       for (let page = 0; page < 6; page++) {
-        const j = await uni("/" + UNI_ACC() + "/inboxes/" + inbox + "/chats?limit=50" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "")).catch(function (e) { if (blocked(e)) throw e; return {}; });
+        const j = await uni("/" + UNI_ACC() + "/inboxes/" + inbox + "/chats?limit=" + perPage(inbox) + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "")).catch(function (e) { if (blocked(e)) throw e; return {}; });
         const hit = items(j).find(function (c) { return nameKey(c.name || c.title) === want; });
         if (hit) {
           await db.query("UPDATE reply_desk_threads SET thread_id = $2 WHERE id = $1 AND thread_id <> $2", [pk, hit.id]).catch(function () {}); // next time: direct
