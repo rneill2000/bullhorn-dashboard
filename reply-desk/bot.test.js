@@ -202,3 +202,10 @@ test("K99 the scheduling link is the recruiting team's: drafts say the call is w
   const p = bot.systemPrompt();
   assert.match(p, /grab a time with our recruiting team: https:\/\/calendly\.com\//); assert.match(p, /not with Rachel/);
 });
+
+test("K100 the DNU check comes before a saved draft is reused", function () {
+  const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "bot.js"), "utf8"), route = src.slice(src.indexOf('app.post("/api/reply-bot/draft"'));
+  assert.ok(route.indexOf("await dnuFor(db,") > 0 && route.indexOf("await dnuFor(db,") < route.indexOf("FROM reply_desk_drafts"));
+  const send = src.slice(src.indexOf('app.post("/api/reply-bot/send"'));
+  assert.ok(send.indexOf("await dnuFor(db,") > 0 && send.indexOf("await dnuFor(db,") < send.indexOf("await sendChat("), "a reply to a DNU is refused before LinkedIn is called");
+});
