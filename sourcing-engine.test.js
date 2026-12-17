@@ -59,3 +59,11 @@ test("K75 a full Recruiter search result is enough: work history newest first, n
   assert.ok(engine.isFull(p)); assert.ok(!engine.isFull({ visibility: "partial", work_experience: [{}] }));
   assert.deepEqual(engine.workHistory(p).map(j => [j.title, j.company, j.from, j.to, j.contract]), [["PM", "Henry Ford", "2026", "now", false], ["Lead", "Lee", "2021", "2026", true], ["Old", "Z", "2010", "2012", false]]);
 });
+
+test("K78 names come from LinkedIn, and nobody reaches the list without one", () => {
+  assert.deepEqual(engine.personName({ display_name: "Karla Ingersoll, PMP" }, {}), { firstName: "Karla", lastName: "Ingersoll" });
+  assert.deepEqual(engine.personName({ first_name: "Ann", last_name: "de la Cruz" }, { firstName: "X" }), { firstName: "Ann", lastName: "de la Cruz" });
+  assert.deepEqual(engine.personName({ display_name: "LinkedIn Member" }, { firstName: "Bo", lastName: "Lee" }), { firstName: "Bo", lastName: "Lee" });
+  assert.match(engine.flatten({ display_name: "Karla Ingersoll", headline: "PM" }), /Karla Ingersoll/);
+  assert.equal(engine.pickRemembered([{ li_id: "1", fetched_at: "2026-12-10", facts: { who: {}, facts: { mainApp: "HB", certifications: ["HB"] } } }], { app: "HB" }, [], new Set()).length, 0);
+});

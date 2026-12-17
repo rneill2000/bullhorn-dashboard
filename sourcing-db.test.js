@@ -45,6 +45,14 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     assert.deepEqual([ann.title, ann.jobs, ann.url], ["Epic PM 100%", [328, 460], "https://www.linkedin.com/in/ann-bee"]);
     assert.equal((await pdb.search(db, "resolute pb", 50)).rows[0].certs, "Resolute HB, PB");
 
+    // Reply Desk: a closed conversation comes back when they write again, not when we see the same message twice.
+    const rd = require("./reply-desk/store"); await rd.ensureSchema(db);
+    const say = (text, opts) => rd.upsertThread(db, { source: "recruiter", threadId: "RECRUITER_1", name: "Liz Brown", messages: [{ sender: "Rachel Neill", text: "We have an Epic contract. Does anyone in your Epic network come to mind?", when: "2026-12-16T10:00:00Z" }, { sender: "Liz Brown", text, when: "2026-12-16T11:00:00Z" }] }, Object.assign({ ownerName: "Rachel Neill" }, opts));
+    assert.equal(await say("Tell me more"), "needs_you");
+    await rd.setClosed(db, (await db.getOne("SELECT id FROM reply_desk_threads")).id, true, "Rachel Neill");
+    assert.equal(await say("Tell me more"), "closed"); assert.equal(await say("Still there?", { stayClosed: true }), "closed"); assert.equal(await say("Hello again"), "needs_you");
+    assert.equal((await db.getOne("SELECT closed FROM reply_desk_threads")).closed, false); assert.equal(await rd.lastChecked(db), null);
+
     // A note is never lost: it joins a waiting search, or lines up another behind the one running.
     const first = (await db.createSourcingRequest(328, "PMP", null)).request;
     assert.equal((await db.createSourcingRequest(328, "no clinical", null, true)).request.mustHaves, "PMP\nno clinical");

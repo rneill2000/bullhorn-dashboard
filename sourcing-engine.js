@@ -82,6 +82,12 @@ const publicUrl = function (p, full) {
 };
 const DEGREE = { FIRST_DEGREE: 1, SECOND_DEGREE: 2, THIRD_DEGREE: 3, OUT_OF_NETWORK: 3 };
 
+/** First and last name from LinkedIn itself. The AI's reading of them is only a backup. */
+function personName(p, f) {
+  const w = String((p && (p.display_name || p.name)) || [p && p.first_name, p && p.last_name].filter(Boolean).join(" ")).split(",")[0].trim().split(/\s+/).filter(Boolean);
+  if (w.length > 1 && !/^linkedin member$/i.test(w.join(" "))) return { firstName: w[0], lastName: w.slice(1).join(" ") };
+  return { firstName: (f && f.firstName) || w[0] || "", lastName: (f && f.lastName) || "" };
+}
 /** Where they've worked, newest first, from a search result or a full profile. */
 function workHistory(p) {
   const year = function (v) { const m = String(v || "").match(/(19|20)\d{2}/); return m ? m[0] : ""; };
@@ -119,7 +125,7 @@ function doneNote(r) {
 function flatten(p) {
   const out = [];
   const push = function (v) { if (v != null && String(v).trim()) out.push(String(v).trim()); };
-  push([p.first_name, p.last_name].filter(Boolean).join(" ")); push(p.headline); push(p.location); push(p.summary || p.about);
+  push(p.display_name || p.name || [p.first_name, p.last_name].filter(Boolean).join(" ")); push(p.headline); push(p.location); push(p.summary || p.about);
   (p.work_experience || p.experience || p.experiences || []).forEach(function (e) {
     push([e.position || e.job_title || e.title, typeof e.company === "string" ? e.company : (e.company && e.company.name) || e.company_name, [e.start || e.started_on, e.end || e.ended_on].filter(Boolean).join("-") || e.date_range, e.description].filter(Boolean).join(" | "));
   });
@@ -133,6 +139,7 @@ function pickRemembered(rows, job, clients, onList) {
   const out = [];
   (rows || []).forEach(function (r) {
     const who = (r.facts && r.facts.who) || {}, f = (r.facts && r.facts.facts) || {};
+    if (!who.firstName || !who.lastName) return;
     if (onList && onList.has(blurbs.nameKey((who.firstName || "") + " " + (who.lastName || "")))) return;
     if (!aScore.fitsJob(f.mainApp, job) && !(f.certifications || []).some(function (c) { return aScore.fitsJob(c, job); })) return;
     const roles = f.currentRoles && f.currentRoles.length ? f.currentRoles : [{ title: f.title, company: f.company }];
@@ -198,7 +205,7 @@ module.exports = function registerSourcingEngine(app, deps) {
   /** What we learned about someone, kept for every later job (the person, not whether they fit this one). */
   async function remember(id, facts, p, full) {
     const x = Object.assign({}, full || {}, p || {});
-    const who = { firstName: facts.firstName || x.first_name, lastName: facts.lastName || x.last_name, headline: x.headline || x.title || "", location: facts.location || x.location || "", liDegree: DEGREE[x.network_distance] || null,
+    const nm = personName(x, facts), who = { firstName: nm.firstName, lastName: nm.lastName, headline: x.headline || x.title || "", location: facts.location || x.location || "", liDegree: DEGREE[x.network_distance] || null,
       linkedinUrl: x.recruiter_profile_url || x.profile_url || null, publicLinkedinUrl: publicUrl(p, full) };
     await db.query("UPDATE li_profile_cache SET facts=$2 WHERE li_id=$1", [id, JSON.stringify({ who: who, facts: facts })]);
   }
@@ -307,7 +314,9 @@ module.exports = function registerSourcingEngine(app, deps) {
       const employer = f.company || "";
       if (blurbs.OURS.test(employer)) { st.out["already works with us"] = (st.out["already works with us"] || 0) + 1; return; }
       if (clients.some(function (c) { return c && employer && (employer.toLowerCase().indexOf(String(c).toLowerCase()) >= 0); })) { st.client++; return; }
-      out.push({ source: "linkedin", liId: id, firstName: f.firstName || p.first_name, lastName: f.lastName || p.last_name, title: f.title || p.headline, company: employer, location: f.location || p.location,
+      const nm = personName(p, f);
+      if (!nm.firstName || !nm.lastName) { st.out["no name shown"] = (st.out["no name shown"] || 0) + 1; return; }
+      out.push({ source: "linkedin", liId: id, firstName: nm.firstName, lastName: nm.lastName, title: f.title || p.headline, company: employer, location: f.location || p.location,
         linkedinUrl: p.recruiter_profile_url || p.profile_url || (full && full.profile_url) || null, publicLinkedinUrl: publicUrl(p, full),
         liDegree: DEGREE[p.network_distance] || null, project: p.hiring_project || null, currentRoles: f.currentRoles || [], history: workHistory(full), score: sc.score, band: sc.band, why: sc.why, facts: f });
     }
@@ -452,4 +461,5 @@ module.exports.pickRemembered = pickRemembered;
 module.exports.fromBlurb = fromBlurb;
 module.exports.workHistory = workHistory;
 module.exports.isFull = isFull;
+module.exports.personName = personName;
 module.exports.doneNote = doneNote;

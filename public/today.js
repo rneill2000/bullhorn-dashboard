@@ -218,5 +218,7 @@
         .catch(function (err) { if (window.showToast) showToast("Didn't send: " + err.message, "error"); });
     },
   };
+  // New replies show up without a refresh, but never while she's typing.
+  setInterval(function () { if (window.tab === "home" && !document.hidden && S.data && !(window.FRESH && window.FRESH.typing())) load().then(paint).catch(function () {}); }, 60000);
   if (window.tab === "home") window.TD.render(); // boot ran before this file loaded
 })();

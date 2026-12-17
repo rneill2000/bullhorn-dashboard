@@ -200,3 +200,5 @@ Route tests need Postgres: CI sets CARD_TEST_DATABASE_URL (postgres service in t
 | K74 | People who already work at Anura or Carex are never suggested | blurb-triage.test.js |
 | K75 | Every card has a bio and work history; full search results are used as the profile, so LinkedIn's daily read limit isn't spent | review-ui.test.js, sourcing-engine.test.js |
 | K76 | Send now: personal message to 1st-degree, InMail to others, spaced out, stoppable; never twice, never to a client or someone on the job; only Rachel can send | message-sender.test.js, review-ui.test.js |
+| K77 | Bella looks at LinkedIn every 20 minutes (7am-9pm) and whenever Grok asks, not only when pinged; a closed conversation comes back when they write again; a limit is said out loud | reply-desk/pull.test.js, sourcing-db.test.js |
+| K78 | Every person on a list has their name from LinkedIn; without one they don't go on it (blank names skip the duplicate and Bullhorn checks) | sourcing-engine.test.js |
