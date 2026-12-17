@@ -86,8 +86,9 @@
     var x = '<article class="rv-card" id="rv-' + c.id + '"><div class="rv-head"><h2 class="rv-name">' + h(c.name) + "</h2>" + (url ? '<a class="rv-li" href="' + h(url) + '" target="_blank" rel="noopener">LinkedIn ↗</a>' : "") + "</div>";
     var sub = [c.title, c.company].filter(Boolean).join(", ");
     if (sub) x += '<div class="rv-sub">' + h(sub) + "</div>";
-    var line = [c.candidateId ? "In Bullhorn" : c.liDegree === 1 ? "Your 1st connection" : "New to us", c.location, c.availableMs && c.availableMs > Date.now() ? "Available " + day(c.availableMs) : ""].filter(Boolean);
+    var line = [c.liDegree === 1 ? "Your 1st connection" : c.liDegree === 2 ? "2nd connection" : "", c.location, c.availableMs && c.availableMs > Date.now() ? "Available " + day(c.availableMs) : ""].filter(Boolean);
     x += '<div class="rv-line' + (knowsUs(c) ? " known" : "") + '">' + line.map(h).join(" · ") + "</div>";
+    x += '<div class="rv-bh' + (c.candidateId ? " in" : "") + '">' + (c.candidateId ? "<b>In Bullhorn</b>" + (c.bhStatus ? " · " + h(c.bhStatus) : "") + (window.RV_OPEN_RECORD ? ' <a href="#" onclick="RV_OPEN_RECORD(' + c.candidateId + ');return false">Open record</a>' : "") : "<b>Not in Bullhorn</b>") + "</div>";
 
     if (c.msgNote) x += '<div class="rv-ov warn"><b>Before sending</b><div>' + h(c.msgNote) + "</div></div>";
     x += contactBefore(c);
@@ -514,6 +515,7 @@
     ".rv-shade{position:fixed;inset:0;z-index:35;background:rgba(15,23,42,.45);display:flex;align-items:flex-end;justify-content:center}.rv-sheet{display:flex;flex-direction:column;width:100%;max-width:640px;max-height:88vh;background:#fff;border-radius:20px 20px 0 0;padding-bottom:env(safe-area-inset-bottom)}.rv-sheet header{position:static;background:none;color:#0f172a;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 18px 8px}.rv-sheet h2{margin:0;font-size:20px}.rv-body{overflow:auto;padding:4px 18px 22px;-webkit-overflow-scrolling:touch}@media(min-width:700px){.rv-shade{align-items:center}.rv-sheet{border-radius:20px}}" +
     ".rv-hint{font-size:14px;color:#64748b;line-height:1.45;margin:8px 0}.rv-lh{font-size:15px;margin:20px 0 4px}.rv-lh:first-child{margin-top:0}.rv-lh span{color:#64748b}.rv-body .rv-row{padding:10px 0}.rv-jdtext .rv-jd{margin:0;border:0}.rv-jdtext .rv-jd summary{display:none}.rv-jdtext .rv-jd>div{max-height:none;padding:0;font-size:16px}" +
     ".rv-skel{height:64px;margin:12px;border-radius:14px;background:#e8eef3;animation:rvsk 1.1s ease-in-out infinite alternate}.rv-skel.big{height:380px}@keyframes rvsk{to{opacity:.5}}@media(prefers-reduced-motion:reduce){.rv-skel{animation:none}}" +
+    ".rv-bh{margin-top:8px;font-size:15px;color:#475569}.rv-bh.in{color:#15803d}.rv-bh a{color:#176087;font-weight:600;margin-left:8px;display:inline-block;padding:6px 0}" +
     ".rv-empty{padding:28px 16px;text-align:center;color:#64748b}";
   var st = document.createElement("style"); st.textContent = css; document.head.appendChild(st);
 })();

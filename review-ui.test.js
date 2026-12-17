@@ -63,3 +63,9 @@ test("K79 every card answers whether anyone has reached out before", () => {
   const both = card({ status: "team_touched", clientFlag: "maybe", reasons: ["Works at X. Could be part of current client Y; confirm before approving.", "Bullhorn: Reached Out (2026-11-01)"] });
   assert.match(both, /Could be a current client[\s\S]*Reached out before: yes/);
 });
+
+test("K79 every card says whether they're in Bullhorn", () => {
+  assert.match(RV.card({ id: 1, name: "A", liDegree: 1, overlap: { status: "clear" } }), /Not in Bullhorn/);
+  const inBh = RV.card({ id: 1, name: "A", liDegree: 1, candidateId: 7, bhStatus: "Active", overlap: { status: "clear" } });
+  assert.match(inBh, /In Bullhorn<\/b> · Active/); assert.doesNotMatch(inBh, /Not in Bullhorn/);
+});
