@@ -104,3 +104,8 @@ test("K90 nothing goes out unread: each message is shown in full with who gets i
   const rd = (f) => fs.readFileSync(require("node:path").join(__dirname, f), "utf8");
   assert.doesNotMatch(rd("public/today.js"), /sourcing\/"[^;]*\/send"/); assert.match(rd("public/today.js"), /Read and send/); assert.match(rd("message-sender.js"), /if \(!ids\) return res\.status\(400\)/);
 });
+
+test("K103 Email instead shows only for someone in Bullhorn whose message failed for want of a LinkedIn link", () => {
+  const f = (o) => RV.canEmail(Object.assign({ msgStatus: "failed", candidateId: 9, msgNote: "No LinkedIn link on file. Open their record to call or email." }, o));
+  assert.deepEqual([f({}), f({ candidateId: null }), f({ msgNote: "LinkedIn wouldn't send this one." }), f({ msgNote: "Email to a@b.co is waiting for your OK on Today." }), f({ msgStatus: "sent" })], [true, false, false, false, false]);
+});

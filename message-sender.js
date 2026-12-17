@@ -2,6 +2,10 @@
 // "Send now": Rachel's approved first messages go out from her own LinkedIn, one at a time with a pause between.
 // 1st-degree connections get a message from her personal LinkedIn; everyone else an InMail from her Recruiter seat.
 //
+// No LinkedIn link on someone already in Bullhorn (often the people who know us best)? "Email instead" writes the same
+// approved words as an email. It waits on Today for Rachel's OK, Grok sends it from her Anura Outlook, and the row then
+// counts as sent, by email (Rachel, Dec 17, 2026).
+//
 // Nothing is ever sent twice: a person is claimed (queued -> sending) before LinkedIn is called, and if we can't
 // tell whether a message went out, it stops there and says so instead of trying again.
 //
@@ -46,7 +50,7 @@ function register(app, deps) {
   const pause = deps.pause || function () { return 20000 + Math.random() * 25000; };
   const now = deps.now || Date.now;
   let busy = false, nextAt = 0, waiting = null, ready = null, lookupsAt = 0, lookupsWhy = "";
-  const ensure = function () { return ready || (ready = db.query("ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS msg_chat_id TEXT").catch(function (e) { ready = null; throw e; })); };
+  const ensure = function () { return ready || (ready = db.query("ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS msg_chat_id TEXT, ADD COLUMN IF NOT EXISTS msg_channel TEXT").catch(function (e) { ready = null; throw e; })); };
   const set = function (id, from, to, note) { return db.query("UPDATE sourcing_candidates SET msg_status=$3, msg_note=$4, updated_at=NOW() WHERE id=$1 AND msg_status=$2", [id, from, to, note || ""]); };
 
   async function inJob(jobId) {
@@ -74,6 +78,28 @@ function register(app, deps) {
   async function send(inbox, body, opts) {
     try { const r = await client.call("/" + acc() + "/inboxes/" + inbox + "/chats/send", { method: "POST", body: JSON.stringify(body) }, opts); return { chatId: (r && r.chat_id) || null }; }
     catch (e) { return outcome(e); }
+  }
+
+  /** One person who couldn't be reached on LinkedIn: the same words as an email, waiting for Rachel's OK. */
+  async function emailInstead(jobId, id) {
+    await ensure();
+    const hit = (await inJob(jobId)).find(function (x) { return x.c.id === id; });
+    if (!hit) return { error: "Not found." };
+    const c = hit.c, stop = stopReason(c, hit.o);
+    if (stop) return { error: stop };
+    if (c.msgStatus === "failed" && /^Email to .* is waiting/i.test(c.msgNote || "")) return { error: "An email to them is already waiting for your OK on Today." };
+    if (c.msgStatus !== "failed" || !/No LinkedIn link/i.test(c.msgNote || "")) return { error: "This one can still go by LinkedIn." };
+    if (!c.candidateId) return { error: "They aren't in Bullhorn, so there's no email on file." };
+    const b = await db.getOne("SELECT email, raw_json->>'massMailOptOut' AS no_email FROM candidates WHERE id = $1", [c.candidateId]);
+    const to = b && /^[^\s@<>"]+@[^\s@<>"]+\.[a-z]{2,}$/i.test(String(b.email || "").trim()) ? String(b.email).trim() : "";
+    if (!to) return { error: "No email on their Bullhorn record." };
+    if (b.no_email === "true") return { error: "Their Bullhorn record says do not email." };
+    const never = await dnc.check(db, { candidateId: c.candidateId, firstName: c.firstName, lastName: c.lastName }); // a failed check throws: nothing is queued
+    if (never) return { error: (never.sure ? "Marked " + never.status + " in Bullhorn." : "Someone with this name is marked " + never.status + " in Bullhorn (#" + never.id + ").") + " Not emailed." };
+    const draft = String(c.msgDraft || "").trim(), signed = /rachel\s*(neill)?\s*$/i.test(draft.split("\n").slice(-3).join(" "));
+    const taskId = await deps.agent().create({ kind: "email", name: [c.firstName, String(c.lastName || "").split(",")[0]].filter(Boolean).join(" "), chatId: "sourcing:" + c.id, jobId: jobId, to: to, subject: c.msgSubject || "Epic contract role", body: signed ? draft : draft + "\n\n" + SIGNATURE });
+    await db.query("UPDATE sourcing_candidates SET msg_note=$2, updated_at=NOW() WHERE id=$1 AND msg_status='failed'", [c.id, "Email to " + to + " is waiting for your OK on Today."]);
+    return { ok: true, taskId: taskId, to: to };
   }
 
   /** Send the next one, if it's time. */
@@ -116,6 +142,11 @@ function register(app, deps) {
         res.json({ queued: r.rowCount }); tick().catch(function (e) { console.error("[Send] " + e.message); });
       } catch (e) { res.status(500).json({ error: e.message }); }
     });
+    app.post("/api/sourcing/:jobId/email-instead", async function (req, res) {
+      if (!mine(req, res)) return;
+      try { const r = await emailInstead(Number(req.params.jobId), Number(req.body && req.body.id)); res.status(r.error ? 409 : 200).json(r); }
+      catch (e) { res.status(500).json({ error: e.message }); }
+    });
     app.post("/api/sourcing/:jobId/send/stop", async function (req, res) {
       try { const r = await db.query("UPDATE sourcing_candidates SET msg_status='approved', updated_at=NOW() WHERE job_id=$1 AND msg_status='queued'", [Number(req.params.jobId)]); res.json({ stopped: r.rowCount }); } catch (e) { res.status(500).json({ error: e.message }); }
     });
@@ -128,7 +159,7 @@ function register(app, deps) {
     setTimeout(function () { if (db.ready) db.query("UPDATE sourcing_candidates SET msg_status='failed', msg_note=$1 WHERE msg_status='sending' AND updated_at < NOW() - INTERVAL '3 minutes'", [UNSURE]).catch(function () {}); }, 200000).unref();
     setInterval(function () { tick().catch(function (e) { console.error("[Send] " + e.message); }); }, 5000).unref();
   }
-  return { tick: tick };
+  return { tick: tick, emailInstead: emailInstead };
 }
 
 module.exports = { register: register, outcome: outcome, recruiterId: recruiterId, slug: slug, stopReason: stopReason, UNSURE: UNSURE };

@@ -166,10 +166,13 @@
     return '<p class="rv-hint">{firstName} becomes each person\'s first name.</p><label class="rv-lbl" for="rv-jm-subject">Subject</label><input class="rv-in" id="rv-jm-subject" value="' + h(m.subject) + '">' +
       box("known", "People who know us") + box("fresh", "People who are new to us") + '<button class="rv-btn go wide" onclick="RV.saveJobMsg()">Save</button>';
   }
+  /** In Bullhorn but no LinkedIn link: the same words can go by email instead. */
+  function canEmail(c) { return c.msgStatus === "failed" && !!c.candidateId && /^No LinkedIn link/i.test(c.msgNote || ""); }
   function list(title, rows, line, undo) {
     if (!rows.length) return "";
     return '<h3 class="rv-lh">' + title + " <span>" + rows.length + "</span></h3>" + rows.map(function (c) {
-      return '<div class="rv-row"><div><div class="rv-rn">' + nameLink(c) + '</div><div class="rv-sub">' + h(line(c)) + "</div>" + factLine(c) + "</div>" + (undo && !blockedRow(c) ? '<button class="rv-btn small" onclick="RV.back(' + c.id + ')">' + undo + "</button>" : "") + "</div>";
+      return '<div class="rv-row"><div><div class="rv-rn">' + nameLink(c) + '</div><div class="rv-sub">' + h(line(c)) + "</div>" + factLine(c) + "</div>" +
+        (canEmail(c) ? '<button class="rv-btn small go" onclick="RV.emailInstead(' + c.id + ',this)">Email instead</button>' : "") + (undo && !blockedRow(c) ? '<button class="rv-btn small" onclick="RV.back(' + c.id + ')">' + undo + "</button>" : "") + "</div>";
     }).join("");
   }
   function everyone(p) {
@@ -412,7 +415,7 @@
       apiFetch("sourcing/" + S.jobId + "/send/stop", { method: "POST", body: {} }).then(function () { S.rows.forEach(function (c) { if (c.msgStatus === "queued") c.msgStatus = "approved"; }); redraw(); if (typeof showToast === "function") showToast("Stopped. The rest are waiting for you."); })
         .catch(function (e) { if (typeof showToast === "function") showToast("Didn't stop: " + e.message, "error"); });
     },
-    plain: plain, jobDescription: jobDescription, pile: pile, card: card, facts: facts, factLine: factLine, about: about, actions: actions, outbox: outbox, sendBar: sendBar,
+    plain: plain, jobDescription: jobDescription, pile: pile, card: card, canEmail: canEmail, list: list, facts: facts, factLine: factLine, about: about, actions: actions, outbox: outbox, sendBar: sendBar,
     load: function (el, jobId) {
       reset(el, jobId); S.onChange = null;
       // Seen this list before? Show it straight away and freshen it behind.
@@ -463,6 +466,14 @@
         .catch(function (e) { if (typeof showToast === "function") showToast("Didn't remove: " + e.message, "error"); });
     },
     // Undo: back to needing a decision. A message she typed for them stays.
+    emailInstead: function (id, btn) {
+      var c = byId(id); if (!c) return;
+      btn.disabled = true; btn.textContent = "Writing…";
+      apiFetch("sourcing/" + S.jobId + "/email-instead", { method: "POST", body: { id: id } }).then(function (r) {
+        c.msgNote = "Email to " + r.to + " is waiting for your OK on Today."; redraw();
+        if (typeof showToast === "function") showToast("Email written. Read and approve it on Today");
+      }).catch(function (e) { btn.disabled = false; btn.textContent = "Email instead"; if (typeof showToast === "function") showToast(e.message, "error"); });
+    },
     back: function (id) {
       var c = byId(id); if (!c || c.msgStatus === "sent") return;
       decide(c, { reviewStatus: "pending", reviewNote: "", msgStatus: c.msgDraft ? "drafted" : "none" }, "");

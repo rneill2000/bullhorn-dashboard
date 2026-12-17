@@ -830,9 +830,9 @@ module.exports = function registerReplyBot(app, deps) {
   function businessDaysAgo(n) { const d = new Date(); let k = 0; while (k < n) { d.setDate(d.getDate() - 1); const w = d.getDay(); if (w !== 0 && w !== 6) k++; } return d; }
   async function proposeNudges() {
     if (!deps.agent) return;
-    await db.query("ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS nudged_at TIMESTAMPTZ").catch(function () {});
+    await db.query("ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS nudged_at TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS msg_channel TEXT").catch(function () {});
     const rows = await db.getAll("SELECT sc.job_id, j.title, COUNT(*)::int n, array_agg(sc.id) ids FROM sourcing_candidates sc LEFT JOIN jobs j ON j.id=sc.job_id " +
-      "WHERE sc.msg_status='sent' AND sc.msg_sent_at < $1 AND sc.msg_replied_at IS NULL AND sc.nudged_at IS NULL AND COALESCE(sc.stage,'') NOT IN ('talking','screened','submitted') GROUP BY 1,2", [businessDaysAgo(3)]);
+      "WHERE sc.msg_status='sent' AND sc.msg_sent_at < $1 AND sc.msg_replied_at IS NULL AND sc.nudged_at IS NULL AND COALESCE(sc.msg_channel,'') <> 'email' AND COALESCE(sc.stage,'') NOT IN ('talking','screened','submitted') GROUP BY 1,2", [businessDaysAgo(3)]);
     for (const r of rows) {
       const exists = await db.getOne("SELECT id FROM agent_tasks WHERE kind='nudge' AND job_id=$1 AND status IN ('awaiting','pending','claimed')", [r.job_id]);
       if (exists || !r.n) continue;

@@ -83,7 +83,7 @@ function register(app, deps) {
     await db.query("CREATE TABLE IF NOT EXISTS engine_settings (k TEXT PRIMARY KEY, v TEXT)");
     await db.query("CREATE TABLE IF NOT EXISTS bh_log (key TEXT PRIMARY KEY, state TEXT NOT NULL, person_id INTEGER, note_id INTEGER, why TEXT, data JSONB, at TIMESTAMPTZ DEFAULT NOW())");
     await db.query("ALTER TABLE reply_desk_messages ADD COLUMN IF NOT EXISTS bh_key TEXT, ADD COLUMN IF NOT EXISTS free_at TIMESTAMPTZ");
-    await db.query("ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS msg_chat_id TEXT, ADD COLUMN IF NOT EXISTS nudged_at TIMESTAMPTZ");
+    await db.query("ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS msg_chat_id TEXT, ADD COLUMN IF NOT EXISTS nudged_at TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS msg_channel TEXT");
   })().catch(function (e) { ready = null; throw e; })); };
   const entry = function (key) { return db.getOne("SELECT * FROM bh_log WHERE key=$1", [key]); };
   const mark = function (key, state, o) { o = o || {}; return db.query("INSERT INTO bh_log (key,state,person_id,note_id,why,data,at) VALUES ($1,$2,$3,$4,$5,$6,NOW()) ON CONFLICT (key) DO UPDATE SET state=EXCLUDED.state, person_id=COALESCE(EXCLUDED.person_id,bh_log.person_id), note_id=COALESCE(EXCLUDED.note_id,bh_log.note_id), why=EXCLUDED.why, data=COALESCE(EXCLUDED.data,bh_log.data), at=NOW()", [key, state, o.person || null, o.note || null, o.why || null, o.data ? JSON.stringify(o.data) : null]); };
@@ -222,7 +222,7 @@ function register(app, deps) {
       await ensure();
       await earlier().catch(function (e) { console.error("[Bullhorn log] earlier replies: " + e.message); });
       // 1. First messages from the job lists.
-      const rows = await db.getAll("SELECT sc.id AS row_id, sc.job_id, sc.candidate_id, sc.first_name, sc.last_name, sc.title, sc.company, sc.location, sc.certs, sc.ai_read, sc.email, sc.phone, sc.li_degree, COALESCE(NULLIF(sc.public_linkedin_url,''), sc.linkedin_url) AS url, sc.msg_draft, sc.msg_subject, sc.msg_sent_at, sc.msg_chat_id, j.title AS job_title, j.client_name" +
+      const rows = await db.getAll("SELECT sc.id AS row_id, sc.job_id, sc.candidate_id, sc.first_name, sc.last_name, sc.title, sc.company, sc.location, sc.certs, sc.ai_read, sc.email, sc.phone, sc.li_degree, COALESCE(NULLIF(sc.public_linkedin_url,''), sc.linkedin_url) AS url, sc.msg_draft, sc.msg_subject, sc.msg_sent_at, sc.msg_chat_id, sc.msg_channel, j.title AS job_title, j.client_name" +
         " FROM sourcing_candidates sc LEFT JOIN jobs j ON j.id=sc.job_id WHERE sc.msg_status='sent' AND sc.msg_sent_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM bh_log b WHERE b.key='sent:'||sc.id) AND NOT EXISTS (SELECT 1 FROM bh_log b WHERE b.key='hold:'||sc.id AND b.at > NOW() - INTERVAL '30 minutes') ORDER BY sc.msg_sent_at DESC LIMIT $1", [limit]);
       for (const p of rows) {
         // What they've told us since, so a new record starts with their email and cell.
@@ -230,8 +230,9 @@ function register(app, deps) {
         p.email = p.email || said.email; p.phone = p.phone || said.phone;
         const w = await person(p, dry, out);
         if (!w) { if (!dry) await mark("hold:" + p.row_id, "hold"); continue; }
-        await note("sent:" + p.row_id, w, { when: p.msg_sent_at, job: p.job_id, action: p.li_degree === 1 && p.msg_draft ? "LinkedIn Note" : "LinkedIn InMail",
-          html: "<b>Rachel messaged them on LinkedIn about #" + p.job_id + " " + esc(p.job_title) + (p.client_name ? ", " + esc(p.client_name) : "") + "</b><br>" + (p.msg_draft ? esc(p.msg_draft).replace(/\n/g, "<br>") : "Recruiter message (wording not saved).") }, dry, out);
+        const byEmail = p.msg_channel === "email";
+        await note("sent:" + p.row_id, w, { when: p.msg_sent_at, job: p.job_id, action: byEmail ? "Email" : p.li_degree === 1 && p.msg_draft ? "LinkedIn Note" : "LinkedIn InMail",
+          html: "<b>Rachel " + (byEmail ? "emailed them" : "messaged them on LinkedIn") + " about #" + p.job_id + " " + esc(p.job_title) + (p.client_name ? ", " + esc(p.client_name) : "") + "</b><br>" + (p.msg_draft ? esc(p.msg_draft).replace(/\n/g, "<br>") : "Recruiter message (wording not saved).") }, dry, out);
       }
       for (const f of await db.getAll("SELECT sc.id, sc.job_id, sc.candidate_id, sc.nudged_at FROM sourcing_candidates sc WHERE sc.nudged_at IS NOT NULL AND sc.candidate_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM bh_log b WHERE b.key='nudge:'||sc.id) LIMIT $1", [limit]))
         await note("nudge:" + f.id, { id: f.candidate_id, type: "Candidate" }, { when: f.nudged_at, job: f.job_id, action: "LinkedIn InMail", html: "<b>Follow-up sent on LinkedIn about #" + f.job_id + "</b><br>No reply to the first message yet." }, dry, out);

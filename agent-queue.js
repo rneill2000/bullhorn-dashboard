@@ -52,8 +52,15 @@ module.exports = function registerAgentQueue(app, deps) {
     }).then(function (r) { return { ok: !!r }; }));
   });
   app.post("/api/agent/tasks/:id/cancel", function (req, res) {
-    ok(res, ensure().then(function () { return db.query("UPDATE agent_tasks SET status='cancelled' WHERE id=$1 AND status IN ('awaiting','pending')", [Number(req.params.id)]); }).then(function () { return { ok: true }; }));
+    ok(res, ensure().then(function () { return db.getOne("UPDATE agent_tasks SET status='cancelled' WHERE id=$1 AND status IN ('awaiting','pending') RETURNING kind, chat_id", [Number(req.params.id)]); })
+      .then(function (t) { return t ? emailed(t, null) : null; }).then(function () { return { ok: true }; }));
   });
+  /** An email written in place of a LinkedIn message (message-sender.js): the job list hears how it went. sent: true, false, or null = Rachel said don't send. */
+  function emailed(t, sent, result) {
+    const m = t.kind === "email" && /^sourcing:(\d+)$/.exec(t.chat_id || ""); if (!m) return null;
+    if (sent) return db.query("UPDATE sourcing_candidates SET msg_status='sent', msg_channel='email', msg_note='Sent by email', msg_sent_at=NOW(), stage=CASE WHEN stage='identified' THEN 'reached_out' ELSE stage END, updated_at=NOW() WHERE id=$1 AND msg_status='failed'", [Number(m[1])]);
+    return db.query("UPDATE sourcing_candidates SET msg_note=$2, updated_at=NOW() WHERE id=$1 AND msg_status='failed'", [Number(m[1]), sent === null ? "No LinkedIn link on file. Open their record to call or email." : "No LinkedIn link on file, and the email didn't send" + (result ? ": " + String(result).slice(0, 120) : "") + "."]);
+  }
 
   // Grok: take up to N approved tasks. Claimed tasks unfinished after 30 min go back in the pile.
   app.post("/api/agent/claim", function (req, res) {
@@ -78,8 +85,8 @@ module.exports = function registerAgentQueue(app, deps) {
   app.post("/api/agent/tasks/:id/done", function (req, res) {
     const b = req.body || {};
     ok(res, ensure().then(function () {
-      return db.query("UPDATE agent_tasks SET status=$2, result=$3, done_at=NOW() WHERE id=$1 AND status='claimed'", [Number(req.params.id), b.ok === false ? "failed" : "done", String(b.result || "").slice(0, 1000)]);
-    }).then(function () { return { ok: true }; }));
+      return db.getOne("UPDATE agent_tasks SET status=$2, result=$3, done_at=NOW() WHERE id=$1 AND status='claimed' RETURNING kind, chat_id", [Number(req.params.id), b.ok === false ? "failed" : "done", String(b.result || "").slice(0, 1000)]);
+    }).then(function (t) { return t ? emailed(t, b.ok !== false, b.result) : null; }).then(function () { return { ok: true }; }));
   });
 
   function note(kind) {

@@ -213,6 +213,30 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     assert.equal((await njHit("POST /api/network-signups/:id/junk", { params: { id: listed[0].id } })).ok, true); assert.equal((await db.getOne("SELECT state, phone, resume FROM network_signups WHERE email='sam@x.co'")).state, "junk");
     void net;
 
+    // K103 no LinkedIn link on someone in Bullhorn: the same words go by email, after Rachel reads them, and the list and Bullhorn hear about it.
+    await q("DELETE FROM sourcing_candidates"); await q("DELETE FROM agent_tasks"); await q("DELETE FROM bh_log");
+    await q("INSERT INTO candidates (id,first_name,last_name,status,email,raw_json) VALUES (9101,'Marie','Bai','Active','marie@x.co',NULL),(9102,'No','Mail','Active','nomail@x.co','{\"massMailOptOut\":true}'),(9103,'Blank','Email','Active',NULL,NULL),(9104,'Dee','Enyu','DNU','dee@x.co',NULL),(9105,'Has','Link','Active','has@x.co',NULL)");
+    await db.bulkAddSourcing(328, [["Marie", "Bai", 9101], ["No", "Mail", 9102], ["Blank", "Email", 9103], ["Dee", "Enyu", 9104], ["Has", "Link", 9105]].map(([f, l, id]) => ({ firstName: f, lastName: l, source: "bullhorn", candidateId: id, overlapStatus: "clear" })), null, "Bella");
+    await q("ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS msg_channel TEXT");
+    await q("UPDATE sourcing_candidates SET review_status='approved', msg_status='failed', msg_draft='Hi ' || first_name || ', who do you know for this one?', msg_subject='Epic PM contract', msg_note='No LinkedIn link on file. Open their record to call or email.'");
+    await q("UPDATE sourcing_candidates SET msg_note='LinkedIn wouldn''t send this one.' WHERE first_name='Has'");
+    const ms = require("./message-sender").register(null, { db, noTimer: true, account: () => "acc", client: { call: async () => { throw new Error("LinkedIn must not be called"); } }, agent: () => require("./agent-queue") });
+    const rowOf = async (f) => (await db.getSourcingForJob(328)).find(c => c.firstName === f);
+    assert.match((await ms.emailInstead(328, (await rowOf("No")).id)).error, /do not email/); assert.match((await ms.emailInstead(328, (await rowOf("Blank")).id)).error, /No email on their Bullhorn record/);
+    assert.match((await ms.emailInstead(328, (await rowOf("Dee")).id)).error, /Marked DNU in Bullhorn\. Not emailed/); assert.match((await ms.emailInstead(328, (await rowOf("Has")).id)).error, /can still go by LinkedIn/);
+    const emailTask = await ms.emailInstead(328, (await rowOf("Marie")).id); assert.deepEqual([emailTask.ok, emailTask.to], [true, "marie@x.co"]);
+    const waitingTask = await db.getOne("SELECT * FROM agent_tasks WHERE id=$1", [emailTask.taskId]);
+    assert.deepEqual([waitingTask.status, waitingTask.kind, waitingTask.to_addr, waitingTask.subject, waitingTask.name], ["awaiting", "email", "marie@x.co", "Epic PM contract", "Marie Bai"], "it waits for Rachel; nothing is sent yet");
+    assert.match(waitingTask.body, /^Hi Marie, who do you know for this one\?\n\nRachel Neill\nCarex \+ Anura Connect$/); assert.match((await rowOf("Marie")).msgNote, /Email to marie@x\.co is waiting for your OK on Today/);
+    assert.equal((await ms.emailInstead(328, (await rowOf("Marie")).id)).error, "An email to them is already waiting for your OK on Today.", "asked twice: one email, not two"); assert.equal((await db.getOne("SELECT COUNT(*)::int n FROM agent_tasks")).n, 1);
+    await hit("POST /api/agent/tasks/:id/approve", { params: { id: emailTask.taskId }, body: {} }); const handed = await hit("POST /api/agent/claim", { body: {} }); assert.deepEqual(handed.tasks.map(t => t.to), ["marie@x.co"]);
+    await hit("POST /api/agent/tasks/:id/done", { params: { id: emailTask.taskId }, body: { ok: true, result: "sent" } });
+    const emailed = await db.getOne("SELECT msg_status, msg_channel, msg_note, msg_sent_at FROM sourcing_candidates WHERE first_name='Marie'"); assert.deepEqual([emailed.msg_status, emailed.msg_channel, emailed.msg_note, !!emailed.msg_sent_at], ["sent", "email", "Sent by email", true]);
+    const ew = [], bl4 = require("./bullhorn-log").register(null, { db, noTimer: true, sleep: async () => {}, read: async () => ({ data: [] }), write: async (p, b, m) => { ew.push([m, p, b]); return { changedEntityId: 1 }; } });
+    await bl4.run({ limit: 50 }); const emailNote = ew.find(w => w[1] === "entity/Note")[2];
+    assert.deepEqual([emailNote.action, emailNote.personReference.id], ["Email", 9101]); assert.match(emailNote.comments, /Rachel emailed them about #328[\s\S]*who do you know/); assert.doesNotMatch(emailNote.comments, /LinkedIn/);
+    await q("DELETE FROM sourcing_candidates"); await q("DELETE FROM agent_tasks"); await q("DELETE FROM candidates WHERE id BETWEEN 9101 AND 9105");
+
     // K93 a resume, from arriving to the recruiter's inbox.
     await q("DELETE FROM sourcing_candidates"); await q("DELETE FROM reply_desk_threads"); await q("DELETE FROM submissions");
     await q("INSERT INTO corporate_users (id,name,email) VALUES (5326,'Jennifer Hemming','jennifer@anuraconnect.com'),(50,'Outside Person','x@elsewhere.com')");
