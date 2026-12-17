@@ -85,8 +85,16 @@ function overlapFor(row, ctx) {
   if (conflict) {
     clientFlag = conflict;
     if (conflict.how === "contract") {
+      // LinkedIn itself says contract, freelance or self-employed for that job: a consultant there is fine.
       clientFlag = null;
-      reasons.unshift("On contract at " + conflict.employer + ", a current client (" + conflict.client + "). A consultant there is fine to recruit; check they aren't the client's employee.");
+      reasons.unshift("On contract at " + conflict.employer + ", a current client (" + conflict.client + "). A consultant there is fine to recruit.");
+    } else if (conflict.how === "unclear" && row.clientOk) {
+      clientFlag = null;
+      reasons.unshift("At " + conflict.employer + ", a current client (" + conflict.client + "); Rachel confirmed they're a consultant there, not an employee.");
+    } else if (conflict.how === "unclear") {
+      // The title says consultant, or Bella read them as one, but nothing says this job is a contract. Rachel decides.
+      clientFlag = { strength: "maybe" };
+      reasons.unshift("At " + conflict.employer + ", a current client (" + conflict.client + "). Looks like a consultant there, but it doesn't say contract. Fine if they're a consultant; confirm they aren't the client's employee before approving.");
     } else if (conflict.strength === "match") {
       status = "client";
       reasons.unshift((conflict.how === "contract" ? "On contract at " : "Works at ") + conflict.employer + ", a current client (" + conflict.client + "). Don't recruit.");
@@ -113,7 +121,7 @@ function overlapFor(row, ctx) {
 
 // Hard stops: already on this job, or works at a current client.
 /** Bullhorn statuses that mean never contact this person, for any job. */
-function neverContact(status) { return /^(dnu|do not use|do not contact)$/i.test(String(status || "").trim()); }
+function neverContact(status) { return /(^|[^a-z])(dnu|do not use|do not contact)([^a-z]|$)/i.test(String(status || "")); }
 function blocked(overlap) { return overlap.status === "on_job" || overlap.status === "client"; }
 
 // What Rachel should message: she approved it and nobody is on this job.

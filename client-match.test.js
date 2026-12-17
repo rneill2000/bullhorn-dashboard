@@ -48,19 +48,25 @@ test("K87 a client is recognized by the name on its signed agreement", () => {
   assert.equal(m.matchClient("MaineHealth", clients).strength, "match");
 });
 
-test("K101 a consultant on contract at a client is fine; the client's own employee is not", () => {
-  const C = ["ChristianaCare"];
-  assert.equal(clientConflict([{ title: "Epic HB Analyst", company: "ChristianaCare" }], C).how, "employee");
-  assert.equal(clientConflict([{ title: "Epic HB Analyst", company: "ChristianaCare", employmentType: "Contract" }], C).how, "contract");
-  assert.equal(clientConflict([{ title: "Epic HB Analyst", company: "ChristianaCare" }], C, "independent_1099").how, "contract");
-  assert.equal(clientConflict([{ title: "Epic HB Analyst", company: "ChristianaCare" }], C, "health_system_fte").how, "employee");
-  const o = require("./sourcing-overlap");
-  const on = o.overlapFor({ overlapStatus: "clear", firstName: "A", lastName: "B", currentRoles: [{ title: "Sr PM", company: "ChristianaCare", employmentType: "Contract" }] }, { clients: C });
-  assert.equal(o.blocked(on), false); assert.equal(on.clientFlag, null); assert.match(on.reasons[0], /On contract at ChristianaCare[\s\S]*fine to recruit/);
-  const emp = o.overlapFor({ overlapStatus: "clear", firstName: "A", lastName: "B", currentRoles: [{ title: "Sr PM", company: "ChristianaCare" }] }, { clients: C });
-  assert.equal(o.blocked(emp), true);
+test("K101 a consultant on contract at a client is fine; the client's own employee is not; a 'consultant' title alone waits for Rachel", () => {
+  const C = ["ChristianaCare"], how = (p, kind) => clientConflict([Object.assign({ company: "ChristianaCare" }, p)], C, kind).how;
+  assert.equal(how({ title: "Epic HB Analyst" }), "employee");
+  assert.equal(how({ title: "Epic HB Analyst", employmentType: "Contract" }), "contract");
+  assert.equal(how({ title: "Sr PM", employmentType: "Freelance" }), "contract");
+  assert.equal(how({ title: "Nurse Consultant, Clinical Informatics", employmentType: "Full-time" }), "employee", "a hospital's own 'consultant' is staff");
+  assert.equal(how({ title: "Epic Consultant" }), "unclear"); assert.equal(how({ title: "Epic HB Analyst" }, "independent_1099"), "unclear");
+  assert.equal(how({ title: "Director of IT", employmentType: "Full-time" }, "independent_1099"), "employee", "what LinkedIn says about that job wins over Bella's reading of the person");
+  assert.equal(clientConflict([{ title: "Epic Consultant", company: "ChristianaCare", employmentType: "Contract" }, { title: "Manager", company: "ChristianaCare", employmentType: "Full-time" }], C).how, "employee", "the strictest current job wins");
+  const o = require("./sourcing-overlap"), row = (role, extra) => o.overlapFor(Object.assign({ overlapStatus: "clear", reviewStatus: "approved", firstName: "A", lastName: "B", currentRoles: [Object.assign({ company: "ChristianaCare" }, role)] }, extra), { clients: C });
+  const on = row({ title: "Sr PM", employmentType: "Contract" });
+  assert.deepEqual([o.blocked(on), on.clientFlag], [false, null]); assert.match(on.reasons[0], /On contract at ChristianaCare[\s\S]*fine to recruit/);
+  const unsure = row({ title: "Epic Consultant" });
+  assert.deepEqual([o.blocked(unsure), unsure.clientFlag], [false, "maybe"], "not dropped, but locked"); assert.match(unsure.reasons[0], /confirm they aren't the client's employee before approving/);
+  assert.equal(o.readyToMessage({ reviewStatus: "approved" }, unsure), false, "can't be messaged until Rachel confirms");
+  assert.equal(row({ title: "Epic Consultant" }, { clientOk: true }).clientFlag, null); assert.match(row({ title: "Epic Consultant" }, { clientOk: true }).reasons[0], /Rachel confirmed they're a consultant/);
+  assert.equal(o.blocked(row({ title: "Sr PM" })), true); assert.equal(o.blocked(row({ title: "Nurse Consultant", employmentType: "Full-time" })), true);
   const { rulesOut } = require("./blurb-triage"), ctx = { clients: C, clientConflict, onList: new Set() };
   assert.equal(rulesOut({ headline: "PM", current_positions: [{ role: "Project Manager", company: "ChristianaCare" }] }, ctx), "works at a current client");
-  assert.equal(rulesOut({ headline: "PM", current_positions: [{ role: "Epic Consultant", company: "ChristianaCare" }] }, ctx), null);
-  assert.deepEqual(["DNU", "do not use", " Do Not Contact ", "Active", "", null].map(o.neverContact), [true, true, true, false, false, false]);
+  assert.equal(rulesOut({ headline: "PM", current_positions: [{ role: "Epic Consultant", company: "ChristianaCare" }] }, ctx), null, "read first, then locked for Rachel");
+  assert.deepEqual(["DNU", "do not use", " Do Not Contact ", "DNU - per client", "Do Not Use (DNU)", "Active", "Undue", "", null].map(o.neverContact), [true, true, true, true, true, false, false, false, false]);
 });

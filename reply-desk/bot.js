@@ -16,7 +16,7 @@
 const store = require("./store");
 const pull = require("./pull");
 const clientMatch = require("../client-match");
-const overlapRules = require("../sourcing-overlap");
+const dnc = require("../do-not-contact");
 const sourcingRules = require("../sourcing-rules");
 
 const MODE = function () { return (process.env.REPLY_BOT_MODE || "draft").toLowerCase(); };
@@ -320,7 +320,8 @@ function parseEvent(b) {
     accountId: b.account_id || d.account_id || (b.account && b.account.id) || null,
     senderName: (b.sender && b.sender.attendee_name) || (d.sender && (d.sender.name || d.sender.attendee_name)) || (msg.sender && msg.sender.name) || null,
     // v2 sends the message itself. With it we know who wrote it without opening the conversation.
-    last: b.object === "Message" && b.is_sender !== undefined ? normMsg(b) : msg.is_sender !== undefined ? normMsg(msg) : null,
+    // Only a plain new message is trusted this way; an edit, deletion or event (reaction, read) is read from LinkedIn as before.
+    last: [b, msg].map(function (m) { return m && m.is_sender !== undefined && (m === msg || b.object === "Message") && !m.is_event && !m.is_edited && !m.is_deleted && m.timestamp ? normMsg(m) : null; }).filter(Boolean)[0] || null,
   };
 }
 
@@ -357,12 +358,16 @@ async function notifyRachel(subject, body, opts) {
 
 const sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
 
-/** {status, chatId} when the person behind a conversation is marked never-contact (DNU) in Bullhorn; null otherwise. */
-async function dnuFor(db, t) {
-  if (!t) return null;
-  const row = (await require("./who").rowsFor(db, [t]).catch(function () { return new Map(); })).get(t.id), id = (row && row.candidate_id) || t.candidate_id;
-  const c = id ? await db.getOne("SELECT status FROM candidates WHERE id = $1", [id]).catch(function () { return null; }) : null;
-  return c && overlapRules.neverContact(c.status) ? { status: String(c.status).trim(), chatId: t.thread_id } : null;
+/**
+ * May we write to the person behind this conversation? null = yes. Otherwise { status, id, sure, chatId, why }.
+ * t: a reply_desk_threads row (or null with a name). Throws if Bullhorn's copy can't be read: callers must not send.
+ */
+async function dnuFor(db, t, name) {
+  if (!t && !name) return null;
+  const row = t ? (await require("./who").rowsFor(db, [t])).get(t.id) : null;
+  const who = cleanName((t && t.name) || name || "");
+  const hit = await dnc.check(db, { candidateId: (row && row.candidate_id) || (t && t.candidate_id) || null, name: who });
+  return hit ? Object.assign(hit, { chatId: t ? t.thread_id : null, why: dnc.why(hit, who) }) : null;
 }
 
 module.exports = function registerReplyBot(app, deps) {
@@ -485,7 +490,8 @@ module.exports = function registerReplyBot(app, deps) {
   /** Something we sent, or Rachel wrote in LinkedIn herself: written down on the conversation. Costs LinkedIn nothing. */
   async function noteOurs(chatId, m) {
     await store.addOurs(db, chatId, OWNER_NAME, m.text, m.when);
-    return db.query("UPDATE reply_desk_threads SET last_sender=$2, last_text=$3, last_at=COALESCE($4::timestamptz,NOW()), column_key=CASE WHEN column_key='needs_you' THEN 'waiting' ELSE column_key END, updated_at=NOW() WHERE thread_id=$1", [chatId, OWNER_NAME, String(m.text || "").slice(0, 500), m.when || null]);
+    // Only when ours is the newest word. A late or repeated notice about an older message of ours must not hide their reply.
+    return db.query("UPDATE reply_desk_threads SET last_sender=$2, last_text=$3, last_at=COALESCE($4::timestamptz,NOW()), column_key=CASE WHEN column_key='needs_you' THEN 'waiting' ELSE column_key END, updated_at=NOW() WHERE thread_id=$1 AND (last_at IS NULL OR $4::timestamptz IS NULL OR $4::timestamptz >= last_at)", [chatId, OWNER_NAME, String(m.text || "").slice(0, 500), m.when || null]);
   }
 
   async function handle(ev) {
@@ -529,8 +535,10 @@ module.exports = function registerReplyBot(app, deps) {
       if (resumes.current) await resumes.current.fromChat(chatId, ctx.name, ctx.messages).catch(function (e) { console.error("[ReplyBot] files: " + e.message); });
       if (handled) return;
       // Nothing is drafted or sent to someone marked DNU, in any mode. The conversation still shows, with the reason.
-      const never = await dnuFor(db, await db.getOne("SELECT id, name, candidate_id, job_id, thread_id FROM reply_desk_threads WHERE thread_id = $1", [chatId]).catch(function () { return null; }));
-      if (never) { await db.query("INSERT INTO reply_bot_log (chat_id,name,candidate_text,action,why) VALUES ($1,$2,$3,'skipped',$4)", [chatId, ctx.name, candidateText, "Marked " + never.status + " in Bullhorn. Don't pursue."]).catch(function () {}); return; }
+      let never;
+      try { never = await dnuFor(db, await db.getOne("SELECT id, name, candidate_id, job_id, thread_id FROM reply_desk_threads WHERE thread_id = $1 ORDER BY id DESC LIMIT 1", [chatId]), ctx.name); }
+      catch (e) { console.error("[ReplyBot] DNU check: " + e.message); return false; } // couldn't check: write nothing, try again on the next look
+      if (never) { await db.query("INSERT INTO reply_bot_log (chat_id,name,candidate_text,action,why) VALUES ($1,$2,$3,'skipped',$4)", [chatId, ctx.name, candidateText, never.why]).catch(function () {}); return; }
       const clients = deps.getClients ? await deps.getClients().catch(function () { return []; }) : [];
       const t0 = Date.now();
       ctx.clients = clients.map(function (c) { return c.name || c; });
@@ -568,6 +576,8 @@ module.exports = function registerReplyBot(app, deps) {
           if (nowLast && !nowLast.fromUs) { inflight.delete(chatId); return handle(ev); }
           return;
         }
+        // They may have been marked DNU while we waited.
+        if (await dnuFor(db, await db.getOne("SELECT id, name, candidate_id, job_id, thread_id FROM reply_desk_threads WHERE thread_id = $1 ORDER BY id DESC LIMIT 1", [chatId]), ctx.name)) return;
         const sent = await sendChat(chatId, ai.reply);
         await store.addOurs(db, chatId, OWNER_NAME, ai.reply).catch(function () {});
         const sentId = sent && (sent.message_id || sent.id || (sent.message && sent.message.id));
@@ -721,7 +731,7 @@ module.exports = function registerReplyBot(app, deps) {
       const pk = Number(req.body && req.body.threadPk);
       // Marked DNU (do not use) in Bullhorn: no reply is written, and LinkedIn isn't read for it. Checked first, so a draft written before they were marked is never shown again.
       const never = await dnuFor(db, await db.getOne("SELECT id, name, candidate_id, job_id, thread_id FROM reply_desk_threads WHERE id = $1", [pk]));
-      if (never) return res.json({ chatId: never.chatId, inbox: inboxOf(never.chatId), dnu: true, draft: "", fit: "no", fitWhy: "Marked " + never.status + " in Bullhorn. Don't pursue.", flags: [] });
+      if (never) return res.json({ chatId: never.chatId, inbox: inboxOf(never.chatId), dnu: true, draft: "", fit: "no", fitWhy: never.why, flags: [] });
       // Opening Today must not re-read LinkedIn: reuse the draft until they write again or Rachel asks for a rewrite.
       const stamp = draftStamp(await db.getOne("SELECT last_at, last_text FROM reply_desk_threads WHERE id = $1", [pk]));
       if (!(req.body && req.body.force)) {
@@ -755,9 +765,11 @@ module.exports = function registerReplyBot(app, deps) {
       const text = String(b.text || "").trim();
       if (!b.chatId || !text) return res.status(400).json({ error: "chatId and text required" });
       if (text.length > 1900) return res.status(400).json({ error: "Too long for LinkedIn" });
-      // Never reach out to a DNU: stopped here too, whatever is on the screen.
-      const never = await dnuFor(db, await db.getOne("SELECT id, name, candidate_id, job_id, thread_id FROM reply_desk_threads WHERE thread_id = $1 ORDER BY id DESC LIMIT 1", [b.chatId]).catch(function () { return null; }));
-      if (never) return res.status(403).json({ error: "Not sent: they're marked " + never.status + " in Bullhorn." });
+      // Never reach out to a DNU: stopped here too, whatever is on the screen. If we can't check, we don't send.
+      let never;
+      try { never = await dnuFor(db, await db.getOne("SELECT id, name, candidate_id, job_id, thread_id FROM reply_desk_threads WHERE thread_id = $1 ORDER BY id DESC LIMIT 1", [b.chatId]), b.name); }
+      catch (e) { return res.status(503).json({ error: "Not sent: couldn't check Bullhorn for DNU. Try again in a minute." }); }
+      if (never) return res.status(403).json({ error: "Not sent. " + never.why });
       await sendChat(b.chatId, text);
       await store.addOurs(db, b.chatId, OWNER_NAME, text).catch(function (e) { console.error("[ReplyBot] keep: " + e.message); });
       const u = deps.getUser ? deps.getUser(req) : null;
@@ -832,10 +844,12 @@ module.exports = function registerReplyBot(app, deps) {
     const t = await db.getOne("UPDATE agent_tasks SET status='claimed', claimed_at=NOW() WHERE id = (SELECT id FROM agent_tasks WHERE kind='nudge' AND status='pending' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *").catch(function () { return null; });
     if (!t) return;
     const ids = JSON.parse(t.subject || "[]");
-    let sent = 0, skipped = 0, notFound = 0, unread = 0;
+    let sent = 0, skipped = 0, notFound = 0, unread = 0, dnu = 0;
     for (const id of ids) {
-      const c = await db.getOne("SELECT id, first_name, last_name, msg_replied_at, nudged_at FROM sourcing_candidates WHERE id=$1", [id]);
+      const c = await db.getOne("SELECT id, candidate_id, first_name, last_name, msg_replied_at, nudged_at FROM sourcing_candidates WHERE id=$1", [id]);
       if (!c || c.msg_replied_at || c.nudged_at) { skipped++; continue; }
+      // Never bump a DNU, including someone marked after the first message. Can't check = left alone.
+      try { if (await dnc.check(db, { candidateId: c.candidate_id, firstName: c.first_name, lastName: c.last_name })) { dnu++; continue; } } catch (e) { unread++; continue; }
       const want = nameKey(c.first_name + " " + c.last_name);
       let chat = null;
       for (const inbox of ["RECRUITER_PRIMARY", "RECRUITER_AWAITING-REPLY", "RECRUITER_UNRESPONDED"]) {
@@ -852,7 +866,7 @@ module.exports = function registerReplyBot(app, deps) {
       sent++;
       await sleep(20000 + Math.random() * 25000); // human pace
     }
-    await db.query("UPDATE agent_tasks SET status='done', done_at=NOW(), result=$2 WHERE id=$1", [t.id, "Nudged " + sent + ", skipped " + skipped + " (replied or already nudged), not found " + notFound + (unread ? ", couldn't check " + unread + " so left them alone" : "")]);
+    await db.query("UPDATE agent_tasks SET status='done', done_at=NOW(), result=$2 WHERE id=$1", [t.id, "Nudged " + sent + ", skipped " + skipped + " (replied or already nudged), not found " + notFound + (unread ? ", couldn't check " + unread + " so left them alone" : "") + (dnu ? ", " + dnu + " marked DNU so not contacted" : "")]);
   }
   setInterval(function () { if (uniOn()) ready().then(proposeNudges).catch(function (e) { console.error("[Nudge] " + e.message); }); }, 6 * 3600 * 1000).unref();
   setTimeout(function () { if (uniOn()) ready().then(proposeNudges).catch(function () {}); }, 120000);

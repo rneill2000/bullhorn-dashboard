@@ -161,6 +161,36 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     assert.deepEqual((await hit("GET /api/agent/job-news")).news.map(x => [x.job_id, x.who, x.client_name]), [[328, "Melissa", "Maine Health"]]);
     assert.equal((await hit("POST /api/agent/job-news/:id/:what(used|ignored)", { params: { id: n1st.id, what: "used" } })).ok, true); assert.equal((await hit("GET /api/agent/job-news")).news.length, 0);
 
+    // K100 never reach out to a DNU: their own record, a same-name record, however the status is worded; Grok's tasks too.
+    const dnc = require("./do-not-contact");
+    await q("INSERT INTO candidates (id,first_name,last_name,status) VALUES (9001,'Ryne','Henderson','DNU'),(9002,'Pat','Lee','Active'),(9003,'Pat','Leeson, PMP','DNU - per client'),(9004,'Sam','Okafor PMP','Do Not Contact'),(9005,'Dana','Free','Active')");
+    assert.deepEqual(await dnc.check(db, { candidateId: 9001 }), { status: "DNU", id: 9001, sure: true });
+    assert.deepEqual(await dnc.check(db, { name: "Ryne Henderson, MBA" }), { status: "DNU", id: 9001, sure: false }, "no record linked: the name is enough to hold it");
+    assert.equal(await dnc.check(db, { candidateId: 9002, firstName: "Pat", lastName: "Lee" }), null, "Lee is not Leeson");
+    assert.equal((await dnc.check(db, { firstName: "Pat", lastName: "Leeson" })).status, "DNU - per client");
+    assert.equal((await dnc.check(db, { candidateId: 9005, name: "Sam Okafor" })).id, 9004, "linked to one record, but a same-name record is DNU");
+    assert.equal(await dnc.check(db, { name: "Kim S." }), null); assert.equal(await dnc.check(db, { candidateId: 9005, name: "Dana Free" }), null);
+    await assert.rejects(dnc.check({ getOne: async () => { throw new Error("db down"); } }, { candidateId: 1 }), /db down/, "a failed check is an error, never a yes");
+    assert.deepEqual([...(await dnc.names(db))].sort(), ["pat|leeson", "ryne|henderson", "sam|okafor"]);
+    const queue = require("./agent-queue"); // registered above (K92); create() is on the module
+    await q("DELETE FROM agent_tasks");
+    await queue.create({ kind: "email", name: "Ryne Henderson", to: "ryne@x.co", subject: "Hi", body: "Hi Ryne" }); await queue.create({ kind: "text", name: "Dana Free", to: "608-555-0111", body: "Hi Dana" });
+    await q("UPDATE agent_tasks SET status='pending'");
+    const claimed = await hit("POST /api/agent/claim", { body: {} });
+    assert.deepEqual(claimed.tasks.map(t => t.name), ["Dana Free"], "Grok is never handed a message to a DNU");
+    assert.match((await db.getOne("SELECT status, result FROM agent_tasks WHERE name='Ryne Henderson'")).result, /marked DNU in Bullhorn/); assert.equal((await db.getOne("SELECT status FROM agent_tasks WHERE name='Ryne Henderson'")).status, "cancelled");
+
+    // K95 a free date only goes on a record we're sure is theirs: never one matched by name alone.
+    await q("DELETE FROM reply_desk_threads"); await q("DELETE FROM sourcing_candidates");
+    await rd.upsertThread(db, { source: "linkedin", threadId: "CLASSIC_Dana", name: "Dana Free", messages: [{ sender: "Dana Free", text: "I'm not available until March.", when: new Date(Date.now() - 3600000).toISOString() }] }, { ownerName: "Rachel Neill", recruiting: true });
+    await q("UPDATE reply_desk_threads SET candidate_id=9005 WHERE thread_id='CLASSIC_Dana'"); // what a name-only match looks like
+    let asked = 0; const w3 = [], bl3 = require("./bullhorn-log").register(null, { db, noTimer: true, sleep: async () => {}, free: async () => { asked++; return { date: new Date(Date.now() + 40 * 864e5).toISOString().slice(0, 10), said: "", openNow: false }; },
+      read: async (p) => /\/notes$/.test(p) ? { data: [] } : /^entity/.test(p) ? { data: { id: 9005 } } : { data: [] }, write: async (p, b, m) => { w3.push([m, p, b]); return { changedEntityId: 1 }; } });
+    await bl3.run({ limit: 50 }); assert.equal(w3.filter(w => w[2] && w[2].dateAvailable).length, 0, "nothing written to a name-only match"); assert.equal(asked, 0, "and the AI isn't asked");
+    await db.bulkAddSourcing(328, [{ firstName: "Dana", lastName: "Free", source: "linkedin", overlapStatus: "clear", candidateId: 9005, publicLinkedinUrl: "https://www.linkedin.com/in/dana-free" }], null, "Bella");
+    await bl3.run({ limit: 50 }); assert.equal(w3.filter(w => w[2] && w[2].dateAvailable).length, 1, "written once their job-list entry points at the record");
+    await q("DELETE FROM reply_desk_threads"); await q("DELETE FROM sourcing_candidates"); await q("DELETE FROM candidates WHERE id BETWEEN 9001 AND 9005");
+
     // K93 a resume, from arriving to the recruiter's inbox.
     await q("DELETE FROM sourcing_candidates"); await q("DELETE FROM reply_desk_threads"); await q("DELETE FROM submissions");
     await q("INSERT INTO corporate_users (id,name,email) VALUES (5326,'Jennifer Hemming','jennifer@anuraconnect.com'),(50,'Outside Person','x@elsewhere.com')");
