@@ -229,9 +229,14 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     assert.deepEqual([waitingTask.status, waitingTask.kind, waitingTask.to_addr, waitingTask.subject, waitingTask.name], ["awaiting", "email", "marie@x.co", "Epic PM contract", "Marie Bai"], "it waits for Rachel; nothing is sent yet");
     assert.match(waitingTask.body, /^Hi Marie, who do you know for this one\?\n\nRachel Neill\nCarex \+ Anura Connect$/); assert.match((await rowOf("Marie")).msgNote, /Email to marie@x\.co is waiting for your OK on Today/);
     assert.equal((await ms.emailInstead(328, (await rowOf("Marie")).id)).error, "An email to them is already waiting for your OK on Today.", "asked twice: one email, not two"); assert.equal((await db.getOne("SELECT COUNT(*)::int n FROM agent_tasks")).n, 1);
+    await db.bulkAddSourcing(460, [{ firstName: "Marie", lastName: "Bai", source: "bullhorn", candidateId: 9101, overlapStatus: "clear" }], null, "Bella");
+    await q("UPDATE sourcing_candidates SET review_status='approved', msg_status='failed', msg_draft='Hi Marie, a second job', msg_note='No LinkedIn link on file. Open their record to call or email.' WHERE job_id=460");
+    const otherJob = await ms.emailInstead(460, (await db.getSourcingForJob(460))[0].id);
+    assert.equal(otherJob.error, "They already have an email waiting for your OK on Today about #328. Send that one first.", "on two jobs: one email at a time, and the second row isn't left saying it's waiting");
+    assert.match((await db.getSourcingForJob(460))[0].msgNote, /^No LinkedIn link/); assert.equal((await db.getOne("SELECT COUNT(*)::int n FROM agent_tasks")).n, 1);
     await hit("POST /api/agent/tasks/:id/approve", { params: { id: emailTask.taskId }, body: {} }); const handed = await hit("POST /api/agent/claim", { body: {} }); assert.deepEqual(handed.tasks.map(t => t.to), ["marie@x.co"]);
     await hit("POST /api/agent/tasks/:id/done", { params: { id: emailTask.taskId }, body: { ok: true, result: "sent" } });
-    const emailed = await db.getOne("SELECT msg_status, msg_channel, msg_note, msg_sent_at FROM sourcing_candidates WHERE first_name='Marie'"); assert.deepEqual([emailed.msg_status, emailed.msg_channel, emailed.msg_note, !!emailed.msg_sent_at], ["sent", "email", "Sent by email", true]);
+    const emailed = await db.getOne("SELECT msg_status, msg_channel, msg_note, msg_sent_at FROM sourcing_candidates WHERE first_name='Marie' AND job_id=328"); assert.deepEqual([emailed.msg_status, emailed.msg_channel, emailed.msg_note, !!emailed.msg_sent_at], ["sent", "email", "Sent by email", true]);
     const ew = [], bl4 = require("./bullhorn-log").register(null, { db, noTimer: true, sleep: async () => {}, read: async () => ({ data: [] }), write: async (p, b, m) => { ew.push([m, p, b]); return { changedEntityId: 1 }; } });
     await bl4.run({ limit: 50 }); const emailNote = ew.find(w => w[1] === "entity/Note")[2];
     assert.deepEqual([emailNote.action, emailNote.personReference.id], ["Email", 9101]); assert.match(emailNote.comments, /Rachel emailed them about #328[\s\S]*who do you know/); assert.doesNotMatch(emailNote.comments, /LinkedIn/);
