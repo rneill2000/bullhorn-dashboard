@@ -3,11 +3,13 @@
 // Every 20 minutes from 8am to 6pm Central, hourly from 7am and until 9pm, and right away when Grok or the dashboard asks (at most every 2 minutes).
 // Every look asks LinkedIn itself, never a saved copy, and that route allows 100 calls a day: this schedule uses 68.
 // One list call per inbox: a conversation is opened only when its last message is new to us and theirs.
+// The list already carries each conversation's newest message, and it is handed on: if the conversation itself can't
+// be opened (reading conversations has its own daily limit), Rachel still sees who wrote and what they said.
 
 const INBOXES = ["RECRUITER_PRIMARY", "CLASSIC_PRIMARY"];
 const EVERY = 20 * 60000, QUIET = 60 * 60000, MIN_GAP = 2 * 60000, FIRST_LOOK = 36 * 3600000;
 
-/** deps: { list(inbox) -> chats, norm(message), seen: {get(id), set(id, stamp)}, ours(chat, msg), theirs(chat) -> bool, saveTime(iso), now? } */
+/** deps: { list(inbox) -> chats, norm(message), seen: {get(id), set(id, stamp)}, ours(chat, msg), theirs(chat, msg) -> bool, saveTime(iso), now? } */
 function create(deps) {
   const now = deps.now || Date.now;
   let running = null, last = 0, waitUntil = 0, problem = "";
@@ -28,7 +30,7 @@ function create(deps) {
           const when = new Date(m.when || c.updated_at || 0).getTime();
           if (when && now() - when > FIRST_LOOK) { await deps.seen.set(c.id, s); continue; } // old news
           if (m.fromUs) { await deps.ours(c, m); await deps.seen.set(c.id, s); continue; }
-          if (await deps.theirs(c)) { out.fresh++; await deps.seen.set(c.id, s); } else out.failed++; // tried again next time
+          if (await deps.theirs(c, m)) { out.fresh++; await deps.seen.set(c.id, s); } else out.failed++; // tried again next time
         }
         looked++;
       } catch (e) {

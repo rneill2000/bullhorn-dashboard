@@ -20,6 +20,7 @@ const blurbs = require("./blurb-triage");
 const clientMatch = require("./client-match");
 const roleNotes = require("./role-notes");
 const peopleDb = require("./people-db");
+const profileBudget = require("./profile-budget");
 
 const MODEL = process.env.SOURCING_MODEL || "claude-sonnet-5-5";
 const UNI = function () { return (process.env.UNIPILE_BASE || "https://api.unipile.com/v2").replace(/\/+$/, ""); };
@@ -197,6 +198,7 @@ module.exports = function registerSourcingEngine(app, deps) {
     return out.sort(function (a, b) { return b.score - a.score; }).slice(0, 15);
   }
 
+  const lookups = profileBudget.create(db);
   async function cachedProfile(id) {
     await peopleDb.ensure(db);
     const r = await db.getOne("SELECT data FROM li_profile_cache WHERE li_id = $1 AND fetched_at > NOW() - INTERVAL '60 days'", [id]);
@@ -227,6 +229,7 @@ module.exports = function registerSourcingEngine(app, deps) {
     for (const c of old) {
       try {
         const full = await paced(function () { return uni("/" + ACC() + "/users/" + encodeURIComponent(c.liId) + "?with_sections=linkedin_*"); });
+        await lookups.spent("sourcing");
         await db.query("UPDATE li_profile_cache SET data=$2, fetched_at=NOW() WHERE li_id=$1", [c.liId, JSON.stringify(full)]);
         await remember(c.liId, (await claude(PERSON_SYS, "THE JOB'S APP: " + job.app + "\nPROFILE:\n" + flatten(full).slice(0, 9000), 3000)).data, null, full);
       } catch (e) { if (e.rateLimited || e.sessionConflict || e.status === 401) break; }
@@ -284,6 +287,8 @@ module.exports = function registerSourcingEngine(app, deps) {
 
     const out = [];
     let k = 0, finished = 0;
+    // The last lookups of the day belong to sending: show the strongest search results, marked as not fully read.
+    if (budget <= 0 && queue.length) { stop = true; st.problem = "the rest of today's LinkedIn profile lookups are kept for sending your messages"; }
     const goal = Math.min(budget, queue.length);
     const good = function () { return out.filter(function (c) { return c.band !== "C"; }).length; };
     await Promise.all([0, 1, 2, 3].map(async function () { while (k < queue.length && st.read < budget && !stop && good() < ENOUGH) { const p = queue[k++]; await one(p); finished++; say("Reading the best profiles", Math.min(finished, goal), goal); } }));
@@ -307,7 +312,7 @@ module.exports = function registerSourcingEngine(app, deps) {
         st.failed++; return;
       }
       if (fromCache) st.cached++;
-      else { if (fromSearch) st.complete++; else st.read++; await db.query("INSERT INTO li_profile_cache (li_id, data) VALUES ($1,$2) ON CONFLICT (li_id) DO UPDATE SET data=EXCLUDED.data, fetched_at=NOW()", [id, JSON.stringify(full)]).catch(function () {}); }
+      else { if (fromSearch) st.complete++; else { st.read++; await lookups.spent("sourcing"); } await db.query("INSERT INTO li_profile_cache (li_id, data) VALUES ($1,$2) ON CONFLICT (li_id) DO UPDATE SET data=EXCLUDED.data, fetched_at=NOW()", [id, JSON.stringify(full)]).catch(function () {}); }
       const text = flatten(full || p).slice(0, 9000);
       const quick = rules.hardExclude({ profileText: text, headline: p.headline || p.title });
       // A search result may leave certifications off, so there a missing one is a question to ask, not a no.
@@ -340,7 +345,7 @@ module.exports = function registerSourcingEngine(app, deps) {
     step(jobId, "Looking back at profiles I've already read");
     const seenBefore = await rememberedCandidates(job, clients).catch(function (e) { console.error("[Sourcing] memory: " + e.message); return []; });
     step(jobId, "Searching LinkedIn Recruiter");
-    const found = process.env.UNIPILE_API_KEY ? await linkedinCandidates(job, clients, MAX_PROFILES, function (text, d, t) { step(jobId, text, d, t); }, repeat) : [];
+    const found = process.env.UNIPILE_API_KEY ? await linkedinCandidates(job, clients, Math.min(MAX_PROFILES, await lookups.left()), function (text, d, t) { step(jobId, text, d, t); }, repeat) : [];
     const known = new Set(seenBefore.map(function (c) { return c.liId; }));
     const fresh = found.filter(function (c) { return !c.thin || !known.has(c.liId); });
     const again = new Set(fresh.map(function (c) { return c.liId; }));

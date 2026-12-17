@@ -35,7 +35,7 @@ module.exports = function registerReplyDesk(app, deps) {
       const people = await who.forThreads(db, open).catch(function (e) { console.error("[Reply Desk] who: " + e.message); return new Map(); });
       open.forEach(function (t) { t.person = people.get(t.id) || null; });
       res.json({ columns: classify.COLUMNS, labels: classify.COLUMN_LABELS, board: board,
-        autoReplyOn: AUTO_REPLY_ON, since: reader.REPLY_DESK_START, lastChecked: await store.lastChecked(db), problem: (pull.current && pull.current.problem()) || "" });
+        autoReplyOn: AUTO_REPLY_ON, since: reader.REPLY_DESK_START, lastChecked: await store.lastChecked(db), problem: [(pull.current && pull.current.problem()) || "", require("../unipile").limitsText()].filter(Boolean).join(". ") });
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
 

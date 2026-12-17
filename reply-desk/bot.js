@@ -243,6 +243,17 @@ async function chatMessages(chatId) {
   list.sort(function (a, b) { return new Date(a.when || 0) - new Date(b.when || 0); }); // oldest first
   return list;
 }
+/** What we already hold of a conversation plus their newest message from the inbox list: used when LinkedIn won't let us open it. */
+function withLatest(held, last) {
+  const out = (held || []).filter(function (m) { return m && m.text; }).slice();
+  const text = String((last && last.text) || "").trim();
+  if (!text) return out;
+  const at = last.when ? new Date(last.when).getTime() : NaN;
+  const have = out.some(function (m) { const t = m.when ? new Date(m.when).getTime() : NaN; return !!m.fromUs === !!last.fromUs && String(m.text).trim() === text && (isNaN(t) || isNaN(at) || Math.abs(t - at) < 600000); });
+  if (!have) out.push(last);
+  return out;
+}
+const PARTIAL = "couldn't re-read the whole conversation (LinkedIn's daily limit)";
 async function chatInfo(chatId) {
   try { return await uni("/" + UNI_ACC() + "/chats/" + encodeURIComponent(chatId)); } catch (e) { return null; }
 }
@@ -283,6 +294,7 @@ async function liveProfile(db, chatId) {
     try { p = await uni("/" + UNI_ACC() + path); if (p && Object.keys(p).length > 3) break; } catch (e) { lastErr = e.message; p = null; }
   }
   if (!p) { await db.query("INSERT INTO reply_bot_profiles (chat_id, user_id, text, error, fetched_at) VALUES ($1,$2,'',$3, NOW() - INTERVAL '6 days 23 hours') ON CONFLICT (chat_id) DO UPDATE SET user_id=EXCLUDED.user_id, error=EXCLUDED.error", [chatId, uid, lastErr.slice(0, 300)]).catch(function () {}); return ""; }
+  await require("../profile-budget").create(db).spent("replies");
   const text = flattenProfile(p).slice(0, 12000);
   const pub = (p && (p.public_profile_url || (p.public_identifier && "https://www.linkedin.com/in/" + p.public_identifier))) ||
     (otherUserId.last && (otherUserId.last.profile_url || (otherUserId.last.public_identifier && "https://www.linkedin.com/in/" + otherUserId.last.public_identifier))) || null;
@@ -367,8 +379,23 @@ module.exports = function registerReplyBot(app, deps) {
     return schema;
   }
 
+  /** The conversation from our own copy: what the Reply Desk kept, or at least the first message we sent them. */
+  async function heldMessages(chatId) {
+    const rows = await store.transcript(db, chatId).catch(function () { return []; });
+    if (rows.length) return rows.map(function (r) { return { fromUs: String(r.sender || "").indexOf(OWNER_NAME) === 0, text: r.text, when: r.sent_at }; });
+    const first = await db.getOne("SELECT msg_draft, msg_sent_at FROM sourcing_candidates WHERE msg_chat_id = $1 AND msg_status = 'sent' ORDER BY msg_sent_at DESC NULLS LAST LIMIT 1", [chatId]).catch(function () { return null; });
+    return first && first.msg_draft ? [{ fromUs: true, text: first.msg_draft, when: first.msg_sent_at }] : [];
+  }
+
   async function context(chatId, ev) {
-    const raw = await chatMessages(chatId);
+    let raw, partial = false;
+    try { raw = await chatMessages(chatId); }
+    catch (e) {
+      // Reading conversations is used up for the day, but the inbox list gave us their newest message: work from that
+      // and our own copy instead of leaving Rachel with "couldn't be opened". Never sent without her.
+      if (!e.rateLimited || !ev.last || !ev.last.text || ev.last.fromUs) throw e;
+      raw = withLatest(await heldMessages(chatId), ev.last); partial = true;
+    }
     const botIds = new Set((await db.getAll("SELECT provider_message_id FROM reply_bot_sent WHERE chat_id = $1", [chatId])).map(function (r) { return r.provider_message_id; }));
     const messages = raw.filter(function (m) { return m.text; }).map(function (m) { return Object.assign(m, { byBot: botIds.has(m.id) }); });
     let name = ev.senderName;
@@ -395,8 +422,9 @@ module.exports = function registerReplyBot(app, deps) {
     const marked = await db.getOne("SELECT reason FROM bot_not_targets WHERE chat_id = $1", [chatId]).catch(function () { return null; });
     const excluded = marked ? "Rachel marked not a target" + (marked.reason ? ": " + marked.reason : "") : sourcingRules.hardExclude({ cand_title: row && row.cand_title, current_roles: row && row.current_roles, ai_read: row && row.ai_read, profileText: profileText });
     if (excluded) notes = "HARD NO: " + excluded + ". fit=no.\n" + notes;
+    if (partial) notes = "NOTE: LinkedIn's daily limit stopped us re-reading this conversation. Below is their newest message plus what we had saved; an earlier message of theirs may be missing, so don't assume you've seen everything.\n" + notes;
     const lessons = (await db.getAll("SELECT text, name FROM bot_feedback ORDER BY id DESC LIMIT 25").catch(function () { return []; })).map(function (r) { return (r.name ? "(" + r.name + ") " : "") + r.text; });
-    return { lessons: lessons, name: name, messages: messages, job: job, notes: notes, profileText: profileText, contact: extractContact(messages), excluded: excluded };
+    return { lessons: lessons, name: name, messages: messages, job: job, notes: notes, profileText: profileText, contact: extractContact(messages), excluded: excluded, partial: partial };
   }
 
   const BASE = function () { return process.env.BASE_URL || "https://dashboard.anuraconnect.com"; };
@@ -491,6 +519,7 @@ module.exports = function registerReplyBot(app, deps) {
       const metric = await db.getOne("INSERT INTO reply_bot_metrics (chat_id, received_at, their_msg_at, decided_at, ai_ms, input_tokens, output_tokens, model) VALUES ($1,$2,$3,NOW(),$4,$5,$6,$7) RETURNING id",
         [chatId, ev.receivedAt || new Date().toISOString(), lastThem && lastThem.when ? new Date(lastThem.when).toISOString() : null, Date.now() - t0, u.input_tokens || null, u.output_tokens || null, process.env.REPLY_BOT_MODEL || "claude-sonnet-5-5"]).catch(function () { return null; });
       let d = decide({ mode: MODE(), ai: ai, candidateText: candidateText, clients: clients, messages: ctx.messages, job: ctx.job, contact: ctx.contact, excluded: ctx.excluded });
+      if (ctx.partial) { d.send = false; d.why.push(PARTIAL); } // she reads it first: we may not have seen everything
       if ((ctx.contact.email || ctx.contact.phone) && deps.agent && !ctx.excluded && ai.fit === "yes") {
         try {
           if (ctx.contact.email) { const w = await writeFollowUp("email", ctx, isUrgent(ctx.job)); await deps.agent.create({ kind: "email", name: ctx.name, chatId: chatId, jobId: ctx.job && ctx.job.id, to: ctx.contact.email, subject: w.subject, body: w.body }); }
@@ -550,7 +579,7 @@ module.exports = function registerReplyBot(app, deps) {
       set: function (id, s) { return db.query("INSERT INTO reply_desk_seen (chat_id, stamp) VALUES ($1,$2) ON CONFLICT (chat_id) DO UPDATE SET stamp=EXCLUDED.stamp", [id, s]); } },
     ours: async function (c, m) { await store.addOurs(db, c.id, OWNER_NAME, m.text, m.when); return db.query("UPDATE reply_desk_threads SET last_sender=$2, last_text=$3, last_at=COALESCE($4::timestamptz,NOW()), column_key=CASE WHEN column_key='needs_you' THEN 'waiting' ELSE column_key END, updated_at=NOW() WHERE thread_id=$1", [c.id, OWNER_NAME, String(m.text || "").slice(0, 500), m.when || null]); },
     // handle() stops early for plenty of good reasons; only false means it has to be tried again.
-    theirs: async function (c) { return (await handle({ chatId: c.id, senderName: c.name || c.title || null, receivedAt: new Date().toISOString() })) !== false; },
+    theirs: async function (c, m) { return (await handle({ chatId: c.id, senderName: c.name || c.title || null, receivedAt: new Date().toISOString(), last: m })) !== false; },
     saveTime: function (t) { return db.query("INSERT INTO reply_desk_looks (id, looked_at) VALUES (1,$1) ON CONFLICT (id) DO UPDATE SET looked_at=EXCLUDED.looked_at", [t]); },
   });
   setInterval(function () { if (db.ready && uniOn() && MODE() !== "off" && pull.current.due()) pull.current.run().catch(function (e) { console.error("[Inbox] " + e.message); }); }, 60000).unref();
@@ -582,8 +611,9 @@ module.exports = function registerReplyBot(app, deps) {
       const chats = items(await uni("/" + UNI_ACC() + "/inboxes/" + encodeURIComponent(want) + "/chats?limit=5"));
       const first = chats[0];
       let msgs = [];
-      if (first) msgs = await chatMessages(first.id || first.chat_id);
-      res.json({ ok: true, account: UNI_ACC(), inboxes: inboxIds, inbox: want, chats: chats.map(function (c) { return { id: c.id, name: c.name || c.title, keys: Object.keys(c) }; }),
+      // Opening a conversation spends one of the day's conversation reads, which replies need: only when asked (?deep=1).
+      if (first && req.query.deep) msgs = await chatMessages(first.id || first.chat_id);
+      res.json({ ok: true, limits: unipileApi.limits(), account: UNI_ACC(), inboxes: inboxIds, inbox: want, chats: chats.map(function (c) { return { id: c.id, name: c.name || c.title, keys: Object.keys(c) }; }),
         sampleMessageKeys: msgs[0] ? Object.keys(msgs[0]) : [], sampleCount: msgs.length, lastWebhook: lastRaw });
     } catch (e) { res.status(502).json({ ok: false, error: e.message }); }
   });
@@ -803,7 +833,7 @@ module.exports = function registerReplyBot(app, deps) {
   app.get("/api/reply-bot/status", async function (req, res) {
     try {
       await ready();
-      res.json({ mode: MODE(), unipile: uniOn(), alerts: { email: !!process.env.REPLY_BOT_ALERT_EMAIL, sms: !!process.env.TWILIO_ACCOUNT_SID },
+      res.json({ mode: MODE(), unipile: uniOn(), limits: unipileApi.limits(), alerts: { email: !!process.env.REPLY_BOT_ALERT_EMAIL, sms: !!process.env.TWILIO_ACCOUNT_SID },
         recent: await db.getAll("SELECT name, action, why, category, draft, created_at FROM reply_bot_log ORDER BY id DESC LIMIT 30") });
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
@@ -821,6 +851,7 @@ module.exports.nameKey = nameKey;
 module.exports.inboxOf = inboxOf;
 module.exports.parseAi = parseAi;
 module.exports.normMsg = normMsg;
+module.exports.withLatest = withLatest;
 module.exports.userPrompt = userPrompt;
 module.exports.systemPrompt = systemPrompt;
 module.exports.isWebhookPath = function (p) { return p === "/api/unipile/webhook"; };
