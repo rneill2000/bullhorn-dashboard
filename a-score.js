@@ -49,6 +49,22 @@ function handsOn(f, job) {
   return fitsJob(f.mainApp, job) ? "alt" : "none";
 }
 
+// Rachel: Medix, Evergreen and Incisive have the best consultants; Pivot Point is second. Anyone working there is worth getting in front of.
+const BEST_FIRMS = [/\bmedix\b/i, /\bevergreen\b/i, /\bincisive\b/i], NEXT_FIRMS = [/\bpivot\s*point\b/i];
+const FIRM_NAMES = ["Medix", "Evergreen Healthcare Partners", "Incisive", "Pivot Point"];
+/** {tier: 1|2, name, now: bool} for the best firm on their record, or null. */
+function firm(f) {
+  f = f || {};
+  const now = [f.company, f.currentEmployer].concat((f.currentRoles || []).map(function (r) { return r && r.company; })).filter(Boolean);
+  const all = now.concat(f.competitorFirms || []);
+  const find = function (list, res) { for (const re of res) { const m = list.find(function (x) { return re.test(String(x)); }); if (m) return String(m); } return null; };
+  for (const t of [[1, BEST_FIRMS], [2, NEXT_FIRMS]]) {
+    const cur = find(now, t[1]), any = cur || find(all, t[1]);
+    if (any) return { tier: t[0], name: any.slice(0, 40), now: !!cur };
+  }
+  return null;
+}
+
 const isPmJob = function (job) { return /\bpm\b|program|project/i.test((job && job.role) || ""); };
 const PM_TITLE = /\b(project|program|portfolio|implementation)\s+(project\s+)?(manager|director|lead)\b|\bPMO\b|\bPM\b(?!\s*&)/i;
 /** "yes" = has run projects as the job; "some" = led teams, or ran Epic installs (Epic's implementation staff are project managers); "no". */
@@ -95,6 +111,8 @@ function score(f, job) {
   const consults = /consultant|independent|firm/.test(f.currentType || "") || (f.competitorFirms || []).length > 0 || f.roleType === "consultant";
   if (consults) { s += 15; why.push("consults"); }
   else if (f.epicAlumni && monthsSince(f.epicLeftDate) != null && monthsSince(f.epicLeftDate) <= 18) { s += 15; why.push("fresh out of Epic"); }
+  const fm = firm(f);
+  if (fm) { s += fm.tier === 1 ? 12 : 6; why.push((fm.now ? "at " : "was at ") + fm.name + (fm.tier === 1 ? ", one of the best firms" : "")); }
   const age = f.forApp && job.app && !sameApp(f.forApp, job.app) ? null : monthsSince(f.lastHandsOnBuild);
   if (age != null && age <= 24) { s += 15; why.push("hands-on " + (age < 2 ? "now" : Math.round(age) + " mo ago")); }
   else if (age != null && pm !== "yes") { s -= 15; why.push("last hands-on " + Math.round(age / 12) + "+ yrs ago"); }
@@ -114,4 +132,4 @@ function score(f, job) {
   return { score: s, band: s >= 70 ? "A" : s >= 45 ? "B" : "C", why: why.join(", "), ask: ask };
 }
 
-module.exports = { score: score, handsOn: handsOn, sameApp: sameApp, fitsJob: fitsJob, pmEvidence: pmEvidence, monthsSince: monthsSince };
+module.exports = { score: score, firm: firm, FIRM_NAMES: FIRM_NAMES, handsOn: handsOn, sameApp: sameApp, fitsJob: fitsJob, pmEvidence: pmEvidence, monthsSince: monthsSince };
