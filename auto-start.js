@@ -4,6 +4,8 @@
 // - GET /api/jobs/not-started lists every open job with no Bella work yet, for a one-tap Start on Today.
 // - Urgent and hot jobs don't stop at one search: she keeps looking for people she hasn't seen for that job until it's
 //   covered, closed or on hold in Bullhorn. Runs on the server, so nobody's computer needs to be on.
+// - An Urgent job that is Accepting Candidates starts by itself however old it is, one every few minutes (Rachel, Dec 17, 2026).
+//   Urgent but closed, covered or on hold does not.
 // AUTO_START_JOBS=off turns the automatic part off.
 
 // The status decides. A covered job can still be flagged open in Bullhorn.
@@ -27,6 +29,13 @@ module.exports = function registerAutoStart(app, deps) {
       " AND NOT EXISTS (SELECT 1 FROM sourcing_candidates s WHERE s.job_id = j.id)" +
       " ORDER BY (j.type IN (1,2)) DESC, j.date_added DESC LIMIT 30",
       sinceDays ? [Date.now() - sinceDays * 864e5] : []);
+  }
+
+  /** The oldest-waiting Urgent job that is Accepting Candidates and has had no search at all. */
+  async function urgentWaiting() {
+    return db.getOne("SELECT j.id, j.title FROM jobs j WHERE j.type = 1 AND j.status = 'Accepting Candidates' AND COALESCE(j.is_deleted,false) = false" + REAL +
+      " AND NOT EXISTS (SELECT 1 FROM sourcing_requests r WHERE r.job_id = j.id) AND NOT EXISTS (SELECT 1 FROM sourcing_candidates s WHERE s.job_id = j.id)" +
+      " AND NOT EXISTS (SELECT 1 FROM sourcing_requests q WHERE q.status IN ('queued','running') AND q.job_id > 0) ORDER BY j.date_added LIMIT 1");
   }
 
   app.get("/api/jobs/not-started", async function (req, res) {
@@ -56,14 +65,17 @@ module.exports = function registerAutoStart(app, deps) {
         await db.createSourcingRequest(j.id, "", { id: "auto", name: "Auto-start (new job)" });
         console.log("[AutoStart] queued Bella for job " + j.id + " " + j.title);
       }
+      const u = await urgentWaiting();
+      if (u) { await db.createSourcingRequest(u.id, "", { id: "auto", name: "Auto-start (urgent job)" }); console.log("[AutoStart] queued Bella for urgent job " + u.id + " " + u.title); return u.id; }
     } catch (e) { console.error("[AutoStart] " + e.message); }
+    return null;
   }
   if (!deps.noTimer) {
     setTimeout(tick, 90 * 1000).unref();
     setInterval(tick, 5 * 60 * 1000).unref(); // a new job is picked up within minutes
     setInterval(function () { again().catch(function (e) { console.error("[AutoStart] again: " + e.message); }); }, 10 * 60 * 1000).unref();
   }
-  return { again: again, notStarted: notStarted };
+  return { again: again, notStarted: notStarted, tick: tick };
 };
 module.exports.AGAIN = AGAIN;
 module.exports.OPEN = OPEN;
