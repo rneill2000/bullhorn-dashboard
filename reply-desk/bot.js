@@ -226,6 +226,7 @@ const UNI_BASE = function () { return (process.env.UNIPILE_BASE || "https://api.
 const UNI_ACC = function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; };
 function uniOn() { return !!process.env.UNIPILE_API_KEY; }
 const unipileApi = require("../unipile");
+const resumes = require("../resumes");
 const uniClient = unipileApi.create({ base: UNI_BASE, account: UNI_ACC, key: function () { return process.env.UNIPILE_API_KEY; } });
 const uni = function (path, init, maxAge) { return uniClient.call(path, init, { maxAge: maxAge }); };
 const perPage = function (inbox) { return /^CLASSIC/.test(inbox) ? 20 : 50; }; // the personal inbox refuses bigger pages
@@ -234,7 +235,8 @@ function items(j) { return (j && (j.items || j.data || j.messages || j.chats)) |
 /** Normalize a v1 or v2 message object. */
 function normMsg(m) {
   const fromUs = m.is_sender === 1 || m.is_sender === true || m.from_me === true || m.direction === "outbound" || m.direction === "sent";
-  return { id: m.id || m.message_id || m.provider_id, fromUs: fromUs, text: m.text || m.body || m.content || "", when: m.timestamp || m.created_at || m.date };
+  const files = resumes.filesOf(m), text = m.text || m.body || m.content || "";
+  return { id: m.id || m.message_id || m.provider_id, fromUs: fromUs, files: files, text: text || (files.length ? "[Sent a file: " + files.map(function (f) { return f.name; }).join(", ") + "]" : ""), when: m.timestamp || m.created_at || m.date };
 }
 async function chatMessages(chatId) {
   const list = items(await uni("/" + UNI_ACC() + "/chats/" + encodeURIComponent(chatId) + "/messages?limit=30", undefined, 30)).map(normMsg);
@@ -479,6 +481,7 @@ module.exports = function registerReplyBot(app, deps) {
         threadId: chatId, name: ctx.name,
         messages: ctx.messages.map(function (m) { return { sender: m.fromUs ? OWNER_NAME : ctx.name, text: m.text, when: m.when }; }) },
         { ownerName: OWNER_NAME, autoReplyOn: MODE() === "auto", recruiting: !!ctx.job || box === "personal", stayClosed: /^Rachel marked not a target/.test(ctx.excluded || "") });
+      if (resumes.current) await resumes.current.fromChat(chatId, ctx.name, ctx.messages).catch(function (e) { console.error("[ReplyBot] files: " + e.message); });
       if (handled) return;
       const clients = deps.getClients ? await deps.getClients().catch(function () { return []; }) : [];
       const t0 = Date.now();

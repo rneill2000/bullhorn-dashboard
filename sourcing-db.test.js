@@ -137,6 +137,31 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     assert.deepEqual((await hit("GET /api/agent/job-news")).news.map(x => [x.job_id, x.who, x.client_name]), [[328, "Melissa", "Maine Health"]]);
     assert.equal((await hit("POST /api/agent/job-news/:id/:what(used|ignored)", { params: { id: n1st.id, what: "used" } })).ok, true); assert.equal((await hit("GET /api/agent/job-news")).news.length, 0);
 
+    // K93 a resume, from arriving to the recruiter's inbox.
+    await q("DELETE FROM sourcing_candidates"); await q("DELETE FROM reply_desk_threads"); await q("DELETE FROM submissions");
+    await q("INSERT INTO corporate_users (id,name,email) VALUES (5326,'Jennifer Hemming','jennifer@anuraconnect.com'),(50,'Outside Person','x@elsewhere.com')");
+    await q("INSERT INTO submissions (id,candidate_id,job_id,sending_user_id,date_added) VALUES (91,1,328,50,9),(92,2,328,50,9),(93,3,328,5326,9)");
+    await db.bulkAddSourcing(328, [row("Ray", "Sume", { candidateId: 610 })], null, "Bella");
+    for (const [c, n] of [["CLASSIC_ray", "Ray Sume, PMP"], ["CLASSIC_odd", "Tina Other"]]) await rd.upsertThread(db, { source: "linkedin", threadId: c, name: n, messages: [{ sender: n, text: "[Sent a file: cv.pdf]", when: ago(5) }] }, { ownerName: "Rachel Neill", recruiting: true });
+    const mails = [], ups = [], puts = []; let mailbox = [];
+    const rs = require("./resumes").register(null, { db, noTimer: true, mailbox: "rachel@anuraconnect.com", account: () => "acc", client: { call: async (p, i, o) => { assert.equal(o.binary, true); return Buffer.from("PDFDATA"); } },
+      graph: async (u, p, o) => { if (/sendMail/.test(p)) { mails.push(JSON.parse(o.body).message); return {}; } if (/attachments\?/.test(p)) return { value: [{ id: "a", name: "Artis Resume.pdf", size: 9 }, { id: "b", name: "MSA.pdf", size: 9 }] }; if (/attachments\//.test(p)) return { contentBytes: Buffer.from("MAILPDF").toString("base64") }; return { value: mailbox }; },
+      textOf: async (b) => "long enough resume text ".repeat(20) + b.toString(), ask: async (t) => /MAILPDF/.test(t) ? { isResume: true, firstName: "Chris", lastName: "Artis", email: "c@x.co", certifications: ["Willow"] } : { isResume: true, firstName: "Ray", lastName: "Sume", email: "ray@x.co", phone: "608-555-0110", title: "PM", history: [{ title: "PM", company: "A", from: "2020", to: "now" }] },
+      person: async (p) => p.candidate_id ? { id: p.candidate_id, type: "Candidate" } : { id: 777, type: "Candidate" },
+      read: async (p) => /^entityFiles/.test(p) ? { EntityFiles: [] } : /workHistories/.test(p) ? { data: [] } : { data: { id: 610, email: "kept@x.co" } }, write: async (p, b, m) => { puts.push([p, b]); return {}; }, upload: async (id, b, n) => { ups.push([id, b.toString(), n]); } });
+    const sentFile = [{ id: "m1", fromUs: false, files: [{ id: "f1", name: "cv.pdf" }] }];
+    await rs.fromChat("CLASSIC_ray", "Ray Sume, PMP", sentFile); await rs.fromChat("CLASSIC_ray", "Ray Sume, PMP", sentFile); await rs.fromChat("CLASSIC_odd", "Tina Other", [{ id: "m2", files: [{ id: "f2", name: "cv.pdf" }] }]);
+    assert.equal(await rs.tick(), null, "off until it's switched on");
+    mailbox = [{ id: "M1", subject: "Epic consultant", from: { emailAddress: { name: "Chris Artis", address: "c@x.co" } } }, { id: "M2", subject: "resume", from: { emailAddress: { name: "Jen", address: "jennifer@anuraconnect.com" } } }];
+    await rs.tick({ force: true });
+    const st = (await q("SELECT from_name, state, person_id, sent_to, why, data IS NOT NULL AS kept FROM resume_files ORDER BY id")).rows;
+    assert.deepEqual(st.map(x => [x.from_name, x.state, x.person_id, x.sent_to, x.kept]), [["Ray Sume, PMP", "saved", 610, "jennifer@anuraconnect.com", true], ["Tina Other", "held", null, null, true], ["Chris Artis", "saved", 777, null, true]]);
+    assert.match(st[1].why, /resume says Ray Sume, but Tina Other sent it/);
+    assert.deepEqual(ups, [[610, "PDFDATA", "cv.pdf"], [777, "MAILPDF", "Artis Resume.pdf"]]); assert.equal(mails.length, 1, "only for a job, only to Anura"); assert.equal(mails[0].attachments[0].contentBytes, Buffer.from("PDFDATA").toString("base64"));
+    const ray = puts.find(p => p[0] === "entity/Candidate/610")[1]; assert.equal(ray.email, undefined); assert.equal(ray.mobile, "608-555-0110"); assert.ok(puts.some(p => p[0] === "entity/CandidateWorkHistory"));
+    await rs.tick({ force: true }); assert.deepEqual([ups.length, mails.length], [2, 1], "nothing twice");
+    await q("DELETE FROM sourcing_candidates");
+
     // K82 K83 the team check finds its own work, writes what it learned, keeps the stronger label and doesn't repeat itself.
     let at = "carex", uses = 0; const calls = [];
     const li = { call: async (path, init) => {
