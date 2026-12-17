@@ -106,6 +106,7 @@ test("the best firms count: Medix, Evergreen and Incisive most, Pivot Point next
   assert.equal(a.firm({ company: "Evergreen State College" }).tier, 1); // a name match is a reason to look, never a reason to skip
   assert.equal(a.firm({ company: "Nordic", competitorFirms: ["Incisive"] }).now, false);
   assert.equal(a.firm({ company: "Mayo Clinic" }), null);
+});
 
 test("PB and HB are different skills: both certifications, one main app", function () {
   const f = { certifications: ["Resolute HB", "Resolute PB"], mainApp: "Resolute PB", buildYears: { "Resolute PB": 8 }, epicAlumni: true, epicRole: "implementation", currentType: "consultant_w2" };
