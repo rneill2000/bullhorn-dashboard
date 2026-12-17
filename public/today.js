@@ -109,7 +109,7 @@
         '<div class="td-btns"><a class="call" href="/reply-bot/claim/' + c.id + '">I\'ll call</a></div></div>';
     });
     d.ready.forEach(function (p) {
-      h += '<div class="td-row send"><div><div class="td-name">' + p.ready + (p.ready === 1 ? " message" : " messages") + ' ready to send</div><div class="td-meta">' + e(p.title || "") + '</div></div><button onclick="TD.sendAll(' + p.job_id + ',this)">Send now</button></div>';
+      h += '<div class="td-row send"><div><div class="td-name">' + p.ready + (p.ready === 1 ? " message" : " messages") + ' ready to send</div><div class="td-meta">' + e(p.title || "") + '</div></div><button onclick="TD.readSend(' + p.job_id + ')">Read and send</button></div>';
     });
     d.replies.forEach(function (t) { h += replyCard(t); });
     var KIND = { email: "Email · Grok sends from your Anura Outlook", text: "Text · Grok sends from your number", schedule: "Book a call · Grok puts it on the calendar", nudge: "Follow-up · Bella bumps everyone who hasn't replied" };
@@ -214,11 +214,8 @@
         S.data.replies = S.data.replies.filter(function (t) { return t.id !== id; }); paint();
       });
     },
-    sendAll: function (jobId, btn) {
-      btn.disabled = true; btn.textContent = "Starting…";
-      apiFetch("sourcing/" + jobId + "/send", { method: "POST", body: {} }).then(function (r) { if (window.showToast) showToast(r.queued ? "Sending " + r.queued + ", spaced out" : "Nothing left to send"); return load().then(paint); })
-        .catch(function (err) { btn.disabled = false; btn.textContent = "Send now"; if (window.showToast) showToast(err.message.replace(/^API \d+: /, ""), "error"); });
-    },
+    // Opens the exact messages, with who they go to. Nothing sends from here unseen.
+    readSend: function (jobId) { if (window.RV) RV.openSend = true; openReview(jobId); },
     toggleJobs: function () { S.allJobs = !S.allJobs; paint(); },
     start: function (id, btn) {
       btn.disabled = true; btn.textContent = "Starting…";

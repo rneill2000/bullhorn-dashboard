@@ -50,7 +50,7 @@ test("K75 the card carries a real bio: what they do, and where they've worked", 
 test("K76 one clear Send button when messages are ready; while they go it says so and can be stopped", () => {
   const p = (o) => Object.assign({ deck: [], ready: [], going: [], failed: [], sent: [], checking: [], skipped: [] }, o);
   assert.equal(RV.sendBar(p({})), "");
-  assert.match(RV.sendBar(p({ ready: [{ firstName: "Ann" }, { firstName: "Bo" }] })), /2 messages ready[\s\S]*Ann, Bo[\s\S]*RV\.send\(\)[\s\S]*Send all 2 now/);
+  assert.match(RV.sendBar(p({ ready: [{ firstName: "Ann" }, { firstName: "Bo" }] })), /2 messages ready[\s\S]*Ann, Bo[\s\S]*RV\.sheet\('send'\)[\s\S]*Read and send/);
   const on = RV.sendBar(p({ ready: [{ firstName: "Ann" }], going: [{}], failed: [{}] }));
   assert.match(on, /Sending 1 message…[\s\S]*Stop/); assert.doesNotMatch(on, /RV\.send\(\)/); assert.match(on, /1 message didn't send/);
 });
@@ -96,4 +96,11 @@ test("K81 an out-of-date page refreshes itself, or offers to when something is h
   };
   assert.ok((await run(false)).reloads >= 1);
   const t = await run(true); assert.equal(t.reloads, 0); assert.equal(t.added.length, 1); assert.match(t.added[0].textContent, /refresh/);
+});
+
+test("K90 nothing goes out unread: each message is shown in full with who gets it and how, and can be edited or dropped", () => {
+  const out = RV.outbox([{ id: 1, name: "Ann Lee", firstName: "Ann", title: "PM", company: "Acme", liDegree: 1, msgDraft: "Hi Ann <b>", overlap: { status: "clear" } }, { id: 2, name: "Bo Ray", firstName: "Bo", liDegree: 2, msgDraft: "Hi Bo", msgSubject: "Epic PM", overlap: { status: "clear" } }]);
+  assert.match(out, /Ann Lee[\s\S]*PM, Acme[\s\S]*LinkedIn message from you[\s\S]*Hi Ann &lt;b&gt;[\s\S]*Don't send/); assert.match(out, /Recruiter InMail · Subject: Epic PM[\s\S]*Hi Bo/); assert.match(out, /RV\.send\(\)">Send all 2</);
+  const rd = (f) => fs.readFileSync(require("node:path").join(__dirname, f), "utf8");
+  assert.doesNotMatch(rd("public/today.js"), /sourcing\/"[^;]*\/send"/); assert.match(rd("public/today.js"), /Read and send/); assert.match(rd("message-sender.js"), /if \(!ids\) return res\.status\(400\)/);
 });

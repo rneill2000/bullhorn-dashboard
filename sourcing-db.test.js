@@ -114,6 +114,19 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     await bl.run({ limit: 50 }); assert.ok(wrote.slice(n1).some(w => w[1] === "entity/Candidate" && w[2].firstName === "Gus"));
     await q("DELETE FROM sourcing_candidates"); await q("UPDATE jobs SET title=title");
 
+    // K91 keeps looking for urgent and hot jobs, and stops when they're covered.
+    const starter = require("./auto-start"), auto = starter({ get() {} }, { db, noTimer: true }), noon = Date.parse("2026-12-17T18:00:00Z");
+    await q("DELETE FROM sourcing_requests"); await q("DELETE FROM sourcing_candidates");
+    await q("INSERT INTO jobs (id,title,status,type,is_open) VALUES (701,'Urgent PM','Accepting Candidates',1,true),(702,'Hot Analyst','Accepting Candidates',2,true),(703,'Covered PM','Covered',1,true),(704,'SAMPLE job','Accepting Candidates',1,true),(705,'Cold one','Accepting Candidates',4,true)");
+    await q("INSERT INTO sourcing_requests (job_id,status,finished_at) SELECT id,'done',NOW() - INTERVAL '6 hours' FROM jobs WHERE id BETWEEN 701 AND 705");
+    assert.equal(await auto.again(Date.parse("2026-12-17T08:00:00Z")), null, "not at 2am"); assert.equal(await auto.again(noon), 701); assert.equal(await auto.again(noon), null, "one at a time");
+    assert.equal((await db.getOne("SELECT requested_by FROM sourcing_requests WHERE status='queued'")).requested_by, starter.AGAIN);
+    await q("UPDATE sourcing_requests SET status='done', finished_at=NOW() WHERE status='queued'"); assert.equal(await auto.again(noon), null, "hot waits a day");
+    await q("UPDATE sourcing_requests SET finished_at=NOW() - INTERVAL '21 hours'"); await q("UPDATE jobs SET status='Covered' WHERE id=701"); assert.equal(await auto.again(noon), 702);
+    await q("UPDATE sourcing_requests SET status='done', finished_at=NOW() - INTERVAL '21 hours'"); await db.bulkAddSourcing(702, Array.from({ length: 20 }, (_, i) => ({ firstName: "P" + i, lastName: "Waiting" + i, overlapStatus: "clear" })), null, "Bella"); assert.equal(await auto.again(noon), null, "enough to review");
+    await pdb.decide(db, ["a1"], 701); await pdb.decide(db, ["a1"], 701); assert.deepEqual([...(await pdb.decidedFor(db, 701))], ["a1"]); assert.equal((await pdb.decidedFor(db, 702)).size, 0);
+    await q("DELETE FROM sourcing_candidates"); await q("DELETE FROM sourcing_requests");
+
     // K82 K83 the team check finds its own work, writes what it learned, keeps the stronger label and doesn't repeat itself.
     let at = "carex", uses = 0; const calls = [];
     const li = { call: async (path, init) => {
