@@ -6,10 +6,12 @@
 //      Same name but we can't tell if it's them: nothing is written; Rachel is asked once.
 //   2. The first message is a note on them and the job. What's said after is logged in batches once it goes quiet.
 //   3. Email and cell they give us fill in blanks. Nothing already in Bullhorn is ever overwritten.
+//   4. When they say when they're free ("not until March"), that date goes on their record with a note in their words.
 // A write is claimed before it's made. If we can't tell whether a note went in, it is never written again.
 
 const overlap = require("./sourcing-overlap");
 const who = require("./reply-desk/who");
+const avail = require("./availability");
 
 const RACHEL = 12, AUTOMATION = 7, SOURCE = "LinkedIn", QUIET = "10 minutes";
 const slug = function (u) { const m = String(u || "").match(/linkedin\.com\/in\/([^/?#\s]+)/i); return m ? m[1].toLowerCase() : ""; };
@@ -80,7 +82,7 @@ function register(app, deps) {
     await require("./reply-desk/store").ensureSchema(db);
     await db.query("CREATE TABLE IF NOT EXISTS engine_settings (k TEXT PRIMARY KEY, v TEXT)");
     await db.query("CREATE TABLE IF NOT EXISTS bh_log (key TEXT PRIMARY KEY, state TEXT NOT NULL, person_id INTEGER, note_id INTEGER, why TEXT, data JSONB, at TIMESTAMPTZ DEFAULT NOW())");
-    await db.query("ALTER TABLE reply_desk_messages ADD COLUMN IF NOT EXISTS bh_key TEXT");
+    await db.query("ALTER TABLE reply_desk_messages ADD COLUMN IF NOT EXISTS bh_key TEXT, ADD COLUMN IF NOT EXISTS free_at TIMESTAMPTZ");
     await db.query("ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS msg_chat_id TEXT, ADD COLUMN IF NOT EXISTS nudged_at TIMESTAMPTZ");
   })().catch(function (e) { ready = null; throw e; })); };
   const entry = function (key) { return db.getOne("SELECT * FROM bh_log WHERE key=$1", [key]); };
@@ -164,6 +166,47 @@ function register(app, deps) {
     await mark(key, "done", { person: who.id });
   }
 
+  /** When they told us they're free. Reads what they wrote, once; the date goes on their record with a note in their words. */
+  async function freeDates(dry, out) {
+    if (!deps.free) return;
+    const rows = await db.getAll("SELECT m.id, m.text, t.id AS tid, t.source, t.thread_id, t.name, t.candidate_id, t.job_id FROM reply_desk_messages m JOIN reply_desk_threads t ON t.id=m.thread_pk WHERE m.free_at IS NULL AND m.sender NOT LIKE 'Rachel Neill%' AND COALESCE(m.sent_at, NOW()) > NOW() - INTERVAL '120 days' ORDER BY m.id DESC LIMIT 300");
+    const by = new Map(); rows.forEach(function (m) { if (!by.has(m.tid)) by.set(m.tid, { t: { id: m.tid, source: m.source, thread_id: m.thread_id, name: m.name, candidate_id: m.candidate_id, job_id: m.job_id }, ids: [], hint: false }); const g = by.get(m.tid); g.ids.push(m.id); if (avail.hint(m.text)) g.hint = true; });
+    const seen = function (ids) { return dry || !ids.length ? null : db.query("UPDATE reply_desk_messages SET free_at=NOW() WHERE id = ANY($1::int[])", [ids]); };
+    await seen([].concat.apply([], Array.from(by.values()).filter(function (g) { return !g.hint; }).map(function (g) { return g.ids; })));
+    const todo = Array.from(by.values()).filter(function (g) { return g.hint; }).slice(0, 8), known = todo.length ? await who.rowsFor(db, todo.map(function (g) { return g.t; })) : new Map();
+    for (const g of todo) {
+      const t = g.t, r = known.get(t.id), id = (r && r.candidate_id) || t.candidate_id;
+      if (!id) continue; // no record yet: the next run has one
+      const msgs = (await db.getAll("SELECT sender, sent_at, text FROM reply_desk_messages WHERE thread_pk=$1 ORDER BY sent_at NULLS FIRST, id", [t.id])).map(function (m) { return { ours: /^Rachel Neill/.test(m.sender), text: m.text, at: m.sent_at }; });
+      let f;
+      try { f = await deps.free(msgs, Date.now()); } catch (e) { console.error("[Bullhorn log] free date: " + e.message); continue; }
+      if (!f) { await seen(g.ids); continue; }
+      const key = "free:" + id + ":" + f.date, name = String(t.name || "").split(",")[0].trim();
+      if (await entry(key)) { await seen(g.ids); continue; }
+      const b = (await read("entity/Candidate/" + id, { fields: "id,dateAvailable" }).catch(function () { return {}; })).data;
+      if (!b || !b.id) { await seen(g.ids); continue; } // a client contact, or gone
+      out.free = (out.free || 0) + 1; (out.freeNames = out.freeNames || []).push(name + ": " + avail.label(f.date));
+      if (dry) continue;
+      const job = (r && r.job_id) || t.job_id || null, was = b.dateAvailable && avail.iso(b.dateAvailable) !== f.date ? avail.iso(b.dateAvailable) : "", lastAt = msgs.filter(function (m) { return !m.ours && m.at; }).map(function (m) { return m.at; }).pop() || Date.now();
+      await mark(key, "writing", { person: id, data: { date: f.date, said: f.said, name: name, job: job } });
+      await seen(g.ids);
+      try {
+        await write("entity/Candidate/" + id, { dateAvailable: avail.ms(f.date) }, "POST");
+        const n = await write("entity/Note", { personReference: { id: id, _subtype: "Candidate" }, commentingPerson: { id: RACHEL }, action: t.source === "recruiter" ? "LinkedIn InMail" : "LinkedIn Note", dateAdded: new Date(lastAt).getTime(),
+          comments: "<b>" + (f.openNow ? "Available now" : "Available from " + esc(avail.label(f.date))) + "</b><br>" + (f.said ? "They said on LinkedIn: &ldquo;" + esc(f.said) + "&rdquo;" : "From what they said on LinkedIn.") + (job ? "<br>We were talking about #" + job + (r && r.job_title ? " " + esc(r.job_title) : "") + "." : "") + (was ? "<br>Their record said " + esc(avail.label(was)) + " before." : "") }, "PUT");
+        await mark(key, "done", { person: id, note: n && n.changedEntityId });
+        await db.query("UPDATE candidates SET date_available=$2 WHERE id=$1", [id, avail.ms(f.date)]).catch(function () {});
+      } catch (e) { out.failed++; out.free--; await mark(key, refused(e) ? "failed" : "unsure", { person: id, why: e.message.slice(0, 200) }); console.error("[Bullhorn log] free date: " + e.message); }
+      await sleep(700);
+    }
+  }
+  /** People who told us when they're free, soonest first: two weeks back to about three months out. */
+  async function freeSoon() {
+    await ensure();
+    return (await db.getAll("SELECT * FROM (SELECT DISTINCT ON (b.person_id) b.person_id, b.data, b.at, c.first_name, c.last_name, c.occupation, c.company_name, c.status FROM bh_log b LEFT JOIN candidates c ON c.id=b.person_id WHERE b.key LIKE 'free:%' AND b.state='done' ORDER BY b.person_id, b.at DESC) x WHERE (x.data->>'date')::date BETWEEN CURRENT_DATE - 14 AND CURRENT_DATE + 100 ORDER BY (x.data->>'date')::date LIMIT 30"))
+      .map(function (r) { const d = r.data || {}; return { candidateId: r.person_id, name: [r.first_name, r.last_name].filter(Boolean).join(" ") || d.name || "", title: r.occupation || "", company: r.company_name || "", status: r.status || "", date: d.date, label: avail.label(d.date), said: d.said || "", jobId: d.job || null, toldUs: r.at }; });
+  }
+
   async function run(opts) {
     const dry = !!(opts && opts.dry), limit = (opts && opts.limit) || 25;
     if (busy) return { busy: true };
@@ -208,6 +251,7 @@ function register(app, deps) {
         } else if (!dry) await db.query("UPDATE reply_desk_messages SET bh_key='sent' WHERE thread_pk=$1 AND bh_key IS NULL", [t.id]);
         await fill(w, c, dry, out).catch(function (e) { out.failed++; console.error("[Bullhorn log] contact: " + e.message); });
       }
+      await freeDates(dry, out).catch(function (e) { out.failed++; console.error("[Bullhorn log] free dates: " + e.message); });
       out.looked = rows.length + threads.length;
       return last = Object.assign({ at: new Date().toISOString(), dry: dry }, out);
     } finally { busy = false; }
@@ -222,6 +266,7 @@ function register(app, deps) {
   }
   if (app) {
     app.get("/api/bullhorn-log", async function (req, res) { try { await ensure(); res.json({ on: await on(), busy: busy, last: last, asks: await asks(), unsure: (await db.getOne("SELECT COUNT(*)::int n FROM bh_log WHERE state IN ('unsure','failed')")).n }); } catch (e) { res.status(500).json({ error: e.message }); } });
+    app.get("/api/free-soon", async function (req, res) { try { res.json({ people: await freeSoon() }); } catch (e) { res.status(500).json({ error: e.message }); } });
     app.post("/api/bullhorn-log/run", function (req, res) { const b = req.body || {}; if (busy) return res.json({ busy: true }); last = { running: true }; run({ dry: b.dry !== false, limit: Math.min(Number(b.limit) || 25, 200) }).catch(function (e) { last = { problem: e.message }; }); res.json({ started: true }); });
     app.post("/api/bullhorn-log/on", async function (req, res) { try { await ensure(); const v = !!(req.body && req.body.on); await db.query("INSERT INTO engine_settings (k,v) VALUES ('bullhorn_log',$1) ON CONFLICT (k) DO UPDATE SET v=EXCLUDED.v", [v ? "on" : "off"]); res.json({ on: v }); } catch (e) { res.status(500).json({ error: e.message }); } });
     app.post("/api/bullhorn-log/answer", async function (req, res) { try { const b = req.body || {}; res.json({ ok: await answer(String(b.key || ""), Number(b.id) || 0) }); } catch (e) { res.status(500).json({ error: e.message }); } });
@@ -234,6 +279,6 @@ function register(app, deps) {
     busy = true;
     try { await ensure(); return await person(p, false, { asks: 0, found: 0, created: 0, failed: 0 }); } finally { busy = false; }
   }
-  return { run: run, asks: asks, answer: answer, forPerson: forPerson };
+  return { run: run, asks: asks, answer: answer, forPerson: forPerson, freeSoon: freeSoon };
 }
 module.exports = { register: register, record: record, settle: settle, place: place, contactOf: contactOf, shown: shown };
