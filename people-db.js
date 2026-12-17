@@ -10,6 +10,7 @@ async function ensure(db) {
   await db.query("CREATE TABLE IF NOT EXISTS li_profile_cache (li_id TEXT PRIMARY KEY, data JSONB NOT NULL, fetched_at TIMESTAMPTZ DEFAULT NOW())");
   await db.query("ALTER TABLE li_profile_cache ADD COLUMN IF NOT EXISTS facts JSONB");
   await db.query("CREATE TABLE IF NOT EXISTS bella_people (li_id TEXT PRIMARY KEY, name TEXT, headline TEXT, location TEXT, url TEXT, blurb TEXT, jobs INTEGER[] DEFAULT '{}', first_seen TIMESTAMPTZ DEFAULT NOW(), last_seen TIMESTAMPTZ DEFAULT NOW())");
+  await db.query("ALTER TABLE bella_people ADD COLUMN IF NOT EXISTS decided INTEGER[] DEFAULT '{}'"); // jobs she has already judged them for
 }
 
 const url = function (p) { return p.public_profile_url || (p.public_identifier ? "https://www.linkedin.com/in/" + encodeURIComponent(p.public_identifier) : p.recruiter_profile_url || p.profile_url || ""); };
@@ -45,6 +46,10 @@ async function search(db, q, limit) {
   return { total: total.n, rows: rows };
 }
 
+/** Who she has already judged for this job, so looking again means new people. */
+async function decidedFor(db, jobId) { await ensure(db); return new Set((await db.getAll("SELECT li_id FROM bella_people WHERE $1::int = ANY(decided)", [jobId])).map(function (r) { return r.li_id; })); }
+async function decide(db, ids, jobId) { if (ids.length) await db.query("UPDATE bella_people SET decided = decided || $2::int WHERE li_id = ANY($1::text[]) AND NOT ($2::int = ANY(COALESCE(decided,'{}')))", [ids.map(String), jobId]); }
+
 /** A cell a spreadsheet shows as text: quoted, and never run as a formula. */
 function cell(v) {
   let s = v == null ? "" : v instanceof Date ? v.toISOString().slice(0, 10) : Array.isArray(v) ? v.map(function (j) { return "#" + j; }).join(" ") : String(v);
@@ -70,4 +75,4 @@ function register(app, db) {
   });
 }
 
-module.exports = { ensure: ensure, seen: seen, search: search, csv: csv, cell: cell, register: register };
+module.exports = { decidedFor: decidedFor, decide: decide, ensure: ensure, seen: seen, search: search, csv: csv, cell: cell, register: register };

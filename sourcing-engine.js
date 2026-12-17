@@ -26,6 +26,7 @@ const UNI = function () { return (process.env.UNIPILE_BASE || "https://api.unipi
 const ACC = function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; };
 const MAX_PROFILES = 40;   // profiles opened per job, best blurbs first (LinkedIn-safe: about 100 a day for the account)
 const MAX_HITS = 400;      // blurbs skimmed per job; these don't count as profile reads
+const MAX_AGAIN = 4;       // search calls for a repeat look: LinkedIn allows about 100 a day for everything
 const ENOUGH = 20;         // stop opening profiles once this many good people are found
 const STALE_MS = 90 * 864e5; // a remembered profile older than this is read again before she suggests them
 const KEEP = 25;           // people put in front of Rachel per run
@@ -235,23 +236,27 @@ module.exports = function registerSourcingEngine(app, deps) {
   }
 
   // Search wide, skim every blurb, open only the people who could fit.
-  async function linkedinCandidates(job, clients, budget, tell) {
+  // again: a repeat look at a job. Only people not judged for it yet, going deeper into the results, at most MAX_AGAIN search calls.
+  async function linkedinCandidates(job, clients, budget, tell, again) {
     const seen = new Set(); let hits = [];
     const st = linkedinCandidates.stats = { searches: [], found: 0, skipped: 0, skipWhy: {}, skipSample: [], worth: 0, complete: 0, read: 0, cached: 0, left: 0, failed: 0, out: {}, aiFail: 0, client: 0, problem: "" };
     let stop = false;
     const drops = linkedinCandidates.drops = new Map(); // who turned out not to fit, and why
     const say = function (text, d, t) { if (tell) tell(text, d, t); };
-    const searches = searchPlan(job);
+    const done = again ? await peopleDb.decidedFor(db, job.id).catch(function () { return new Set(); }) : new Set();
+    let calls = 0; const pages = again ? MAX_AGAIN : 2;
+    const searches = again ? searchPlan(job).slice(0, 2).reverse() : searchPlan(job); // everyone by title first, then her connections
     for (let i = 0; i < searches.length && hits.length < MAX_HITS; i++) {
       const rec = { q: searches[i].q, hits: 0, fresh: 0 }; st.searches.push(rec);
       say("Searching LinkedIn", i + 1, searches.length);
       try {
         let cursor = null;
-        for (let page = 0; page < 2 && hits.length < MAX_HITS; page++) {
+        for (let page = 0; page < pages && hits.length < MAX_HITS && !(again && calls >= (i === 0 ? MAX_AGAIN - 1 : MAX_AGAIN)); page++) {
+          calls++;
           const j = await pacedSearch(function () { return uni("/" + ACC() + "/linkedin/recruiter/search/people?limit=100" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""), { method: "POST", body: JSON.stringify(searches[i].body) }); });
           const list = items(j); rec.hits += list.length;
           if (list[0] && !st.keys) st.keys = Object.keys(list[0]).slice(0, 30);
-          for (const p of list) { const id = blurbs.id(p); if (id && !seen.has(id)) { seen.add(id); hits.push(p); rec.fresh++; } }
+          for (const p of list) { const id = blurbs.id(p); if (id && !seen.has(id)) { seen.add(id); if (done.has(String(id))) { st.old = (st.old || 0) + 1; continue; } hits.push(p); rec.fresh++; } }
           cursor = j.next_cursor || j.cursor || (j.paging && (j.paging.next_cursor || j.paging.cursor)) || null;
           if (!cursor || !list.length) break;
         }
@@ -283,6 +288,9 @@ module.exports = function registerSourcingEngine(app, deps) {
     const good = function () { return out.filter(function (c) { return c.band !== "C"; }).length; };
     await Promise.all([0, 1, 2, 3].map(async function () { while (k < queue.length && st.read < budget && !stop && good() < ENOUGH) { const p = queue[k++]; await one(p); finished++; say("Reading the best profiles", Math.min(finished, goal), goal); } }));
     st.left = Math.max(0, queue.length - k);
+    // Judged now: everyone except those worth reading that she didn't get to. Those are first in line next time.
+    const unread = new Set(queue.slice(k).map(function (p) { return blurbs.id(p); }));
+    if (!stop) await peopleDb.decide(db, hits.map(function (p) { return blurbs.id(p); }).filter(function (i) { return !unread.has(i); }), job.id).catch(function (e) { console.error("[People] " + e.message); });
     // Out of profile reads for today: show the strongest search results anyway, marked as not fully read.
     if (stop) { const thin = t.open.slice(Math.max(0, k - 4)).filter(function (x) { const i = blurbs.id(x.p); return !out.some(function (c) { return c.liId === i; }); }).map(fromBlurb).filter(Boolean).slice(0, MAX_THIN); st.thin = thin.length; out.push.apply(out, thin); }
     return out;
@@ -322,7 +330,7 @@ module.exports = function registerSourcingEngine(app, deps) {
     }
   }
 
-  async function build(jobId, mustHaves) {
+  async function build(jobId, mustHaves, repeat) {
     const clients = deps.getClients ? (await deps.getClients().catch(function () { return []; })).map(function (c) { return c.name || c; }) : [];
     step(jobId, "Reading the job");
     const said = roleNotes.asText(await roleNotes.forJob(db, jobId).catch(function () { return { notes: [], skips: [] }; })) || mustHaves || "";
@@ -332,7 +340,7 @@ module.exports = function registerSourcingEngine(app, deps) {
     step(jobId, "Looking back at profiles I've already read");
     const seenBefore = await rememberedCandidates(job, clients).catch(function (e) { console.error("[Sourcing] memory: " + e.message); return []; });
     step(jobId, "Searching LinkedIn Recruiter");
-    const found = process.env.UNIPILE_API_KEY ? await linkedinCandidates(job, clients, MAX_PROFILES, function (text, d, t) { step(jobId, text, d, t); }) : [];
+    const found = process.env.UNIPILE_API_KEY ? await linkedinCandidates(job, clients, MAX_PROFILES, function (text, d, t) { step(jobId, text, d, t); }, repeat) : [];
     const known = new Set(seenBefore.map(function (c) { return c.liId; }));
     const fresh = found.filter(function (c) { return !c.thin || !known.has(c.liId); });
     const again = new Set(fresh.map(function (c) { return c.liId; }));
@@ -376,7 +384,10 @@ module.exports = function registerSourcingEngine(app, deps) {
     if (!req) return;
     active.add(req.job_id); busy = true;
     try {
-      const r = await build(req.job_id, req.must_haves);
+      const again = req.requested_by === "again";
+      // Covered or closed while it waited in line: stop here.
+      if (again && !(await db.getOne("SELECT 1 FROM jobs j WHERE j.id=$1 AND " + require("./auto-start").OPEN, [req.job_id]))) { await db.query("UPDATE sourcing_requests SET status='cancelled', finished_at=NOW(), note='The job is covered or closed, so Bella stopped looking.' WHERE id=$1", [req.id]); return; }
+      const r = await build(req.job_id, req.must_haves, again);
       // People listed earlier without a proper read: fill in their bio now, or take them off if they don't fit.
       const key = function (c) { return blurbs.nameKey((c.firstName || "") + " " + (c.lastName || "")); }, now = new Map(r.people.filter(function (c) { return !c.thin; }).map(function (c) { return [key(c), c]; })), drops = linkedinCandidates.drops || new Map();
       for (const old of (await db.getSourcingForJob(req.job_id)).filter(isThin)) {

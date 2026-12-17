@@ -178,6 +178,17 @@
       list("Still to review", p.deck, job) + list("Waiting on the team check", p.checking, job) + list("Skipped", p.skipped, function (c) { return blockedRow(c) ? OV[c.overlap.status].label : [c.title, c.reviewNote].filter(Boolean).join(" · "); }, "Bring back") || '<div class="rv-empty">No one here yet.</div>';
   }
 
+  /** Every message about to go out: to whom, how, and the exact words. Nothing is sent that wasn't on this screen. */
+  function outbox(list) {
+    if (!list.length) return '<div class="rv-empty">Nothing waiting to send.</div>';
+    return list.map(function (c) {
+      var text = c.msgDraft || jobText(c) || "";
+      return '<section class="rv-out"><div class="rv-rn">' + nameLink(c) + '</div><div class="rv-sub">' + h([c.title, c.company].filter(Boolean).join(", ")) + "</div>" + factLine(c) +
+        '<div class="rv-how">' + (c.liDegree === 1 ? "LinkedIn message from you" : "Recruiter InMail · Subject: " + h(c.msgSubject || (S.msg && S.msg.subject) || "Epic contract role")) + "</div>" +
+        '<textarea class="rv-ta" id="rv-out-' + c.id + '" aria-label="Message to ' + h(c.name) + '" rows="' + Math.max(6, Math.ceil(text.length / 42) + (text.match(/\n/g) || []).length) + '">' + h(text) + "</textarea>" +
+        '<button class="rv-btn small" onclick="RV.back(' + c.id + ')">Don\'t send</button></section>';
+    }).join("") + '<button class="rv-btn go wide rv-sendnow" onclick="RV.send()"' + (S.sendTap ? " disabled" : "") + ">" + (S.sendTap ? "Starting…" : list.length === 1 ? "Send to " + h(String(list[0].firstName || "them").split(" ")[0]) : "Send all " + list.length) + "</button>";
+  }
   /** The one thing to do about messages, right at the top. */
   function sendBar(p) {
     var n = p.ready.length, x = "";
@@ -185,7 +196,7 @@
       var w = S.waiting && S.waiting.until && new Date(S.waiting.until) > new Date() ? S.waiting : null;
       x = '<div class="rv-send on"><div><b>' + (w ? "Paused: " + h(w.why) : "Sending " + p.going.length + (p.going.length === 1 ? " message" : " messages") + "…") + "</b><span>" + (w ? "Goes on by itself around " + new Date(w.until).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) + "." : "Spaced out so it looks natural. You can keep reviewing.") + '</span></div><button class="rv-btn small" onclick="RV.stop()">Stop</button></div>';
     } else if (n) {
-      x = '<div class="rv-send"><div><b>' + n + (n === 1 ? " message" : " messages") + " ready</b><span>" + h(p.ready.slice(0, 3).map(function (c) { return c.firstName; }).join(", ") + (n > 3 ? " and " + (n - 3) + " more" : "")) + '</span></div><button class="rv-btn go" onclick="RV.send()"' + (S.sendTap ? " disabled" : "") + ">Send " + (n === 1 ? "it" : "all " + n) + " now</button></div>";
+      x = '<div class="rv-send"><div><b>' + n + (n === 1 ? " message" : " messages") + " ready</b><span>" + h(p.ready.slice(0, 3).map(function (c) { return c.firstName; }).join(", ") + (n > 3 ? " and " + (n - 3) + " more" : "")) + '</span></div><button class="rv-btn go" onclick="RV.sheet(\'send\')">Read and send</button></div>';
     }
     if (p.failed.length) x += '<button class="rv-fail" onclick="RV.sheet(\'all\')">' + p.failed.length + (p.failed.length === 1 ? " message" : " messages") + " didn't send. See why ›</button>";
     return x;
@@ -212,8 +223,8 @@
   }
   function sheetHtml(p, j) {
     if (!S.sheet) return "";
-    var T = { tell: "What should Bella change?", job: "Job description", msg: "The message they get", all: "Everyone on this list" };
-    var body = S.sheet === "tell" ? tellBella() : S.sheet === "msg" ? jobMessage() : S.sheet === "all" ? everyone(p) : '<div class="rv-jdtext">' + (jobDescription(j) || "No description on file.") + "</div>";
+    var T = { tell: "What should Bella change?", job: "Job description", msg: "The message they get", all: "Everyone on this list", send: "Read before sending" };
+    var body = S.sheet === "tell" ? tellBella() : S.sheet === "msg" ? jobMessage() : S.sheet === "all" ? everyone(p) : S.sheet === "send" ? outbox(p.ready) : '<div class="rv-jdtext">' + (jobDescription(j) || "No description on file.") + "</div>";
     return '<div class="rv-shade" onclick="if(event.target===this)RV.sheet(null)"><section class="rv-sheet" role="dialog" aria-modal="true" aria-label="' + T[S.sheet] + '"><header><h2>' + T[S.sheet] + '</h2><button class="rv-btn small" onclick="RV.sheet(null)">Close</button></header><div class="rv-body" id="rv-body">' + body + "</div></section></div>";
   }
 
@@ -381,10 +392,18 @@
     sheet: function (k) { S.sheet = k; S.jdOpen = k === "job"; draw(); var b = document.querySelector(".rv-sheet .rv-btn.small"); if (k === "tell") { var t = document.getElementById("rv-tell"); if (t) t.focus(); } else if (b) b.focus(); },
     send: function () {
       var ready = piles(S.rows).ready, job = S.jobId; if (!ready.length || S.sendTap) return;
-      S.sendTap = true; redraw();
-      apiFetch("sourcing/" + job + "/send", { method: "POST", body: {} }).then(function (r) {
+      // What's on the screen is what goes out, edits included.
+      var fixes = ready.map(function (c) { var t = document.getElementById("rv-out-" + c.id); return { c: c, text: t ? t.value.trim() : null }; });
+      if (fixes.some(function (f) { return f.text === null; })) { RV.sheet("send"); return; }
+      if (fixes.some(function (f) { return !f.text; })) { if (typeof showToast === "function") showToast("One message is empty", "error"); return; }
+      var b = document.querySelector(".rv-sendnow"); if (b) { b.disabled = true; b.textContent = "Starting…"; }
+      S.sendTap = true;
+      Promise.all(fixes.map(function (f) {
+        if (f.text === String(f.c.msgDraft || "").trim()) return null;
+        return apiFetch("sourcing/" + f.c.id, { method: "PUT", body: { msgDraft: f.text, msgStatus: "approved" } }).then(function () { f.c.msgDraft = f.text; });
+      })).then(function () { return apiFetch("sourcing/" + job + "/send", { method: "POST", body: { ids: ready.map(function (c) { return c.id; }) } }); }).then(function (r) {
         if (S.jobId !== job) return;
-        S.sendTap = false; S.last = null;
+        S.sendTap = false; S.last = null; S.sheet = null;
         if (r.queued) ready.forEach(function (c) { c.msgStatus = "queued"; });
         redraw(); watchSend(); if (S.onChange) S.onChange();
       }).catch(function (e) { S.sendTap = false; redraw(); if (typeof showToast === "function") showToast(e.message.replace(/^API \d+: /, ""), "error"); });
@@ -393,7 +412,7 @@
       apiFetch("sourcing/" + S.jobId + "/send/stop", { method: "POST", body: {} }).then(function () { S.rows.forEach(function (c) { if (c.msgStatus === "queued") c.msgStatus = "approved"; }); redraw(); if (typeof showToast === "function") showToast("Stopped. The rest are waiting for you."); })
         .catch(function (e) { if (typeof showToast === "function") showToast("Didn't stop: " + e.message, "error"); });
     },
-    plain: plain, jobDescription: jobDescription, pile: pile, card: card, facts: facts, factLine: factLine, about: about, actions: actions, sendBar: sendBar,
+    plain: plain, jobDescription: jobDescription, pile: pile, card: card, facts: facts, factLine: factLine, about: about, actions: actions, outbox: outbox, sendBar: sendBar,
     load: function (el, jobId) {
       reset(el, jobId); S.onChange = null;
       // Seen this list before? Show it straight away and freshen it behind.
@@ -402,7 +421,7 @@
       else el.innerHTML = '<div class="rv"><div class="rv-skel"></div><div class="rv-skel big"></div></div>';
       return apiFetch("sourcing/" + jobId).then(function (r) {
         if (S.jobId !== jobId || S.el !== el) return;
-        S.rows = r.data || []; S.job = r.job || null; CACHE[jobId] = { rows: S.rows, job: S.job, msg: S.msg }; redraw(); follow(); watchSend(); return loadMsg();
+        S.rows = r.data || []; S.job = r.job || null; CACHE[jobId] = { rows: S.rows, job: S.job, msg: S.msg }; if (RV.openSend) { RV.openSend = false; S.sheet = "send"; } redraw(); follow(); watchSend(); return loadMsg();
       }).catch(function (e) {
         el.innerHTML = '<div class="rv-empty">Couldn\'t load this list. ' + h(e.message) + "</div>";
       });
@@ -535,6 +554,7 @@
     ".rv-nav{display:flex;gap:6px;margin:0 12px 12px}.rv-nav button{flex:1 1 auto;min-height:44px;padding:0 8px;white-space:nowrap;border:0;border-radius:12px;background:#e8eef3;color:#334155;font-family:inherit;font-weight:600;font-size:14px;cursor:pointer}" +
     ".rv-done2{margin:0 12px 12px;background:#fff;border:1px solid #e5e9ef;border-radius:18px;padding:32px 20px 20px;text-align:center}.rv-done2>b{font-size:20px}.rv-tick{width:52px;height:52px;line-height:52px;margin:0 auto 12px;border-radius:50%;background:#dcfce7;color:#15803d;font-size:26px;font-weight:700}.rv-done2 .rv-btn:first-of-type{margin-top:18px}" +
     ".rv-shade{position:fixed;inset:0;z-index:35;background:rgba(15,23,42,.45);display:flex;align-items:flex-end;justify-content:center}.rv-sheet{display:flex;flex-direction:column;width:100%;max-width:640px;max-height:88vh;background:#fff;border-radius:20px 20px 0 0;padding-bottom:env(safe-area-inset-bottom)}.rv-sheet header{position:static;background:none;color:#0f172a;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 18px 8px}.rv-sheet h2{margin:0;font-size:20px}.rv-body{overflow:auto;padding:4px 18px 22px;-webkit-overflow-scrolling:touch}@media(min-width:700px){.rv-shade{align-items:center}.rv-sheet{border-radius:20px}}" +
+    ".rv-out{padding:14px 0;border-top:1px solid #eef1f5}.rv-out:first-child{border-top:0;padding-top:4px}.rv-how{margin:10px 0 6px;font-size:13px;font-weight:600;color:#475569}.rv-out .rv-btn.small{margin-top:8px}.rv-sendnow{position:sticky;bottom:8px;margin-top:12px}" +
     ".rv-about{margin:10px 0;padding:10px 12px;border-radius:10px;background:#f1f5f9;font-size:14px;line-height:1.45;color:#334155}.rv-about>b{color:#0f172a;font-size:15px}.rv-about p{margin:8px 0}.rv-about .rv-jobs{margin:8px 0 0}" +
     ".rv-f3{display:flex;flex-direction:column;gap:1px;margin-top:4px;font-size:12px;line-height:1.4;color:#64748b}.rv-f3 .known{color:#166534;font-weight:600}.rv-f3 .warn{color:#92400e;font-weight:600}" +
     ".rv-hint{font-size:14px;color:#64748b;line-height:1.45;margin:8px 0}.rv-lh{font-size:15px;margin:20px 0 4px}.rv-lh:first-child{margin-top:0}.rv-lh span{color:#64748b}.rv-body .rv-row{padding:10px 0}.rv-jdtext .rv-jd{margin:0;border:0}.rv-jdtext .rv-jd summary{display:none}.rv-jdtext .rv-jd>div{max-height:none;padding:0;font-size:16px}" +

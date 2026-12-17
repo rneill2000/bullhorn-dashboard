@@ -94,7 +94,9 @@ function register(app, deps) {
       if (!mine(req, res)) return;
       try {
         await ensure();
-        const jobId = Number(req.params.jobId), list = (await inJob(jobId)).filter(function (x) { return x.c.msgStatus === "approved" && !stopReason(x.c, x.o); });
+        const ids = req.body && Array.isArray(req.body.ids) ? req.body.ids.map(Number) : null; // only the ones she had on screen
+        if (!ids) return res.status(400).json({ error: "Open the messages and read them first." });
+        const jobId = Number(req.params.jobId), list = (await inJob(jobId)).filter(function (x) { return ids.indexOf(x.c.id) >= 0 && x.c.msgStatus === "approved" && !stopReason(x.c, x.o); });
         const r = list.length ? await db.query("UPDATE sourcing_candidates SET msg_status='queued', msg_note='', updated_at=NOW() WHERE id = ANY($1::int[]) AND msg_status='approved' AND review_status='approved'", [list.map(function (x) { return x.c.id; })]) : { rowCount: 0 };
         res.json({ queued: r.rowCount }); tick().catch(function (e) { console.error("[Send] " + e.message); });
       } catch (e) { res.status(500).json({ error: e.message }); }
