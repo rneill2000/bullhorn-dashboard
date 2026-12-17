@@ -120,8 +120,8 @@ function register(app, deps) {
   }
   /** A LinkedIn note someone already made for this person that day, by hand or by the morning logger. Asked of Bullhorn itself: our copy runs behind. */
   async function already(who, when) {
-    const list = (await read("entity/" + who.type + "/" + who.id + "/notes", { fields: "id,action,dateAdded,commentingPerson(id),isDeleted", count: 100 })).data || [];
-    const same = list.filter(function (n) { return /^LinkedIn/.test(n.action || "") && !n.isDeleted && n.commentingPerson && (n.commentingPerson.id === RACHEL || n.commentingPerson.id === AUTOMATION) && day(n.dateAdded) === day(when); });
+    const list = (await read("entity/" + who.type + "/" + who.id + "/notes", { fields: "id,action,dateAdded,commentingPerson(id)", count: 100 })).data || [];
+    const same = list.filter(function (n) { return /^LinkedIn/.test(n.action || "") && n.commentingPerson && (n.commentingPerson.id === RACHEL || n.commentingPerson.id === AUTOMATION) && day(n.dateAdded) === day(when); });
     const ours = new Set((await db.getAll("SELECT note_id FROM bh_log WHERE note_id IS NOT NULL AND person_id=$1", [who.id])).map(function (r) { return r.note_id; }));
     return same.find(function (n) { return !ours.has(n.id); }) || null;
   }
