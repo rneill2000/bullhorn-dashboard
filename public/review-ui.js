@@ -89,10 +89,8 @@
     var line = [c.candidateId ? "In Bullhorn" : c.liDegree === 1 ? "Your 1st connection" : "New to us", c.location, c.availableMs && c.availableMs > Date.now() ? "Available " + day(c.availableMs) : ""].filter(Boolean);
     x += '<div class="rv-line' + (knowsUs(c) ? " known" : "") + '">' + line.map(h).join(" · ") + "</div>";
 
-    var first = (ov.reasons || []).slice(0, 3);
-    if (maybeClient || ov.status === "team_touched" || c.msgNote) {
-      x += '<div class="rv-ov warn"><b>' + (maybeClient ? "Could be a current client" : ov.status === "team_touched" ? "The team has been in touch" : "Before sending") + "</b>" + [c.msgNote].concat(first).filter(Boolean).map(function (t) { return "<div>" + h(t) + "</div>"; }).join("") + "</div>";
-    }
+    if (c.msgNote) x += '<div class="rv-ov warn"><b>Before sending</b><div>' + h(c.msgNote) + "</div></div>";
+    x += contactBefore(c);
     var bio = String(r.summary || r.why || "").replace(/^Not fully read yet, so check their LinkedIn first\. */, "");
     if (bio) x += '<p class="rv-sum">' + h(bio) + "</p>";
     var jobs = (r.history || []).slice(0, 5);
@@ -103,6 +101,15 @@
     // Someone whose message was written just for them: show it, since it isn't the job's message.
     if (c.msgDraft && c.msgDraft !== jobText(c)) x += '<label class="rv-lbl" for="rv-msg-' + c.id + '">Their message</label><textarea class="rv-ta" id="rv-msg-' + c.id + '" rows="' + Math.max(7, Math.ceil(c.msgDraft.length / 40) + (c.msgDraft.match(/\n/g) || []).length) + '">' + h(c.msgDraft) + "</textarea>";
     return x + "</article>";
+  }
+  /** "Has anyone reached out before?" Always answered, with who and when, or where we looked and found nothing. */
+  function contactBefore(c) {
+    var ov = c.overlap || {}, why = (ov.reasons || []).slice(), client = why.filter(function (t) { return /current client/i.test(t); });
+    why = why.filter(function (t) { return client.indexOf(t) < 0; });
+    var x = ov.clientFlag === "maybe" ? '<div class="rv-ov warn"><b>Could be a current client</b>' + client.map(function (t) { return "<div>" + h(t) + "</div>"; }).join("") + "</div>" : "";
+    if (ov.status === "team_touched" || ov.status === "on_job") return x + '<div class="rv-ov warn"><b>Reached out before: yes</b>' + why.slice(0, 4).map(function (t) { return "<div>" + h(t) + "</div>"; }).join("") + "</div>";
+    return x + '<div class="rv-ov ' + (c.maybeBullhorn ? "warn" : "grey") + '"><b>' + (c.maybeBullhorn ? "Reached out before: not sure" : "Reached out before: nothing on record") + "</b><div>" +
+      (c.maybeBullhorn ? "Someone with this name is in Bullhorn. Check if it's the same person." : why.length ? h(why.slice(0, 2).join(" ")) : "Looked in Bullhorn and Bella's messages. The team's own Recruiter messages aren't visible here.") + "</div></div>";
   }
   /** The two buttons for the person on screen. Always in the same place. */
   function actions(c) {

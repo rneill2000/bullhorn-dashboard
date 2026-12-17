@@ -21,7 +21,7 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     const people = [{ firstName: "Liz", lastName: "Brown", publicLinkedinUrl: "https://www.linkedin.com/in/liz-brown-1" }, { firstName: "Al", lastName: "Burch", company: "Q" }];
     await db.matchBullhornPeople(people);
     assert.equal(people[0].candidateId, 7); assert.equal(people[1].candidateId, undefined); assert.equal(people[1].maybeBullhorn, true);
-    assert.deepEqual((await db.getSourcingOverlapContext(328, people)).teamTouches.map(t => t.what + "|" + t.by).sort(), ["Candidate|Jen", "Reached Out|Suzie"]);
+    assert.deepEqual((await db.getSourcingOverlapContext(328, people)).teamTouches.map(t => t.what + "|" + t.by).sort(), ["Candidate|Jen", "Candidate|Jen", "Reached Out|Suzie"]); // however long ago
 
     await db.bulkAddSourcing(328, [{ firstName: "Liz", lastName: "Brown", candidateId: 7, liDegree: 1, overlapStatus: "clear" }, { firstName: "Ann", lastName: "Bee", overlapStatus: "clear" }], null, "Bella");
     const w = require("./message-writer").register(null, { db, noTimer: true, ask: async () => ({ role: "We have a PM contract.", subject: "Epic PM" }) });

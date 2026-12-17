@@ -54,3 +54,12 @@ test("K76 one clear Send button when messages are ready; while they go it says s
   const on = RV.sendBar(p({ ready: [{ firstName: "Ann" }], going: [{}], failed: [{}] }));
   assert.match(on, /Sending 1 message…[\s\S]*Stop/); assert.doesNotMatch(on, /RV\.send\(\)/); assert.match(on, /1 message didn't send/);
 });
+
+test("K79 every card answers whether anyone has reached out before", () => {
+  const card = (o, m) => RV.card(Object.assign({ id: 1, name: "A", overlap: o }, m));
+  assert.match(card({ status: "team_touched", reasons: ["Bullhorn: LinkedIn InMail, Suzie Hall (2026-12-02)"] }), /Reached out before: yes<\/b><div>Bullhorn: LinkedIn InMail, Suzie Hall/);
+  assert.match(card({ status: "clear", reasons: [] }), /nothing on record[\s\S]*aren't visible here/);
+  assert.match(card({ status: "clear" }, { maybeBullhorn: true }), /not sure[\s\S]*same person/);
+  const both = card({ status: "team_touched", clientFlag: "maybe", reasons: ["Works at X. Could be part of current client Y; confirm before approving.", "Bullhorn: Reached Out (2026-11-01)"] });
+  assert.match(both, /Could be a current client[\s\S]*Reached out before: yes/);
+});
