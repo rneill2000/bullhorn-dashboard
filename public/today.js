@@ -35,6 +35,7 @@
       apiFetch("bella-pipelines").catch(function () { return { jobs: [] }; }),
       apiFetch("agent/awaiting").catch(function () { return { tasks: [] }; }),
       apiFetch("agent/notes").catch(function () { return { notes: [] }; }),
+      apiFetch("bullhorn-log").catch(function () { return { asks: [] }; }),
     ]);
     S.data = {
       replies: (r[0].board && r[0].board.needs_you) || [],
@@ -48,6 +49,7 @@
       ready: (r[6].jobs || []).filter(function (p) { return p.ready > 0; }),
       tasks: r[7].tasks || [],
       notes: (r[8].notes || []).filter(function (x) { return x.kind === "screen"; }).slice(0, 5),
+      same: (r[9].asks || []).filter(function (q) { return q.choices.length; }),
     };
     S.data.replies.forEach(function (t) { if (!S.drafts[t.id]) draft(t.id); });
   }
@@ -85,7 +87,7 @@
     var m = document.getElementById("main"); if (!m || window.tab !== "home") return;
     var d = S.data;
     if (!d) { m.innerHTML = '<div class="td-done">Loading…</div>'; return; }
-    var n = d.tasks.length + d.calls.length + d.replies.filter(function (t) { return !(S.drafts[t.id] && S.drafts[t.id].sent); }).length + d.lists.length + d.asks.length + d.ready.length;
+    var n = d.tasks.length + d.calls.length + d.replies.filter(function (t) { return !(S.drafts[t.id] && S.drafts[t.id].sent); }).length + d.lists.length + d.asks.length + d.ready.length + d.same.length;
     var h = '<div class="td-head">' + (n ? n + (n === 1 ? " thing needs you" : " things need you") : "You're clear") + '</div>';
     h += '<div class="td-sub">' + (d.working.length ? "Bella is working on " + d.working.length + (d.working.length === 1 ? " task" : " tasks") + "." : "Tell Bella what to work on below.") + '</div>';
     if (d.busy.length) {
@@ -123,6 +125,12 @@
     if (d.lists.length) h += '<div class="td-sec">People to review</div>';
     d.lists.forEach(function (j) {
       h += '<div class="td-row"><div><div class="td-name">' + e(j.title) + '</div><div class="td-meta">' + e(j.client || "") + '</div></div><button onclick="openReview(' + j.jobId + ')">Review ' + j.pending + '</button></div>';
+    });
+    d.same.slice(0, 5).forEach(function (q) {
+      h += '<div class="td-card"><div class="td-k">Same person? · for the Bullhorn record</div><div class="td-name">' + e(q.name) + '</div><div class="td-meta">' + e([q.title, q.company].filter(Boolean).join(", ")) + (/^https:\/\/www\.linkedin\.com\//.test(q.url) ? ' · <a href="' + e(q.url) + '" target="_blank" rel="noopener" style="color:#176087;font-weight:600">LinkedIn ↗</a>' : "") + '</div>' +
+        '<div class="td-quote">Bullhorn has someone with this name.</div>' +
+        q.choices.map(function (c) { return '<div class="td-btns"><button class="go" data-k="' + e(q.key) + '" onclick="TD.same(this,' + Number(c.id) + ')">Yes: ' + e([c.title, c.company].filter(Boolean).join(", ") || "record #" + c.id) + '</button></div>'; }).join("") +
+        '<div class="td-btns"><button data-k="' + e(q.key) + '" onclick="TD.same(this,0)">No, someone new</button></div></div>';
     });
     d.asks.forEach(function (a) {
       h += '<div class="td-card"><div class="td-k">Bella has a question</div><div class="td-quote">' + e((a.note || "").replace(/^Needs you:\s*/, "")) + '</div>' +
@@ -195,6 +203,11 @@
         if (window.showToast) showToast("Got it. Rewriting with your note");
         window.TD.redo(id);
       }).catch(function (err) { if (window.showToast) showToast(err.message, "error"); });
+    },
+    same: function (b, id) {
+      var k = b.getAttribute("data-k"); b.disabled = true;
+      apiFetch("bullhorn-log/answer", { method: "POST", body: { key: k, id: id } }).then(function () { S.data.same = S.data.same.filter(function (q) { return q.key !== k; }); paint(); })
+        .catch(function (err) { b.disabled = false; if (window.showToast) showToast(err.message, "error"); });
     },
     skip: function (id) {
       apiFetch("reply-desk/" + id + "/close", { method: "POST", body: { closed: true } }).then(function () {
