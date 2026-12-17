@@ -5,7 +5,15 @@
   function typing() {
     return Array.prototype.some.call(document.querySelectorAll("textarea,input:not([type=search]):not([type=checkbox]):not([type=radio])"), function (e) { return !e.disabled && e.offsetParent && e.value !== e.defaultValue; });
   }
-  function apply() { if (due && !typing()) location.reload(); }
+  // Something is half typed: don't lose it, but say the page is out of date and offer the refresh.
+  function offer() {
+    if (document.getElementById("fresh-bar")) return;
+    var b = document.createElement("button"); b.id = "fresh-bar"; b.type = "button"; b.textContent = "This page is out of date. Tap to refresh";
+    b.style.cssText = "position:fixed;top:0;left:0;right:0;z-index:9999;min-height:44px;padding:10px 16px;border:0;background:#0E2E47;color:#fff;font:600 15px system-ui,sans-serif;cursor:pointer";
+    b.onclick = function () { location.reload(); };
+    document.body.appendChild(b);
+  }
+  function apply() { if (!due) return; if (typing()) offer(); else location.reload(); }
   function check() {
     if (due) return apply();
     if (document.hidden) return;

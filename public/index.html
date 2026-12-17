@@ -6794,6 +6794,9 @@ var SRC_OVERLAP = {
 };
 var SRC_REVIEW_LABELS = { pending: "To review", approved: "Approved", skipped: "Skipped", ready: "Ready to message" };
 
+// Connection, Bullhorn and earlier outreach, worded the same as on the review card.
+function srcFacts(c) { return window.RV ? RV.factLine(c) : ""; }
+
 function srcOverlapChip(c) {
   var o = c.overlap || { status: "unchecked", reasons: [] };
   var st = SRC_OVERLAP[o.status] || SRC_OVERLAP.unchecked;
@@ -6939,7 +6942,7 @@ function renderSrcBoard() {
       html += '</div>';
       if (c.title) html += '<div style="color:#6b7280;font-size:11px;margin-top:2px">' + esc(c.title) + '</div>';
       if (c.certs) html += '<div style="color:#176087;font-size:10px;margin-top:2px">' + esc(c.certs) + '</div>';
-      html += '<div style="margin-top:4px">' + srcOverlapChip(c) + '</div>';
+      html += '<div style="margin-top:4px">' + srcOverlapChip(c) + '</div>' + srcFacts(c);
       html += '<div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px">';
       html += '<span style="cursor:pointer;font-size:13px" onclick="event.stopPropagation();srcToggleSelect(' + c.id + ',' + !c.isSelected + ')">' + selIcon + '</span>';
       if (c.linkedinUrl) html += '<a href="' + esc(c.linkedinUrl) + '" target="_blank" onclick="event.stopPropagation()" style="color:#0a66c2;font-size:10px;text-decoration:none">LI Profile</a>';
@@ -6984,7 +6987,7 @@ function renderSrcTable() {
     html += '<td><input type="checkbox"' + checked + ' onchange="srcCheckRow(' + c.id + ',this.checked)"></td>';
     html += '<td><a href="#" onclick="srcShowDetail(' + c.id + ');return false" style="font-weight:600;color:#176087">' + esc(c.name) + '</a>';
     if (c.linkedinUrl) html += ' <a href="' + esc(c.linkedinUrl) + '" target="_blank" style="color:#0a66c2;font-size:10px">🔗</a>';
-    html += '</td>';
+    html += srcFacts(c) + '</td>';
     html += '<td>' + srcReviewButtons(c) + '</td>';
     html += '<td>' + srcOverlapChip(c) + ((c.overlap && c.overlap.reasons && c.overlap.reasons.length) ? '<div style="font-size:10px;color:#6b7280;margin-top:2px;max-width:220px">' + esc(c.overlap.reasons[0]) + '</div>' : '') + '</td>';
     html += '<td>' + srcBadge(c.source) + '</td>';
@@ -7380,7 +7383,7 @@ function srcShowDetail(id) {
   html += '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">';
   html += '<h3 style="margin:0">' + esc(c.name) + ' ' + srcBadge(c.source) + '</h3>';
   html += '<button style="background:none;border:none;font-size:18px;cursor:pointer" onclick="document.getElementById(\'src-modal-overlay\').remove()">✕</button>';
-  html += '</div>';
+  html += '</div>' + srcFacts(c);
   var fields = [
     {label:"Stage",val:_srcStageLabels[c.stage]||c.stage}, {label:"Title",val:c.title}, {label:"Company",val:c.company},
     {label:"Certs",val:c.certs}, {label:"Role",val:c.epicRole}, {label:"Grade",val:c.grade},

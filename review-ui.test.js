@@ -69,3 +69,29 @@ test("K79 every card says whether they're in Bullhorn", () => {
   const inBh = RV.card({ id: 1, name: "A", liDegree: 1, candidateId: 7, bhStatus: "Active", overlap: { status: "clear" } });
   assert.match(inBh, /In Bullhorn<\/b> · Active/); assert.doesNotMatch(inBh, /Not in Bullhorn/);
 });
+
+test("K80 every list answers the same three things: connection, Bullhorn, reached out before", () => {
+  const t = (c) => Array.from(RV.facts(c), (f) => f.text);
+  assert.deepEqual(t({ liDegree: 1, overlap: { status: "clear" } }), ["Your 1st connection", "Not in Bullhorn", "No outreach on record"]);
+  assert.deepEqual(t({ liDegree: 2, candidateId: 7, bhStatus: "Active", overlap: { status: "team_touched", reasons: ["Works at X, a current client", "Bullhorn: InMail, Suzie Hall (2026-12-02)"] } }), ["2nd connection", "In Bullhorn · Active", "Reached out before · Bullhorn: InMail, Suzie Hall (2026-12-02)"]);
+  assert.deepEqual(t({}), ["Connection not checked", "Not in Bullhorn", "Outreach not checked yet"]);
+  assert.deepEqual(t({ maybeBullhorn: true, overlap: { status: "clear" } }).slice(1), ["Maybe in Bullhorn (same name)", "Reached out before: not sure"]);
+  assert.match(t({ msgStatus: "sent", msgSentAt: "2026-12-16T18:00:00Z", overlap: { status: "clear" } })[2], /^Messaged for this job Dec 16/);
+  assert.doesNotMatch(RV.factLine({ bhStatus: "<img>", candidateId: 1 }), /<img/);
+  assert.match(RV.card({ id: 1, name: "A", overlap: { status: "clear" } }), /Connection not checked/);
+  const page = fs.readFileSync(require("node:path").join(__dirname, "public/index.html"), "utf8");
+  assert.equal((page.match(/srcFacts\(c\)/g) || []).length, 4, "board, table and pop-up use it, plus its definition");
+});
+
+test("K81 an out-of-date page refreshes itself, or offers to when something is half typed", async () => {
+  const run = async (typed) => {
+    let v = "a", tick, reloads = 0; const added = [];
+    const doc = { hidden: false, querySelectorAll: () => (typed ? [{ offsetParent: {}, value: "hi", defaultValue: "" }] : []), addEventListener() {}, getElementById: () => added[0] || null, createElement: () => ({ style: {} }), body: { appendChild: (b) => added.push(b) } };
+    vm.runInNewContext(fs.readFileSync(require("node:path").join(__dirname, "public/fresh.js"), "utf8"), { window: {}, document: doc, location: { reload: () => reloads++ }, setInterval: (f) => { tick = f; }, fetch: async () => ({ ok: true, json: async () => ({ v }) }) });
+    const wait = () => new Promise((r) => setImmediate(r));
+    await wait(); v = "b"; tick(); await wait(); tick(); await wait();
+    return { reloads, added };
+  };
+  assert.ok((await run(false)).reloads >= 1);
+  const t = await run(true); assert.equal(t.reloads, 0); assert.equal(t.added.length, 1); assert.match(t.added[0].textContent, /refresh/);
+});
