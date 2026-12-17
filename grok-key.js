@@ -15,7 +15,8 @@ const ALLOWED = [
   ["POST", /^\/api\/reply-desk\/ingest$/],
   ["GET", /^\/api\/sourcing-requests$/],
   ["POST", /^\/api\/bella-tasks$/],
-  ["POST", /^\/api\/agent\/(claim|screen-note|resume)$/],
+  ["POST", /^\/api\/agent\/(claim|screen-note|resume|job-news)$/],
+  ["GET", /^\/api\/agent\/jobs$/],
   ["POST", /^\/api\/agent\/tasks\/\d+\/done$/],
   ["GET", /^\/api\/agent\/(updates|notes)$/],
 ];

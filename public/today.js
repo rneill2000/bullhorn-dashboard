@@ -36,6 +36,7 @@
       apiFetch("agent/awaiting").catch(function () { return { tasks: [] }; }),
       apiFetch("agent/notes").catch(function () { return { notes: [] }; }),
       apiFetch("bullhorn-log").catch(function () { return { asks: [] }; }),
+      apiFetch("agent/job-news").catch(function () { return { news: [] }; }),
     ]);
     S.data = {
       replies: (r[0].board && r[0].board.needs_you) || [],
@@ -50,6 +51,7 @@
       tasks: r[7].tasks || [],
       notes: (r[8].notes || []).filter(function (x) { return x.kind === "screen"; }).slice(0, 5),
       same: (r[9].asks || []).filter(function (q) { return q.choices.length; }),
+      news: r[10].news || [],
     };
     S.data.replies.forEach(function (t) { if (!S.drafts[t.id]) draft(t.id); });
   }
@@ -87,7 +89,7 @@
     var m = document.getElementById("main"); if (!m || window.tab !== "home") return;
     var d = S.data;
     if (!d) { m.innerHTML = '<div class="td-done">Loading…</div>'; return; }
-    var n = d.tasks.length + d.calls.length + d.replies.filter(function (t) { return !(S.drafts[t.id] && S.drafts[t.id].sent); }).length + d.lists.length + d.asks.length + d.ready.length + d.same.length;
+    var n = d.tasks.length + d.calls.length + d.replies.filter(function (t) { return !(S.drafts[t.id] && S.drafts[t.id].sent); }).length + d.lists.length + d.asks.length + d.ready.length + d.same.length + d.news.length;
     var h = '<div class="td-head">' + (n ? n + (n === 1 ? " thing needs you" : " things need you") : "You're clear") + '</div>';
     h += '<div class="td-sub">' + (d.working.length ? "Bella is working on " + d.working.length + (d.working.length === 1 ? " task" : " tasks") + "." : "Tell Bella what to work on below.") + '</div>';
     if (d.busy.length) {
@@ -125,6 +127,11 @@
     if (d.lists.length) h += '<div class="td-sec">People to review</div>';
     d.lists.forEach(function (j) {
       h += '<div class="td-row"><div><div class="td-name">' + e(j.title) + '</div><div class="td-meta">' + e(j.client || "") + '</div></div><button onclick="openReview(' + j.jobId + ')">Review ' + j.pending + '</button></div>';
+    });
+    d.news.slice(0, 5).forEach(function (x) {
+      h += '<div class="td-card"><div class="td-k">' + ({ rejection: "Client said no", requirement: "Client needs" }[x.kind] || "Job update") + ' · Grok heard this</div><div class="td-name">#' + x.job_id + ' ' + e(x.title || "") + '</div><div class="td-meta">' + e([x.client_name, x.who, x.heard_in].filter(Boolean).join(" · ")) + '</div>' +
+        '<textarea id="td-n-' + x.id + '" rows="3" aria-label="What Bella should know">' + e(x.text) + '</textarea>' +
+        '<div class="td-btns"><button class="go" onclick="TD.useNews(' + x.id + ',this)">Tell Bella</button><button onclick="TD.dropNews(' + x.id + ')">Ignore</button></div></div>';
     });
     d.same.slice(0, 5).forEach(function (q) {
       h += '<div class="td-card"><div class="td-k">Same person? · for the Bullhorn record</div><div class="td-name">' + e(q.name) + '</div><div class="td-meta">' + e([q.title, q.company].filter(Boolean).join(", ")) + (/^https:\/\/www\.linkedin\.com\//.test(q.url) ? ' · <a href="' + e(q.url) + '" target="_blank" rel="noopener" style="color:#176087;font-weight:600">LinkedIn ↗</a>' : "") + '</div>' +
@@ -204,6 +211,16 @@
         window.TD.redo(id);
       }).catch(function (err) { if (window.showToast) showToast(err.message, "error"); });
     },
+    // Same as typing it under "Not right?": she takes off the misfits, searches again and remembers it for the job.
+    useNews: function (id, b) {
+      var x = S.data.news.find(function (n) { return n.id === id; }), t = document.getElementById("td-n-" + id), v = t ? t.value.trim() : "";
+      if (!x || !v) return;
+      b.disabled = true; b.textContent = "Telling Bella…";
+      apiFetch("sourcing/" + x.job_id + "/feedback", { method: "POST", body: { text: v } }).then(function () { return apiFetch("agent/job-news/" + id + "/used", { method: "POST", body: {} }); })
+        .then(function () { S.data.news = S.data.news.filter(function (n) { return n.id !== id; }); if (window.showToast) showToast("Bella's fixing the list and searching again"); paint(); })
+        .catch(function (err) { b.disabled = false; b.textContent = "Tell Bella"; if (window.showToast) showToast(err.message, "error"); });
+    },
+    dropNews: function (id) { apiFetch("agent/job-news/" + id + "/ignored", { method: "POST", body: {} }).then(function () { S.data.news = S.data.news.filter(function (n) { return n.id !== id; }); paint(); }); },
     same: function (b, id) {
       var k = b.getAttribute("data-k"); b.disabled = true;
       apiFetch("bullhorn-log/answer", { method: "POST", body: { key: k, id: id } }).then(function () { S.data.same = S.data.same.filter(function (q) { return q.key !== k; }); paint(); })

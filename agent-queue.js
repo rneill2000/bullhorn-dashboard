@@ -6,6 +6,7 @@
 // (every 5 min) -> does it -> reports done/failed. Grok also posts screen notes (CoRecruit) and resumes.
 //
 // Grok (x-anura-key): POST /api/agent/claim, POST /api/agent/tasks/:id/done,
+//   GET /api/agent/jobs, POST /api/agent/job-news {jobId, kind, text, who, from} (what a client or teammate said about a job)
 //   POST /api/agent/screen-note, POST /api/agent/resume, GET /api/agent/updates
 // Rachel: GET /api/agent/awaiting, POST /api/agent/tasks/:id/approve {body?}, POST /api/agent/tasks/:id/cancel
 
@@ -21,6 +22,9 @@ module.exports = function registerAgentQueue(app, deps) {
       await db.query(`CREATE TABLE IF NOT EXISTS candidate_notes (
         id SERIAL PRIMARY KEY, kind TEXT NOT NULL, name TEXT, email TEXT, phone TEXT, job_id INTEGER,
         text TEXT, url TEXT, source TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`);
+      await db.query(`CREATE TABLE IF NOT EXISTS job_news (
+        id SERIAL PRIMARY KEY, job_id INTEGER NOT NULL, kind TEXT NOT NULL, who TEXT, text TEXT NOT NULL, heard_in TEXT,
+        status TEXT NOT NULL DEFAULT 'new', created_at TIMESTAMPTZ DEFAULT NOW(), decided_at TIMESTAMPTZ)`);
     })().catch(function (e) { ready = null; throw e; });
     return ready;
   }
@@ -81,6 +85,29 @@ module.exports = function registerAgentQueue(app, deps) {
   app.post("/api/agent/resume", note("resume"));
   app.get("/api/agent/notes", function (req, res) {
     ok(res, ensure().then(function () { return db.getAll("SELECT * FROM candidate_notes WHERE created_at > NOW() - INTERVAL '7 days' ORDER BY id DESC LIMIT 30"); }).then(function (rows) { return { notes: rows }; }));
+  });
+
+  // What Grok hears about a job (a rejection, a new must-have). It waits on Today; only Rachel's tap changes who Bella looks for.
+  const KINDS = ["requirement", "rejection", "update"];
+  app.get("/api/agent/jobs", function (req, res) {
+    ok(res, db.getAll("SELECT j.id, j.title, j.client_name AS client FROM jobs j WHERE " + require("./auto-start").OPEN + " ORDER BY j.type, j.date_added DESC LIMIT 60").then(function (rows) { return { jobs: rows }; }));
+  });
+  app.post("/api/agent/job-news", function (req, res) {
+    const b = req.body || {}, jobId = Number(b.jobId), text = String(b.text || "").trim().slice(0, 1000);
+    if (!jobId || !text) return res.status(400).json({ error: "jobId and text required. GET /api/agent/jobs lists the open jobs." });
+    if (KINDS.indexOf(b.kind) < 0) return res.status(400).json({ error: "kind must be requirement, rejection or update" });
+    ok(res, ensure().then(async function () {
+      if (!(await db.getOne("SELECT 1 FROM jobs WHERE id=$1", [jobId]))) throw new Error("No job #" + jobId);
+      const had = await db.getOne("SELECT id FROM job_news WHERE job_id=$1 AND LOWER(text)=LOWER($2) AND created_at > NOW() - INTERVAL '14 days'", [jobId, text]);
+      if (had) return { id: had.id, existing: true };
+      return { id: (await db.getOne("INSERT INTO job_news (job_id,kind,who,text,heard_in) VALUES ($1,$2,$3,$4,$5) RETURNING id", [jobId, b.kind, String(b.who || "").slice(0, 120) || null, text, String(b.from || "").slice(0, 120) || null])).id };
+    }));
+  });
+  app.get("/api/agent/job-news", function (req, res) {
+    ok(res, ensure().then(function () { return db.getAll("SELECT n.*, j.title, j.client_name FROM job_news n LEFT JOIN jobs j ON j.id=n.job_id WHERE n.status='new' AND n.created_at > NOW() - INTERVAL '21 days' ORDER BY n.id DESC LIMIT 20"); }).then(function (rows) { return { news: rows }; }));
+  });
+  app.post("/api/agent/job-news/:id/:what(used|ignored)", function (req, res) {
+    ok(res, ensure().then(function () { return db.query("UPDATE job_news SET status=$2, decided_at=NOW() WHERE id=$1 AND status='new'", [Number(req.params.id), req.params.what]); }).then(function (r) { return { ok: r.rowCount > 0 }; }));
   });
 
   // Grok relays this to Rachel: what happened since yesterday.
