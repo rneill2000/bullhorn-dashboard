@@ -186,3 +186,8 @@ test("K96 when a conversation can't be opened, their newest message is added to 
   assert.strictEqual(bot.withLatest(all, { fromUs: false, text: "I might be interested myself.", when: "2026-12-18T12:00:00Z" }).length, 3, "the same words a day later are a new message");
   assert.strictEqual(bot.withLatest([], last).length, 1); assert.strictEqual(bot.withLatest(held, { text: "" }).length, 1);
 });
+
+test("K99 the scheduling link is the recruiting team's: drafts say the call is with our recruiting team, not with Rachel", function () {
+  const p = bot.systemPrompt();
+  assert.match(p, /grab a time with our recruiting team: https:\/\/calendly\.com\//); assert.match(p, /not with Rachel/);
+});
