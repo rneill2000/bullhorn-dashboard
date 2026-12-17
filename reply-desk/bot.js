@@ -318,6 +318,8 @@ function parseEvent(b) {
     chatId: b.chat_id || d.chat_id || (d.chat && d.chat.id) || msg.chat_id || null,
     accountId: b.account_id || d.account_id || (b.account && b.account.id) || null,
     senderName: (b.sender && b.sender.attendee_name) || (d.sender && (d.sender.name || d.sender.attendee_name)) || (msg.sender && msg.sender.name) || null,
+    // v2 sends the message itself. With it we know who wrote it without opening the conversation.
+    last: b.object === "Message" && b.is_sender !== undefined ? normMsg(b) : msg.is_sender !== undefined ? normMsg(msg) : null,
   };
 }
 
@@ -471,6 +473,12 @@ module.exports = function registerReplyBot(app, deps) {
     } catch (e) { res.status(500).send(e.message); }
   });
 
+  /** Something we sent, or Rachel wrote in LinkedIn herself: written down on the conversation. Costs LinkedIn nothing. */
+  async function noteOurs(chatId, m) {
+    await store.addOurs(db, chatId, OWNER_NAME, m.text, m.when);
+    return db.query("UPDATE reply_desk_threads SET last_sender=$2, last_text=$3, last_at=COALESCE($4::timestamptz,NOW()), column_key=CASE WHEN column_key='needs_you' THEN 'waiting' ELSE column_key END, updated_at=NOW() WHERE thread_id=$1", [chatId, OWNER_NAME, String(m.text || "").slice(0, 500), m.when || null]);
+  }
+
   async function handle(ev) {
     const chatId = ev.chatId;
     if (!chatId || inflight.has(chatId)) return false;
@@ -577,7 +585,7 @@ module.exports = function registerReplyBot(app, deps) {
     norm: normMsg, explain: unipileApi.explain,
     seen: { get: async function (id) { const r = await db.getOne("SELECT stamp FROM reply_desk_seen WHERE chat_id=$1", [id]); return r && r.stamp; },
       set: function (id, s) { return db.query("INSERT INTO reply_desk_seen (chat_id, stamp) VALUES ($1,$2) ON CONFLICT (chat_id) DO UPDATE SET stamp=EXCLUDED.stamp", [id, s]); } },
-    ours: async function (c, m) { await store.addOurs(db, c.id, OWNER_NAME, m.text, m.when); return db.query("UPDATE reply_desk_threads SET last_sender=$2, last_text=$3, last_at=COALESCE($4::timestamptz,NOW()), column_key=CASE WHEN column_key='needs_you' THEN 'waiting' ELSE column_key END, updated_at=NOW() WHERE thread_id=$1", [c.id, OWNER_NAME, String(m.text || "").slice(0, 500), m.when || null]); },
+    ours: function (c, m) { return noteOurs(c.id, m); },
     // handle() stops early for plenty of good reasons; only false means it has to be tried again.
     theirs: async function (c, m) { return (await handle({ chatId: c.id, senderName: c.name || c.title || null, receivedAt: new Date().toISOString(), last: m })) !== false; },
     saveTime: function (t) { return db.query("INSERT INTO reply_desk_looks (id, looked_at) VALUES (1,$1) ON CONFLICT (id) DO UPDATE SET looked_at=EXCLUDED.looked_at", [t]); },
@@ -598,7 +606,10 @@ module.exports = function registerReplyBot(app, deps) {
     ev.receivedAt = new Date().toISOString();
     if (!ev.chatId || !/message/i.test(ev.event || "message")) return;
     if (ev.accountId && ev.accountId !== UNI_ACC()) return;
-    handle(ev); // our own outgoing messages stop in decide(): last message is ours
+    // Unipile tells us about our own sends too. Opening the conversation for each one used up the day's conversation
+    // reads (Dec 16-17, 2026: about 120 messages out, then replies couldn't be opened). The event says it's ours: note it, read nothing.
+    if (ev.last && ev.last.fromUs) { ready().then(function () { return noteOurs(ev.chatId, ev.last); }).catch(function (e) { console.error("[ReplyBot] our send: " + e.message); }); return; }
+    handle(ev);
   });
 
   // Signed-in checks: is Unipile reachable, what do chats look like, register the webhook.
