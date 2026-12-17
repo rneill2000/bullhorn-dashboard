@@ -110,9 +110,11 @@
       { known: c.liDegree === 1, text: c.liDegree === 1 ? "Your 1st connection" : c.liDegree === 2 ? "2nd connection" : c.liDegree === 3 ? "3rd connection" : "Connection not checked" },
       { known: !!c.candidateId, text: c.candidateId ? "In Bullhorn" + (c.bhStatus ? " · " + c.bhStatus : "") : c.maybeBullhorn ? "Maybe in Bullhorn (same name)" : "Not in Bullhorn" },
       c.msgSentAt || c.msgStatus === "sent" ? { known: true, text: "Messaged for this job" + (c.msgSentAt ? " " + day(+new Date(c.msgSentAt)) : "") } :
-      { warn: st === "team_touched" || st === "on_job", text: st === "team_touched" || st === "on_job" ? "Reached out before" + (why[0] ? " · " + why[0] : "") : !st || st === "unchecked" ? "Outreach not checked yet" : c.maybeBullhorn ? "Reached out before: not sure" : "No outreach on record" }
+      { warn: st === "team_touched" || st === "on_job" || (st === "clear" && !teamChecked(c)), text: st === "team_touched" || st === "on_job" ? "Reached out before" + (why[0] ? " · " + why[0] : "") : !st || st === "unchecked" ? "Outreach not checked yet" : c.maybeBullhorn ? "Reached out before: not sure" : teamChecked(c) ? why.filter(function (t) { return /Anura Recruiter/i.test(t); })[0] : "Anura Recruiter not checked yet" }
     ];
   }
+  /** The team works in its own Recruiter account. Until someone has looked there, nobody can say "no one reached out". */
+  function teamChecked(c) { return /Anura Recruiter/i.test(((c.overlap || {}).reasons || []).join(" ")); }
   function factLine(c) { return '<div class="rv-f3">' + facts(c).map(function (f) { return '<span class="' + (f.warn ? "warn" : f.known ? "known" : "") + '">' + h(f.text) + "</span>"; }).join("") + "</div>"; }
   /** "Has anyone reached out before?" Always answered, with who and when, or where we looked and found nothing. */
   function contactBefore(c) {
@@ -120,8 +122,8 @@
     why = why.filter(function (t) { return client.indexOf(t) < 0; });
     var x = ov.clientFlag === "maybe" ? '<div class="rv-ov warn"><b>Could be a current client</b>' + client.map(function (t) { return "<div>" + h(t) + "</div>"; }).join("") + "</div>" : "";
     if (ov.status === "team_touched" || ov.status === "on_job") return x + '<div class="rv-ov warn"><b>Reached out before: yes</b>' + why.slice(0, 4).map(function (t) { return "<div>" + h(t) + "</div>"; }).join("") + "</div>";
-    return x + '<div class="rv-ov ' + (c.maybeBullhorn ? "warn" : "grey") + '"><b>' + (c.maybeBullhorn ? "Reached out before: not sure" : "Reached out before: nothing on record") + "</b><div>" +
-      (c.maybeBullhorn ? "Someone with this name is in Bullhorn. Check if it's the same person." : why.length ? h(why.slice(0, 2).join(" ")) : "Looked in Bullhorn and Bella's messages. The team's own Recruiter messages aren't visible here.") + "</div></div>";
+    return x + '<div class="rv-ov ' + (c.maybeBullhorn || !teamChecked(c) ? "warn" : "grey") + '"><b>' + (c.maybeBullhorn ? "Reached out before: not sure" : teamChecked(c) ? "Reached out before: no" : "Reached out before: not fully checked") + "</b><div>" +
+      (c.maybeBullhorn ? "Someone with this name is in Bullhorn. Check if it's the same person." : why.length ? h(why.slice(0, 2).join(" ")) : "Nothing in Bullhorn or Bella's messages. The team's Anura Recruiter hasn't been checked for them yet.") + "</div></div>";
   }
   /** The two buttons for the person on screen. Always in the same place. */
   function actions(c) {
