@@ -99,12 +99,22 @@ async function upsertThread(db, t, opts) {
     [t.source, t.threadId, t.name, nameKey, match.candidateId || null, match.contactId || null, rel,
       last.sender || null, last.when || null, (last.text || "").slice(0, 500), column, reason, closed]);
   const pk = row.rows[0].id;
-  for (const m of msgs) {
-    await db.query(
-      `INSERT INTO reply_desk_messages (thread_pk, sender, sent_at, when_raw, text) VALUES ($1,$2,$3,$4,$5)
-       ON CONFLICT DO NOTHING`, [pk, m.sender || "", m.when || null, m.whenRaw || null, m.text]);
-  }
+  for (const m of msgs) await addMessage(db, pk, m);
   return column;
+}
+
+/** Keep one message once, however many times we see it: same words from the same side within 10 minutes is the same message. */
+async function addMessage(db, pk, m) {
+  await db.query(
+    `INSERT INTO reply_desk_messages (thread_pk, sender, sent_at, when_raw, text)
+     SELECT $1::int, $2::text, $3::timestamptz, $4::text, $5::text WHERE NOT EXISTS (SELECT 1 FROM reply_desk_messages
+       WHERE thread_pk=$1::int AND sender=$2::text AND TRIM(text)=TRIM($5::text) AND (sent_at IS NULL OR $3::timestamptz IS NULL OR ABS(EXTRACT(EPOCH FROM sent_at - $3::timestamptz)) < 600))
+     ON CONFLICT DO NOTHING`, [pk, m.sender || "", m.when || null, m.whenRaw || null, m.text]);
+}
+/** What Rachel (or Bella for her) just sent, or wrote in LinkedIn herself. */
+async function addOurs(db, threadId, ownerName, text, when) {
+  const t = String(text || "").trim() && await db.query(`SELECT id FROM reply_desk_threads WHERE thread_id=$1`, [threadId]);
+  for (const r of (t && t.rows) || []) await addMessage(db, r.id, { sender: ownerName, when: when || new Date().toISOString(), text: String(text).trim() });
 }
 
 async function listBoard(db) {
@@ -141,4 +151,4 @@ async function threadMessages(db, id) {
   return r.rows;
 }
 
-module.exports = { ensureSchema, upsertThread, listBoard, setClosed, threadMessages, matchPerson, lastChecked };
+module.exports = { ensureSchema, addOurs, upsertThread, listBoard, setClosed, threadMessages, matchPerson, lastChecked };

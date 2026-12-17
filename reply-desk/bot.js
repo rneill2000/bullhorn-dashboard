@@ -517,6 +517,7 @@ module.exports = function registerReplyBot(app, deps) {
           return;
         }
         const sent = await sendChat(chatId, ai.reply);
+        await store.addOurs(db, chatId, OWNER_NAME, ai.reply).catch(function () {});
         const sentId = sent && (sent.message_id || sent.id || (sent.message && sent.message.id));
         if (sentId) await db.query("INSERT INTO reply_bot_sent (provider_message_id, chat_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [sentId, chatId]);
         if (metric) await db.query("UPDATE reply_bot_metrics SET sent_at = NOW(), action = 'sent' WHERE id = $1", [metric.id]).catch(function () {});
@@ -544,7 +545,7 @@ module.exports = function registerReplyBot(app, deps) {
     norm: normMsg, explain: unipileApi.explain,
     seen: { get: async function (id) { const r = await db.getOne("SELECT stamp FROM reply_desk_seen WHERE chat_id=$1", [id]); return r && r.stamp; },
       set: function (id, s) { return db.query("INSERT INTO reply_desk_seen (chat_id, stamp) VALUES ($1,$2) ON CONFLICT (chat_id) DO UPDATE SET stamp=EXCLUDED.stamp", [id, s]); } },
-    ours: function (c, m) { return db.query("UPDATE reply_desk_threads SET last_sender=$2, last_text=$3, last_at=COALESCE($4::timestamptz,NOW()), column_key=CASE WHEN column_key='needs_you' THEN 'waiting' ELSE column_key END, updated_at=NOW() WHERE thread_id=$1", [c.id, OWNER_NAME, String(m.text || "").slice(0, 500), m.when || null]); },
+    ours: async function (c, m) { await store.addOurs(db, c.id, OWNER_NAME, m.text, m.when); return db.query("UPDATE reply_desk_threads SET last_sender=$2, last_text=$3, last_at=COALESCE($4::timestamptz,NOW()), column_key=CASE WHEN column_key='needs_you' THEN 'waiting' ELSE column_key END, updated_at=NOW() WHERE thread_id=$1", [c.id, OWNER_NAME, String(m.text || "").slice(0, 500), m.when || null]); },
     // handle() stops early for plenty of good reasons; only false means it has to be tried again.
     theirs: async function (c) { return (await handle({ chatId: c.id, senderName: c.name || c.title || null, receivedAt: new Date().toISOString() })) !== false; },
     saveTime: function (t) { return db.query("INSERT INTO reply_desk_looks (id, looked_at) VALUES (1,$1) ON CONFLICT (id) DO UPDATE SET looked_at=EXCLUDED.looked_at", [t]); },
@@ -696,6 +697,7 @@ module.exports = function registerReplyBot(app, deps) {
       if (!b.chatId || !text) return res.status(400).json({ error: "chatId and text required" });
       if (text.length > 1900) return res.status(400).json({ error: "Too long for LinkedIn" });
       await sendChat(b.chatId, text);
+      await store.addOurs(db, b.chatId, OWNER_NAME, text).catch(function (e) { console.error("[ReplyBot] keep: " + e.message); });
       const u = deps.getUser ? deps.getUser(req) : null;
       await db.query("INSERT INTO reply_bot_log (chat_id,name,draft,action,why) VALUES ($1,$2,$3,'sent_by_rachel',$4)", [b.chatId, b.name || null, text, (u && (u.name || u.email)) || "dashboard"]).catch(function () {});
       if (b.threadPk) await db.query("UPDATE reply_desk_threads SET last_sender=$2, last_text=$3, last_at=NOW(), column_key='waiting', reason=NULL, updated_at=NOW() WHERE id=$1", [Number(b.threadPk), OWNER_NAME, text.slice(0, 500)]).catch(function () {});

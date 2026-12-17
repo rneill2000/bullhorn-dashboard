@@ -22,12 +22,16 @@ function pick(threads, rows) {
 }
 const parse = function (v) { try { return typeof v === "string" ? JSON.parse(v) : v || {}; } catch (e) { return {}; } };
 
+/** The job-list entry behind each conversation. Map(thread id -> row). */
+async function rowsFor(db, threads) {
+  const ids = threads.map(function (t) { return t.candidate_id; }).filter(Boolean), firsts = threads.map(function (t) { return fromName(t.name).split("|")[0]; });
+  const rows = (await db.query("SELECT sc.id, sc.job_id, sc.candidate_id, sc.first_name, sc.last_name, sc.title, sc.company, sc.location, sc.certs, sc.li_degree, sc.ai_read, sc.public_linkedin_url, sc.linkedin_url, sc.overlap_status, sc.overlap_detail, sc.msg_status, sc.msg_sent_at, sc.msg_draft, j.title AS job_title, j.client_name, c.status AS bh_status" +
+    " FROM sourcing_candidates sc LEFT JOIN jobs j ON j.id=sc.job_id LEFT JOIN candidates c ON c.id=sc.candidate_id WHERE sc.candidate_id = ANY($1::int[]) OR LOWER(SPLIT_PART(TRIM(sc.first_name),' ',1)) = ANY($2::text[]) ORDER BY sc.created_at DESC", [ids, firsts])).rows;
+  return pick(threads, rows);
+}
 async function forThreads(db, threads) {
   if (!threads.length) return new Map();
-  const ids = threads.map(function (t) { return t.candidate_id; }).filter(Boolean), firsts = threads.map(function (t) { return fromName(t.name).split("|")[0]; });
-  const rows = (await db.query("SELECT sc.id, sc.job_id, sc.candidate_id, sc.first_name, sc.last_name, sc.title, sc.company, sc.location, sc.certs, sc.li_degree, sc.ai_read, sc.public_linkedin_url, sc.linkedin_url, sc.overlap_status, sc.overlap_detail, sc.msg_status, sc.msg_sent_at, j.title AS job_title, j.client_name, c.status AS bh_status" +
-    " FROM sourcing_candidates sc LEFT JOIN jobs j ON j.id=sc.job_id LEFT JOIN candidates c ON c.id=sc.candidate_id WHERE sc.candidate_id = ANY($1::int[]) OR LOWER(SPLIT_PART(TRIM(sc.first_name),' ',1)) = ANY($2::text[]) ORDER BY sc.created_at DESC", [ids, firsts])).rows;
-  const hits = pick(threads, rows), need = [];
+  const hits = await rowsFor(db, threads), need = [];
   hits.forEach(function (r) { const s = slug(r.public_linkedin_url || r.linkedin_url); if (s && !(parse(r.ai_read).history || []).length) need.push(s); });
   const saved = {};
   // Someone remembered from an earlier job may have no work history on the list; their saved profile does.
@@ -41,4 +45,4 @@ async function forThreads(db, threads) {
   });
   return out;
 }
-module.exports = { forThreads: forThreads, pick: pick };
+module.exports = { rowsFor: rowsFor, forThreads: forThreads, pick: pick };

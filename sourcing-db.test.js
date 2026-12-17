@@ -80,6 +80,37 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     const ov = require("./sourcing-overlap"); assert.equal(ov.overlapFor(nat, await db.getSourcingOverlapContext(328, [nat])).status, "client");
     await db.setWorksForClient(nat.id, false); assert.ok(!(await names()).includes("Secret Client Org"));
 
+    // K88 K89 outreach and replies land in Bullhorn once each.
+    await q("DELETE FROM sourcing_candidates"); await q("DELETE FROM reply_desk_threads");
+    const row = (f, l, o) => Object.assign({ firstName: f, lastName: l, source: "linkedin", overlapStatus: "clear", title: "Epic PM", publicLinkedinUrl: "https://www.linkedin.com/in/" + f.toLowerCase() }, o);
+    await db.bulkAddSourcing(328, [row("Eve", "Newby"), row("Gus", "Twin"), row("Hal", "Known", { candidateId: 8 }), row("Ida", "Handy", { candidateId: 77 }), row("Jo", "Slow")], null, "Bella");
+    await q("ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS msg_chat_id TEXT");
+    await q("UPDATE sourcing_candidates SET msg_status='sent', msg_draft='Hi there, who do you know?', msg_sent_at=NOW() - INTERVAL '3 hours', msg_chat_id='CLASSIC_' || first_name");
+    await q("INSERT INTO notes (id,person_id,action,commenting_person_id,date_added) VALUES (900,77,'LinkedIn Note',7,$1)", [Date.now() - 3 * 36e5]);
+    const ago = (m) => new Date(Date.now() - m * 60000).toISOString();
+    const talk = [{ sender: "Rachel Neill", text: "Hi there, who do you know?", when: ago(180) }, { sender: "Eve Newby, PMP", text: "I'm interested. eve@x.co or 608-555-0101", when: ago(60) }];
+    const eve = () => rd.upsertThread(db, { source: "linkedin", threadId: "CLASSIC_Eve", name: "Eve Newby, PMP", messages: talk }, { ownerName: "Rachel Neill", recruiting: true });
+    await eve(); await eve(); await rd.addOurs(db, "CLASSIC_Eve", "Rachel Neill", "Great, talk soon", ago(59));
+    assert.equal((await q("SELECT COUNT(*)::int n FROM reply_desk_messages")).rows[0].n, 3, "seen twice, kept once");
+    const wrote = []; let nextId = 5000;
+    const bl = require("./bullhorn-log").register(null, { db, noTimer: true, sleep: async () => {},
+      read: async (p, o) => /^entity/.test(p) ? { data: { id: 5000, email: "", phone: "", mobile: "" } } : { data: /Twin/i.test(o.query) && /Candidate/.test(p) ? [{ id: 44, firstName: "Gus", lastName: "Twin", occupation: "Chef" }] : [] },
+      write: async (p, body, m) => { wrote.push([m, p, body]); if (p === "entity/Note" && body.personReference.id === 8) throw new Error("socket hang up"); return { changedEntityId: nextId++ }; } });
+    const dryRun = await bl.run({ dry: true, limit: 50 }); assert.equal(wrote.length, 0, "a preview writes nothing"); assert.equal((await q("SELECT COUNT(*)::int n FROM bh_log")).rows[0].n, 0);
+    assert.deepEqual([dryRun.created >= 2, dryRun.asks], [true, 1]);
+    const live = await bl.run({ limit: 50 });
+    assert.deepEqual([live.created, live.asks, live.already, live.failed], [2, 1, 1, 1]);
+    const eveRec = wrote.find(w => w[1] === "entity/Candidate" && w[2].firstName === "Eve")[2]; assert.deepEqual([eveRec.email, eveRec.mobile], ["eve@x.co", "608-555-0101"]);
+    const eveId = (await db.getOne("SELECT candidate_id FROM sourcing_candidates WHERE first_name='Eve'")).candidate_id, eveNotes = wrote.filter(w => w[1] === "entity/Note" && w[2].personReference.id === eveId).map(w => w[2]);
+    assert.equal(eveNotes.length, 2); assert.match(eveNotes[0].comments, /Rachel messaged them on LinkedIn about #328[\s\S]*who do you know/); assert.equal(eveNotes[0].commentingPerson.id, 12);
+    assert.match(eveNotes[1].comments, /Eve, [\s\S]*I'm interested[\s\S]*Rachel, [\s\S]*Great, talk soon/); assert.doesNotMatch(eveNotes[1].comments, /who do you know/);
+    assert.ok(wrote.some(w => /\/jobOrders\/328$/.test(w[1])));
+    const n1 = wrote.length; await bl.run({ limit: 50 }); assert.equal(wrote.length, n1, "nothing is written twice, not even the one that may have gone in");
+    assert.deepEqual((await bl.asks()).map(x => [x.name, x.choices[0].id]), [["Gus Twin", 44]]);
+    assert.equal(await bl.answer((await bl.asks())[0].key, 999), false); assert.equal(await bl.answer((await bl.asks())[0].key, 0), true);
+    await bl.run({ limit: 50 }); assert.ok(wrote.slice(n1).some(w => w[1] === "entity/Candidate" && w[2].firstName === "Gus"));
+    await q("DELETE FROM sourcing_candidates"); await q("UPDATE jobs SET title=title");
+
     // K82 K83 the team check finds its own work, writes what it learned, keeps the stronger label and doesn't repeat itself.
     let at = "carex", uses = 0; const calls = [];
     const li = { call: async (path, init) => {
