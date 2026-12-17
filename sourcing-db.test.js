@@ -21,7 +21,7 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     const people = [{ firstName: "Liz", lastName: "Brown", publicLinkedinUrl: "https://www.linkedin.com/in/liz-brown-1" }, { firstName: "Al", lastName: "Burch", company: "Q" }];
     await db.matchBullhornPeople(people);
     assert.equal(people[0].candidateId, 7); assert.equal(people[1].candidateId, undefined); assert.equal(people[1].maybeBullhorn, true);
-    assert.deepEqual((await db.getSourcingOverlapContext(328, people)).teamTouches.map(t => t.what + "|" + t.by).sort(), ["Candidate|Jen", "Reached Out|Suzie"]);
+    assert.deepEqual((await db.getSourcingOverlapContext(328, people)).teamTouches.map(t => t.what + "|" + t.by).sort(), ["Candidate|Jen", "Candidate|Jen", "Reached Out|Suzie"]); // however long ago
 
     await db.bulkAddSourcing(328, [{ firstName: "Liz", lastName: "Brown", candidateId: 7, liDegree: 1, overlapStatus: "clear" }, { firstName: "Ann", lastName: "Bee", overlapStatus: "clear" }], null, "Bella");
     const w = require("./message-writer").register(null, { db, noTimer: true, ask: async () => ({ role: "We have a PM contract.", subject: "Epic PM" }) });
@@ -49,9 +49,12 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     const rd = require("./reply-desk/store"); await rd.ensureSchema(db);
     const say = (text, opts) => rd.upsertThread(db, { source: "recruiter", threadId: "RECRUITER_1", name: "Liz Brown", messages: [{ sender: "Rachel Neill", text: "We have an Epic contract. Does anyone in your Epic network come to mind?", when: "2026-12-16T10:00:00Z" }, { sender: "Liz Brown", text, when: "2026-12-16T11:00:00Z" }] }, Object.assign({ ownerName: "Rachel Neill" }, opts));
     assert.equal(await say("Tell me more"), "needs_you");
-    await rd.setClosed(db, (await db.getOne("SELECT id FROM reply_desk_threads")).id, true, "Rachel Neill");
+    await rd.setClosed(db, (await db.getOne("SELECT id FROM reply_desk_threads WHERE thread_id='RECRUITER_1'")).id, true, "Rachel Neill");
     assert.equal(await say("Tell me more"), "closed"); assert.equal(await say("Still there?", { stayClosed: true }), "closed"); assert.equal(await say("Hello again"), "needs_you");
-    assert.equal((await db.getOne("SELECT closed FROM reply_desk_threads")).closed, false); assert.equal(await rd.lastChecked(db), null);
+    await db.query("INSERT INTO client_contacts (id, first_name, last_name) VALUES (1,'Andrea','Hernandez')");
+    const andrea = (o) => rd.upsertThread(db, { source: "linkedin", threadId: "CLASSIC_1", name: "Andrea Hernandez, MBA", messages: [{ sender: "Andrea Hernandez, MBA", text: "I'm contracted through Sep 2027", when: "2026-12-16T22:59:00Z" }] }, Object.assign({ ownerName: "Rachel Neill" }, o));
+    assert.equal(await andrea({}), null); assert.equal(await andrea({ recruiting: true }), "needs_you"); // on a job list: shown, whatever else shares her name
+    assert.equal((await db.getOne("SELECT closed FROM reply_desk_threads WHERE thread_id='RECRUITER_1'")).closed, false); assert.equal(await rd.lastChecked(db), null);
 
     // A note is never lost: it joins a waiting search, or lines up another behind the one running.
     const first = (await db.createSourcingRequest(328, "PMP", null)).request;

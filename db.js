@@ -3496,14 +3496,14 @@ async function dbGetSourcingOverlapContext(jobId, rows) {
   var clients = await dbGetCurrentClients();
   var teamTouches = [];
   if (ids.length) {
-    var since = Date.now() - 180 * 864e5;
+    var since = 0; // all of it: "has anyone reached out before" means ever
     teamTouches = (await query(
       `SELECT candidate_id, status AS what, job_title, sending_user AS by_name, COALESCE(date_last_modified, date_added) AS at
          FROM submissions WHERE job_id <> $1 AND candidate_id = ANY($2::int[]) AND COALESCE(is_deleted,false)=false AND COALESCE(date_last_modified, date_added) > $3
        UNION ALL
        SELECT person_id, action, NULL, commenting_person_name, date_added
          FROM notes WHERE person_id = ANY($2::int[]) AND COALESCE(is_deleted,false)=false AND date_added > $3
-          AND action IN ('LinkedIn InMail','Reached Out','Outbound Call','Inbound Call','Left Message','Text Conversation','Prescreen')`,
+          AND action IN ('LinkedIn InMail','Reached Out','Outbound Call','Inbound Call','Left Message','Text Conversation','Prescreen','Email')`,
       [jobId, ids, since]
     )).rows.map(function(r) { return { candidateId: r.candidate_id, what: r.what || "Contacted", jobTitle: r.job_title, by: r.by_name, at: r.at ? Number(r.at) : null }; });
   }

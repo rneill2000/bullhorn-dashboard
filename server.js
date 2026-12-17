@@ -6509,6 +6509,12 @@ app.get("/api/sourcing/:jobId", async (req, res) => {
     if (!db.ready) return res.status(503).json({ error: "Database not enabled", data: [], stages: SOURCING_STAGES });
 
     var candidates = await db.getSourcingForJob(jobId);
+    // People still to review: find their Bullhorn record, so the card can say who reached out and when.
+    var look = candidates.filter(function(c) { return !c.candidateId && c.reviewStatus === "pending" && c.lastName; });
+    if (look.length) {
+      await db.matchBullhornPeople(look, jobId).catch(function(e) { console.error("[Sourcing] Bullhorn match: " + e.message); });
+      look.forEach(function(c) { if (c.candidateId) db.updateSourcingCandidate(c.id, { candidateId: c.candidateId }).catch(function() {}); });
+    }
     var overlapCtx = await db.getSourcingOverlapContext(jobId, candidates);
     var review = { pending: 0, approved: 0, skipped: 0, ready: 0, onJob: 0 };
     candidates.forEach(function(c) {
