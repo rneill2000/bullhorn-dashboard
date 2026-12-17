@@ -64,6 +64,12 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     assert.notEqual(second.id, first.id); assert.equal(second.status, "queued");
     assert.deepEqual((await require("./role-notes").forJob(db, 328)).notes.map(x => x.text), ["more senior", "PMP\nno clinical"]);
 
+    // K86 the person behind a reply, with work history from the saved profile when the list has none.
+    await db.bulkAddSourcing(328, [{ firstName: "Rich", lastName: "Godson", title: "Senior PM", company: "Penn", overlapStatus: "clear", liDegree: 1, publicLinkedinUrl: "https://www.linkedin.com/in/rich-godson/", aiRead: { summary: "Rev cycle PM" } }], null, "Bella");
+    await q("INSERT INTO li_profile_cache (li_id, data) VALUES ('rg1', $1)", [JSON.stringify({ public_identifier: "rich-godson", specifics: { experience: [{ title: "PM", company: "CHOP", start: "2022-01", end: "2024-01" }] } })]);
+    const rich = (await require("./reply-desk/who").forThreads(db, [{ id: 9, name: "Rich Godson, PMP", candidate_id: null, job_id: null }])).get(9);
+    assert.deepEqual([rich.title, rich.client, rich.aiRead.summary, rich.aiRead.history.map(h => h.from + h.company)], ["Senior PM", "Maine Health", "Rev cycle PM", ["2022CHOP"]]);
+
     // K82 K83 the team check finds its own work, writes what it learned, keeps the stronger label and doesn't repeat itself.
     let at = "carex", uses = 0; const calls = [];
     const li = { call: async (path, init) => {

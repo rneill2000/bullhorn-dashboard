@@ -11,6 +11,7 @@ const store = require("./store");
 const reader = require("./inbox-reader");
 const classify = require("./classify");
 const pull = require("./pull");
+const who = require("./who");
 
 const OWNER_NAME = process.env.REPLY_DESK_OWNER || "Rachel Neill";
 const AUTO_REPLY_ON = process.env.REPLY_DESK_AUTO_REPLY === "on"; // step 3; off until approved
@@ -30,7 +31,10 @@ module.exports = function registerReplyDesk(app, deps) {
       // Grok is asking on Rachel's behalf: look at LinkedIn first, so "does anyone need anything" is about now.
       // The dashboard doesn't wait; it shows what we have and the next refresh has the rest.
       if (pull.current) { const look = pull.current.run().catch(function () {}); if (req.agent) await Promise.race([look, new Promise(function (r) { setTimeout(r, 25000); })]); }
-      res.json({ columns: classify.COLUMNS, labels: classify.COLUMN_LABELS, board: await store.listBoard(db),
+      const board = await store.listBoard(db), open = (board.needs_you || []).concat(board.handling || [], board.waiting || []);
+      const people = await who.forThreads(db, open).catch(function (e) { console.error("[Reply Desk] who: " + e.message); return new Map(); });
+      open.forEach(function (t) { t.person = people.get(t.id) || null; });
+      res.json({ columns: classify.COLUMNS, labels: classify.COLUMN_LABELS, board: board,
         autoReplyOn: AUTO_REPLY_ON, since: reader.REPLY_DESK_START, lastChecked: await store.lastChecked(db), problem: (pull.current && pull.current.problem()) || "" });
     } catch (e) { res.status(500).json({ error: e.message }); }
   });

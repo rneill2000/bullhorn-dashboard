@@ -209,3 +209,4 @@ Route tests need Postgres: CI sets CARD_TEST_DATABASE_URL (postgres service in t
 | K83 | While Bella is in the team's account nothing else uses LinkedIn; she always goes back, also after a crash or restart; if she can't, nothing sends from Recruiter until she does | team-check.test.js, unipile.test.js |
 | K84 | Inbox checks and "which Recruiter account are we in" always ask LinkedIn now, never a saved copy (the service may answer from one up to an hour old) | unipile.test.js, team-check.test.js |
 | K85 | A good person who isn't free now is asked when they will be and for a resume for our pipeline; trainers, uncertified people and flat nos are not | reply-desk/bot.test.js |
+| K86 | Every reply shows who wrote it: title, employer, bio, work history, certifications, connection, Bullhorn and the job it's about; two people with one name show nothing rather than the wrong person | reply-desk/who.test.js, sourcing-db.test.js |

@@ -116,6 +116,15 @@
   /** The team works in its own Recruiter account. Until someone has looked there, nobody can say "no one reached out". */
   function teamChecked(c) { return /Anura Recruiter/i.test(((c.overlap || {}).reasons || []).join(" ")); }
   function factLine(c) { return '<div class="rv-f3">' + facts(c).map(function (f) { return '<span class="' + (f.warn ? "warn" : f.known ? "known" : "") + '">' + h(f.text) + "</span>"; }).join("") + "</div>"; }
+  /** On a reply: who they are and which job it's about, so she can answer without opening LinkedIn. */
+  function about(p) {
+    if (!p) return "";
+    var a = p.aiRead || {}, bio = String(a.summary || "").replace(/^Not fully read yet, so check their LinkedIn first\. */, ""), jobs = (a.history || []).slice(0, 4);
+    return '<div class="rv-about">' + ([p.title, p.company].filter(Boolean).length ? "<b>" + h([p.title, p.company].filter(Boolean).join(", ")) + "</b>" : "") +
+      (p.jobId ? "<div>About: " + h((p.jobTitle || "job") + (p.client ? ", " + p.client : "")) + " (#" + h(p.jobId) + ")</div>" : "") +
+      (p.location ? "<div>" + h(p.location) + "</div>" : "") + factLine(p) + (bio ? "<p>" + h(bio) + "</p>" : "") + (p.certs ? "<div><b>Epic certified:</b> " + h(p.certs) + "</div>" : "") +
+      (jobs.length ? '<ol class="rv-jobs">' + jobs.map(function (j) { return "<li><span>" + h(j.from ? j.from + (j.to && j.to !== j.from ? "–" + j.to : "") : "") + "</span><div>" + h(j.title) + (j.company ? "<i>" + h(j.company) + (j.contract ? " · contract" : "") + "</i>" : "") + "</div></li>"; }).join("") + "</ol>" : "") + "</div>";
+  }
   /** "Has anyone reached out before?" Always answered, with who and when, or where we looked and found nothing. */
   function contactBefore(c) {
     var ov = c.overlap || {}, why = (ov.reasons || []).slice(), client = why.filter(function (t) { return /current client/i.test(t); });
@@ -384,7 +393,7 @@
       apiFetch("sourcing/" + S.jobId + "/send/stop", { method: "POST", body: {} }).then(function () { S.rows.forEach(function (c) { if (c.msgStatus === "queued") c.msgStatus = "approved"; }); redraw(); if (typeof showToast === "function") showToast("Stopped. The rest are waiting for you."); })
         .catch(function (e) { if (typeof showToast === "function") showToast("Didn't stop: " + e.message, "error"); });
     },
-    plain: plain, jobDescription: jobDescription, pile: pile, card: card, facts: facts, factLine: factLine, actions: actions, sendBar: sendBar,
+    plain: plain, jobDescription: jobDescription, pile: pile, card: card, facts: facts, factLine: factLine, about: about, actions: actions, sendBar: sendBar,
     load: function (el, jobId) {
       reset(el, jobId); S.onChange = null;
       // Seen this list before? Show it straight away and freshen it behind.
@@ -526,6 +535,7 @@
     ".rv-nav{display:flex;gap:6px;margin:0 12px 12px}.rv-nav button{flex:1 1 auto;min-height:44px;padding:0 8px;white-space:nowrap;border:0;border-radius:12px;background:#e8eef3;color:#334155;font-family:inherit;font-weight:600;font-size:14px;cursor:pointer}" +
     ".rv-done2{margin:0 12px 12px;background:#fff;border:1px solid #e5e9ef;border-radius:18px;padding:32px 20px 20px;text-align:center}.rv-done2>b{font-size:20px}.rv-tick{width:52px;height:52px;line-height:52px;margin:0 auto 12px;border-radius:50%;background:#dcfce7;color:#15803d;font-size:26px;font-weight:700}.rv-done2 .rv-btn:first-of-type{margin-top:18px}" +
     ".rv-shade{position:fixed;inset:0;z-index:35;background:rgba(15,23,42,.45);display:flex;align-items:flex-end;justify-content:center}.rv-sheet{display:flex;flex-direction:column;width:100%;max-width:640px;max-height:88vh;background:#fff;border-radius:20px 20px 0 0;padding-bottom:env(safe-area-inset-bottom)}.rv-sheet header{position:static;background:none;color:#0f172a;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 18px 8px}.rv-sheet h2{margin:0;font-size:20px}.rv-body{overflow:auto;padding:4px 18px 22px;-webkit-overflow-scrolling:touch}@media(min-width:700px){.rv-shade{align-items:center}.rv-sheet{border-radius:20px}}" +
+    ".rv-about{margin:10px 0;padding:10px 12px;border-radius:10px;background:#f1f5f9;font-size:14px;line-height:1.45;color:#334155}.rv-about>b{color:#0f172a;font-size:15px}.rv-about p{margin:8px 0}.rv-about .rv-jobs{margin:8px 0 0}" +
     ".rv-f3{display:flex;flex-direction:column;gap:1px;margin-top:4px;font-size:12px;line-height:1.4;color:#64748b}.rv-f3 .known{color:#166534;font-weight:600}.rv-f3 .warn{color:#92400e;font-weight:600}" +
     ".rv-hint{font-size:14px;color:#64748b;line-height:1.45;margin:8px 0}.rv-lh{font-size:15px;margin:20px 0 4px}.rv-lh:first-child{margin-top:0}.rv-lh span{color:#64748b}.rv-body .rv-row{padding:10px 0}.rv-jdtext .rv-jd{margin:0;border:0}.rv-jdtext .rv-jd summary{display:none}.rv-jdtext .rv-jd>div{max-height:none;padding:0;font-size:16px}" +
     ".rv-skel{height:64px;margin:12px;border-radius:14px;background:#e8eef3;animation:rvsk 1.1s ease-in-out infinite alternate}.rv-skel.big{height:380px}@keyframes rvsk{to{opacity:.5}}@media(prefers-reduced-motion:reduce){.rv-skel{animation:none}}" +
