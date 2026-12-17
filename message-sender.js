@@ -96,6 +96,9 @@ function register(app, deps) {
     if (b.no_email === "true") return { error: "Their Bullhorn record says do not email." };
     const never = await dnc.check(db, { candidateId: c.candidateId, firstName: c.firstName, lastName: c.lastName }); // a failed check throws: nothing is queued
     if (never) return { error: (never.sure ? "Marked " + never.status + " in Bullhorn." : "Someone with this name is marked " + never.status + " in Bullhorn (#" + never.id + ").") + " Not emailed." };
+    // One email at a time to one person: if another job's email to them is still on its way, say so instead of pretending to write a second.
+    const open = await db.getOne("SELECT job_id, status FROM agent_tasks WHERE kind='email' AND LOWER(to_addr)=LOWER($1) AND status IN ('awaiting','pending','claimed') AND COALESCE(chat_id,'') <> $2 ORDER BY id DESC LIMIT 1", [to, "sourcing:" + c.id]).catch(function () { return null; });
+    if (open) return { error: "They already have an email " + (open.status === "awaiting" ? "waiting for your OK on Today" : "on its way") + (open.job_id ? " about #" + open.job_id : "") + ". Send that one first." };
     const draft = String(c.msgDraft || "").trim(), signed = /rachel\s*(neill)?\s*$/i.test(draft.split("\n").slice(-3).join(" "));
     const taskId = await deps.agent().create({ kind: "email", name: [c.firstName, String(c.lastName || "").split(",")[0]].filter(Boolean).join(" "), chatId: "sourcing:" + c.id, jobId: jobId, to: to, subject: c.msgSubject || "Epic contract role", body: signed ? draft : draft + "\n\n" + SIGNATURE });
     await db.query("UPDATE sourcing_candidates SET msg_note=$2, updated_at=NOW() WHERE id=$1 AND msg_status='failed'", [c.id, "Email to " + to + " is waiting for your OK on Today."]);
