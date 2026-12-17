@@ -340,11 +340,8 @@ require("./resumes").register(app, { db: db, ask: require("./resumes").ask, pers
   graph: function (user, path, options) { return graphFetch(user, path, options); },
   read: function (path, params) { return bhFetch(path, Object.assign({}, params)); }, write: function (path, body, method) { return bhWriteAsService(path, body, method); },
   textOf: async function (buf, kind) { return kind === "pdf" ? extractPdfText(buf) : kind === "docx" ? String(((await mammoth.extractRawText({ buffer: buf })) || {}).value || "") : ""; },
-  upload: async function (id, buf, name) { // same request as the Upload button on a candidate
-    const s = await authenticate(), form = new FormData();
-    form.append("file", new Blob([buf]), name); form.append("externalID", "bella-" + Date.now()); form.append("fileType", "Resume"); form.append("name", name);
-    const r = await fetch(s.restUrl + "file/Candidate/" + id + "?BhRestToken=" + s.bhRestToken, { method: "PUT", body: form, signal: AbortSignal.timeout(60000) });
-    if (!r.ok) throw new Error("Bullhorn file error (" + r.status + ")");
+  upload: async function (id, buf, name) {
+    await require("./bh-file").attach(await authenticate(), "Candidate", id, buf, { name: name, type: "Resume" });
   } });
 require("./sourcing-engine")(app, { db: db, getClients: function () { return db.getCurrentClients(); }, getUser: function (r) { return getUser(r); } });
 var agentQueue = require("./agent-queue");
@@ -7736,75 +7733,8 @@ app.put("/api/candidates/:id/files", async (req, res) => {
     });
 
     const fileType = fields.fileType || "Other";
-    const externalID = "anura-upload-" + Date.now();
     const fileName = filePart.filename;
-
-    // Build multipart body for Bullhorn file API
-    const bhBoundary = "----BhUpload" + Date.now();
-    const CRLF = "\r\n";
-    const partsBh = [];
-
-    // File content part
-    partsBh.push(
-      `--${bhBoundary}${CRLF}` +
-      `Content-Disposition: form-data; name="file"; filename="${fileName}"${CRLF}` +
-      `Content-Type: ${filePart.contentType || "application/octet-stream"}${CRLF}${CRLF}`
-    );
-    partsBh.push(filePart.data);
-    partsBh.push(CRLF);
-
-    // externalID part
-    partsBh.push(
-      `--${bhBoundary}${CRLF}` +
-      `Content-Disposition: form-data; name="externalID"${CRLF}${CRLF}` +
-      externalID + CRLF
-    );
-
-    // fileType part
-    partsBh.push(
-      `--${bhBoundary}${CRLF}` +
-      `Content-Disposition: form-data; name="fileType"${CRLF}${CRLF}` +
-      fileType + CRLF
-    );
-
-    // name part (use file type + original name for easier identification)
-    partsBh.push(
-      `--${bhBoundary}${CRLF}` +
-      `Content-Disposition: form-data; name="name"${CRLF}${CRLF}` +
-      fileName + CRLF
-    );
-
-    // description part (optional)
-    if (fields.description) {
-      partsBh.push(
-        `--${bhBoundary}${CRLF}` +
-        `Content-Disposition: form-data; name="description"${CRLF}${CRLF}` +
-        fields.description + CRLF
-      );
-    }
-
-    // Close boundary
-    partsBh.push(`--${bhBoundary}--${CRLF}`);
-
-    // Combine into a single buffer
-    const bhBody = Buffer.concat(partsBh.map(p => typeof p === "string" ? Buffer.from(p) : p));
-
-    // Send to Bullhorn file API
-    const bhUrl = `${s.restUrl}file/Candidate/${id}?BhRestToken=${s.bhRestToken}`;
-    const bhRes = await fetch(bhUrl, {
-      method: "PUT",
-      headers: {
-        "Content-Type": `multipart/form-data; boundary=${bhBoundary}`,
-      },
-      body: bhBody,
-    });
-
-    if (!bhRes.ok) {
-      const err = await bhRes.text();
-      throw new Error(`Bullhorn file upload error (${bhRes.status}): ${err}`);
-    }
-
-    const result = await bhRes.json();
+    const result = await require("./bh-file").attach(s, "Candidate", id, filePart.data, { name: fileName, type: fileType, description: fields.description, contentType: filePart.contentType });
     console.log("[File Upload] Uploaded", fileName, "to candidate", id, "as", fileType, "→", JSON.stringify(result));
     res.json({ success: true, fileId: result.fileId || result.id, fileName, fileType });
   } catch (e) {
@@ -8783,26 +8713,7 @@ app.post("/api/resume/create-candidate", async (req, res) => {
     if (body.originalFileBase64 && body.originalFileName && newId) {
       try {
         const fileBuf = Buffer.from(body.originalFileBase64, "base64");
-        const bhBoundary = "----BhResumeUpload" + Date.now();
-        const CRLF = "\r\n";
-        const bhParts = [];
-        bhParts.push(
-          `--${bhBoundary}${CRLF}Content-Disposition: form-data; name="file"; filename="${body.originalFileName}"${CRLF}Content-Type: application/octet-stream${CRLF}${CRLF}`
-        );
-        bhParts.push(fileBuf);
-        bhParts.push(CRLF);
-        bhParts.push(`--${bhBoundary}${CRLF}Content-Disposition: form-data; name="externalID"${CRLF}${CRLF}resume-parse-${Date.now()}${CRLF}`);
-        bhParts.push(`--${bhBoundary}${CRLF}Content-Disposition: form-data; name="fileType"${CRLF}${CRLF}Resume${CRLF}`);
-        bhParts.push(`--${bhBoundary}${CRLF}Content-Disposition: form-data; name="name"${CRLF}${CRLF}${body.originalFileName}${CRLF}`);
-        bhParts.push(`--${bhBoundary}--${CRLF}`);
-        const bhBody = Buffer.concat(bhParts.map(p => typeof p === "string" ? Buffer.from(p) : p));
-        const s = await authenticate();
-        const bhUrl = `${s.restUrl}file/Candidate/${newId}?BhRestToken=${s.bhRestToken}`;
-        await fetch(bhUrl, {
-          method: "PUT",
-          headers: { "Content-Type": `multipart/form-data; boundary=${bhBoundary}` },
-          body: bhBody,
-        });
+        await require("./bh-file").attach(await authenticate(), "Candidate", newId, fileBuf, { name: body.originalFileName, type: "Resume" });
         console.log("[Resume Parser] Attached resume file to candidate", newId);
       } catch (fileErr) {
         console.error("[Resume Parser] File upload failed (candidate created):", fileErr.message);
@@ -8901,26 +8812,7 @@ app.post("/api/resume/update-candidate", async (req, res) => {
     if (body.originalFileBase64 && body.originalFileName) {
       try {
         const fileBuf = Buffer.from(body.originalFileBase64, "base64");
-        const bhBoundary = "----BhResumeUpload" + Date.now();
-        const CRLF = "\r\n";
-        const bhParts = [];
-        bhParts.push(
-          `--${bhBoundary}${CRLF}Content-Disposition: form-data; name="file"; filename="${body.originalFileName}"${CRLF}Content-Type: application/octet-stream${CRLF}${CRLF}`
-        );
-        bhParts.push(fileBuf);
-        bhParts.push(CRLF);
-        bhParts.push(`--${bhBoundary}${CRLF}Content-Disposition: form-data; name="externalID"${CRLF}${CRLF}resume-update-${Date.now()}${CRLF}`);
-        bhParts.push(`--${bhBoundary}${CRLF}Content-Disposition: form-data; name="fileType"${CRLF}${CRLF}Resume${CRLF}`);
-        bhParts.push(`--${bhBoundary}${CRLF}Content-Disposition: form-data; name="name"${CRLF}${CRLF}${body.originalFileName}${CRLF}`);
-        bhParts.push(`--${bhBoundary}--${CRLF}`);
-        const bhBody = Buffer.concat(bhParts.map(p => typeof p === "string" ? Buffer.from(p) : p));
-        const s = await authenticate();
-        const bhUrl = `${s.restUrl}file/Candidate/${candidateId}?BhRestToken=${s.bhRestToken}`;
-        await fetch(bhUrl, {
-          method: "PUT",
-          headers: { "Content-Type": `multipart/form-data; boundary=${bhBoundary}` },
-          body: bhBody,
-        });
+        await require("./bh-file").attach(await authenticate(), "Candidate", candidateId, fileBuf, { name: body.originalFileName, type: "Resume" });
         console.log("[Resume Parser] Attached resume file to candidate", candidateId);
       } catch (fileErr) {
         console.error("[Resume Parser] File upload failed (candidate updated):", fileErr.message);

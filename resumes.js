@@ -68,6 +68,8 @@ function register(app, deps) {
   const ensure = function () { return ready || (ready = (async function () {
     await db.query("CREATE TABLE IF NOT EXISTS engine_settings (k TEXT PRIMARY KEY, v TEXT)");
     await db.query("CREATE TABLE IF NOT EXISTS resume_files (id SERIAL PRIMARY KEY, source_key TEXT UNIQUE NOT NULL, source TEXT NOT NULL, ref JSONB, name TEXT, sha TEXT, data BYTEA, text TEXT, facts JSONB, from_name TEXT, from_email TEXT, person_id INTEGER, job_id INTEGER, state TEXT NOT NULL DEFAULT 'new', why TEXT, tries INTEGER DEFAULT 0, uploaded_at TIMESTAMPTZ, sent_to TEXT, at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW())");
+    // Bullhorn refused every upload until Dec 17, 2026 (bh-file.js). Those get another go.
+    await db.query("UPDATE resume_files SET state='new', tries=0, why=NULL WHERE state IN ('new','failed') AND why LIKE 'Bullhorn file error%'");
   })().catch(function (e) { ready = null; throw e; })); };
   const on = async function () { const r = await db.getOne("SELECT v FROM engine_settings WHERE k='resumes'"); return !!r && r.v === "on"; };
   const set = function (id, o) { const k = Object.keys(o); return db.query("UPDATE resume_files SET " + k.map(function (x, i) { return x + "=$" + (i + 2); }).join(",") + ", updated_at=NOW() WHERE id=$1", [id].concat(k.map(function (x) { return o[x]; }))); };
