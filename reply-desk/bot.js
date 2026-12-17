@@ -255,13 +255,13 @@ function withLatest(held, last) {
 }
 const PARTIAL = "couldn't re-read the whole conversation (LinkedIn's daily limit)";
 async function chatInfo(chatId) {
-  try { return await uni("/" + UNI_ACC() + "/chats/" + encodeURIComponent(chatId)); } catch (e) { return null; }
+  try { return await uni("/" + UNI_ACC() + "/chats/" + encodeURIComponent(chatId), undefined, 3600); } catch (e) { return null; }
 }
 /** The other person in a 1:1 chat, then their full LinkedIn profile as plain text. */
 async function otherUserId(chatId) {
   for (const path of ["/chats/" + encodeURIComponent(chatId) + "/participants", "/chats/" + encodeURIComponent(chatId)]) {
     try {
-      const j = await uni("/" + UNI_ACC() + path);
+      const j = await uni("/" + UNI_ACC() + path, undefined, 3600); // who's in a chat doesn't change; a saved copy costs nothing
       const list = items(j).length ? items(j) : (j.attendees || j.participants || []);
       const other = list.find(function (a) { return !(a.is_self || a.self || a.is_me || a.is_account_owner); });
       const id = other && (other.provider_id || other.user_id || other.id || other.public_identifier);
@@ -286,7 +286,8 @@ function flattenProfile(p) {
 async function liveProfile(db, chatId) {
   const cached = await db.getOne("SELECT text FROM reply_bot_profiles WHERE chat_id = $1 AND fetched_at > NOW() - INTERVAL '7 days'", [chatId]).catch(function () { return null; });
   if (cached) return cached.text;
-  const uid = await otherUserId(chatId);
+  const known = await db.getOne("SELECT user_id FROM reply_bot_profiles WHERE chat_id = $1", [chatId]).catch(function () { return null; });
+  const uid = (known && known.user_id) || await otherUserId(chatId); // the other person never changes, so ask once
   if (!uid) { await db.query("INSERT INTO reply_bot_profiles (chat_id, text, error, fetched_at) VALUES ($1,'', 'no participant id', NOW() - INTERVAL '6 days 23 hours') ON CONFLICT (chat_id) DO UPDATE SET error=EXCLUDED.error", [chatId]).catch(function () {}); return ""; }
   let p = null;
   let lastErr = "";
@@ -313,11 +314,13 @@ function parseEvent(b) {
   b = b || {};
   const d = b.data || b.payload || {};
   const msg = d.message || b.message_object || {};
+  const ours = [b, d, msg].some(function (m) { return normMsg(m).fromUs; });
   return {
     event: b.event || b.type || b.trigger_event || "",
     chatId: b.chat_id || d.chat_id || (d.chat && d.chat.id) || msg.chat_id || null,
     accountId: b.account_id || d.account_id || (b.account && b.account.id) || null,
     senderName: (b.sender && b.sender.attendee_name) || (d.sender && (d.sender.name || d.sender.attendee_name)) || (msg.sender && msg.sender.name) || null,
+    fromUs: ours,
   };
 }
 
@@ -374,6 +377,7 @@ module.exports = function registerReplyBot(app, deps) {
       await db.query("ALTER TABLE reply_bot_profiles ADD COLUMN IF NOT EXISTS error TEXT").catch(function () {});
       await db.query("ALTER TABLE reply_bot_profiles ADD COLUMN IF NOT EXISTS url TEXT").catch(function () {});
       await db.query(`CREATE TABLE IF NOT EXISTS reply_bot_profiles (chat_id TEXT PRIMARY KEY, user_id TEXT, text TEXT, fetched_at TIMESTAMPTZ)`);
+      await db.query(`CREATE TABLE IF NOT EXISTS reply_desk_read (chat_id TEXT PRIMARY KEY, their_at TIMESTAMPTZ NOT NULL)`);
       await db.query(`CREATE TABLE IF NOT EXISTS reply_bot_sent (provider_message_id TEXT PRIMARY KEY, chat_id TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`);
     })().catch(function (e) { schema = null; throw e; });
     return schema;
@@ -387,7 +391,27 @@ module.exports = function registerReplyBot(app, deps) {
     return first && first.msg_draft ? [{ fromUs: true, text: first.msg_draft, when: first.msg_sent_at }] : [];
   }
 
-  async function context(chatId, ev) {
+  /** Who this is, from our own records, before asking LinkedIn. */
+  async function knownName(chatId) {
+    const c = await db.getOne("SELECT first_name, last_name FROM sourcing_candidates WHERE msg_chat_id = $1 ORDER BY msg_sent_at DESC NULLS LAST LIMIT 1", [chatId]).catch(function () { return null; });
+    if (c && c.first_name) return [c.first_name, c.last_name].filter(Boolean).join(" ");
+    const t = await db.getOne("SELECT name FROM reply_desk_threads WHERE thread_id = $1 AND name <> 'Unknown' LIMIT 1", [chatId]).catch(function () { return null; });
+    return (t && t.name) || null;
+  }
+
+  /** Their full profile, and whether the rules exclude them. Costs LinkedIn lookups, so only for people who might be candidates. */
+  async function addProfile(ctx, chatId) {
+    const row = ctx.row;
+    ctx.profileText = await liveProfile(db, chatId);
+    const marked = await db.getOne("SELECT reason FROM bot_not_targets WHERE chat_id = $1", [chatId]).catch(function () { return null; });
+    ctx.excluded = marked ? "Rachel marked not a target" + (marked.reason ? ": " + marked.reason : "") : sourcingRules.hardExclude({ cand_title: row && row.cand_title, current_roles: row && row.current_roles, ai_read: row && row.ai_read, profileText: ctx.profileText });
+    if (ctx.excluded) ctx.notes = "HARD NO: " + ctx.excluded + ". fit=no.\n" + ctx.notes;
+    return ctx;
+  }
+
+  /** opts.watching: a new message came in (not Rachel asking), so stop early when there's nothing to answer, and leave a stranger's profile alone. */
+  async function context(chatId, ev, opts) {
+    const watching = !!(opts && opts.watching);
     let raw, partial = false;
     try { raw = await chatMessages(chatId); }
     catch (e) {
@@ -398,7 +422,8 @@ module.exports = function registerReplyBot(app, deps) {
     }
     const botIds = new Set((await db.getAll("SELECT provider_message_id FROM reply_bot_sent WHERE chat_id = $1", [chatId])).map(function (r) { return r.provider_message_id; }));
     const messages = raw.filter(function (m) { return m.text; }).map(function (m) { return Object.assign(m, { byBot: botIds.has(m.id) }); });
-    let name = ev.senderName;
+    if (watching && (!messages.length || messages[messages.length - 1].fromUs)) return { name: ev.senderName || null, messages: messages, partial: partial };
+    let name = ev.senderName || await knownName(chatId);
     if (!name) {
       const info = await chatInfo(chatId);
       const att = info && (info.attendees || info.participants || []);
@@ -418,13 +443,10 @@ module.exports = function registerReplyBot(app, deps) {
       notes = [row.cand_title && "Headline: " + row.cand_title, roles && "Current roles: " + roles, ai.verdict && "Sourcing verdict: " + ai.verdict,
         ai.summary, ai.lastInApp && "Last hands-on in role's app: " + ai.lastInApp, (ai.concerns || []).length && "Concerns: " + ai.concerns.join("; "), row.review_note && "Rachel's note: " + row.review_note].filter(Boolean).join("\n");
     }
-    const profileText = await liveProfile(db, chatId);
-    const marked = await db.getOne("SELECT reason FROM bot_not_targets WHERE chat_id = $1", [chatId]).catch(function () { return null; });
-    const excluded = marked ? "Rachel marked not a target" + (marked.reason ? ": " + marked.reason : "") : sourcingRules.hardExclude({ cand_title: row && row.cand_title, current_roles: row && row.current_roles, ai_read: row && row.ai_read, profileText: profileText });
-    if (excluded) notes = "HARD NO: " + excluded + ". fit=no.\n" + notes;
     if (partial) notes = "NOTE: LinkedIn's daily limit stopped us re-reading this conversation. Below is their newest message plus what we had saved; an earlier message of theirs may be missing, so don't assume you've seen everything.\n" + notes;
     const lessons = (await db.getAll("SELECT text, name FROM bot_feedback ORDER BY id DESC LIMIT 25").catch(function () { return []; })).map(function (r) { return (r.name ? "(" + r.name + ") " : "") + r.text; });
-    return { lessons: lessons, name: name, messages: messages, job: job, notes: notes, profileText: profileText, contact: extractContact(messages), excluded: excluded, partial: partial };
+    const ctx = { lessons: lessons, name: name, messages: messages, job: job, notes: notes, row: row, profileText: "", contact: extractContact(messages), excluded: null, partial: partial };
+    return watching && !job && inboxOf(chatId) === "personal" ? ctx : addProfile(ctx, chatId);
   }
 
   const BASE = function () { return process.env.BASE_URL || "https://dashboard.anuraconnect.com"; };
@@ -471,17 +493,31 @@ module.exports = function registerReplyBot(app, deps) {
     } catch (e) { res.status(500).send(e.message); }
   });
 
+  async function draftPayload(chatId, ctx, ai, d) {
+    const purl = await db.getOne("SELECT url FROM reply_bot_profiles WHERE chat_id = $1", [chatId]).catch(function () { return null; });
+    return { chatId: chatId, inbox: inboxOf(chatId), profileUrl: (purl && purl.url) || null, draft: ai.reply || "", fit: ctx.excluded ? "no" : ai.fit, fitWhy: ctx.excluded || ai.fitWhy || "", flags: d.why.filter(function (w) { return w !== "draft mode"; }), job: ctx.job && { id: ctx.job.id, title: ctx.job.title } };
+  }
+  function keepDraft(pk, stamp, payload) {
+    return db.query("INSERT INTO reply_desk_drafts (thread_pk, stamp, payload) VALUES ($1,$2,$3) ON CONFLICT (thread_pk) DO UPDATE SET stamp=EXCLUDED.stamp, payload=EXCLUDED.payload, created_at=NOW()", [pk, stamp, JSON.stringify(payload)]).catch(function () {});
+  }
+
   async function handle(ev) {
     const chatId = ev.chatId;
     if (!chatId || inflight.has(chatId)) return false;
     inflight.add(chatId);
-    let ok = true;
+    let ok = true, readTo = null;
     try {
       await ready();
-      let ctx = await context(chatId, ev);
+      // The webhook and the inbox look both report the same message: open the conversation once, not twice.
+      if (ev.last && ev.last.when) {
+        const read = await db.getOne("SELECT 1 FROM reply_desk_read WHERE chat_id = $1 AND their_at >= $2", [chatId, new Date(ev.last.when).toISOString()]).catch(function () { return null; });
+        if (read) return;
+      }
+      let ctx = await context(chatId, ev, { watching: true });
       // Unipile reports our own sends too. Nothing to answer when the last word is ours.
       const lastAny = ctx.messages[ctx.messages.length - 1];
       if (!lastAny || lastAny.fromUs) return;
+      if (!ctx.partial && lastAny.when) readTo = new Date(lastAny.when).toISOString();
       // Same message twice (webhook retries): handle once.
       const seen = await db.getOne("SELECT 1 FROM reply_bot_metrics WHERE chat_id = $1 AND their_msg_at = $2", [chatId, lastAny.when ? new Date(lastAny.when).toISOString() : null]).catch(function () { return null; });
       const handled = !!(seen && lastAny.when);
@@ -502,6 +538,7 @@ module.exports = function registerReplyBot(app, deps) {
           await db.query("INSERT INTO reply_bot_log (chat_id,name,candidate_text,action,why) VALUES ($1,$2,$3,'skipped','personal inbox, not a candidate')", [chatId, ctx.name, candidateText]).catch(function () {});
           return;
         }
+        await addProfile(ctx, chatId);
       }
       // Keep the Reply Desk board in sync with what Unipile sees. Someone on a job list, or a personal chat that
       // passed the check above, always shows, even if Bullhorn also has that name as a client contact.
@@ -540,7 +577,7 @@ module.exports = function registerReplyBot(app, deps) {
       }
       if (d.send) {
         await sleep(MIN_DELAY_MS + Math.random() * (MAX_DELAY_MS - MIN_DELAY_MS));
-        ctx = await context(chatId, ev); // they may have written again, or Rachel answered herself
+        ctx = await context(chatId, ev, { watching: true }); // they may have written again, or Rachel answered herself
         const nowLast = ctx.messages[ctx.messages.length - 1];
         if (!nowLast || nowLast.fromUs || (lastThem && nowLast.id !== lastThem.id)) {
           await db.query("INSERT INTO reply_bot_log (chat_id,name,candidate_text,draft,action,why,category) VALUES ($1,$2,$3,$4,'skipped',$5,$6)",
@@ -559,6 +596,9 @@ module.exports = function registerReplyBot(app, deps) {
         if (metric) await db.query("UPDATE reply_bot_metrics SET action = 'escalated' WHERE id = $1", [metric.id]).catch(function () {});
         await db.query("INSERT INTO reply_bot_log (chat_id,name,candidate_text,draft,action,why,category) VALUES ($1,$2,$3,$4,'escalated',$5,$6)",
           [chatId, ctx.name, candidateText, ai.reply, d.why.join("; "), ai.category]);
+        // Opening Today shows this draft instead of reading the conversation again.
+        const pk = await db.getOne("SELECT id, last_at, last_text FROM reply_desk_threads WHERE thread_id = $1", [chatId]).catch(function () { return null; });
+        if (pk && ai.reply) await keepDraft(pk.id, draftStamp(pk), await draftPayload(chatId, ctx, ai, d));
         const base = process.env.BASE_URL || "https://dashboard.anuraconnect.com";
         await notifyRachel("Bella: " + ctx.name + " needs you",
           ctx.name + (ctx.job ? " (#" + ctx.job.id + " " + (ctx.job.title || "") + ")" : "") + " wrote:\n\"" + String(lastThem ? lastThem.text : "").slice(0, 400) + "\"\n\n" +
@@ -568,7 +608,10 @@ module.exports = function registerReplyBot(app, deps) {
       ok = false;
       console.error("[ReplyBot] " + e.message);
       if (!blocked(e)) notifyRachel("Bella: reply bot error", "Chat " + chatId + ": " + e.message).catch(function () {}); // at a limit, the next look picks it up
-    } finally { inflight.delete(chatId); }
+    } finally {
+      if (ok && readTo) await db.query("INSERT INTO reply_desk_read (chat_id, their_at) VALUES ($1,$2) ON CONFLICT (chat_id) DO UPDATE SET their_at=GREATEST(reply_desk_read.their_at, EXCLUDED.their_at)", [chatId, readTo]).catch(function () {});
+      inflight.delete(chatId);
+    }
     return ok;
   }
 
@@ -598,7 +641,8 @@ module.exports = function registerReplyBot(app, deps) {
     ev.receivedAt = new Date().toISOString();
     if (!ev.chatId || !/message/i.test(ev.event || "message")) return;
     if (ev.accountId && ev.accountId !== UNI_ACC()) return;
-    handle(ev); // our own outgoing messages stop in decide(): last message is ours
+    if (ev.fromUs) return; // our own message: nothing to answer, so don't spend a read on it. The next inbox look files it.
+    handle(ev);
   });
 
   // Signed-in checks: is Unipile reachable, what do chats look like, register the webhook.
@@ -714,9 +758,8 @@ module.exports = function registerReplyBot(app, deps) {
         await db.query("UPDATE reply_desk_threads SET column_key='closed', reason='Personal inbox, not a candidate', updated_at=NOW() WHERE id=$1", [f.thread.id]).catch(function () {});
         return res.json({ chatId: f.chatId, closed: true, inbox: "personal", reason: "Personal inbox, not a candidate" });
       }
-      const purl = await db.getOne("SELECT url FROM reply_bot_profiles WHERE chat_id = $1", [f.chatId]).catch(function () { return null; });
-      const payload = { chatId: f.chatId, inbox: inboxOf(f.chatId), profileUrl: (purl && purl.url) || null, draft: ai.reply || "", fit: ctx.excluded ? "no" : ai.fit, fitWhy: ctx.excluded || ai.fitWhy || "", flags: d.why.filter(function (w) { return w !== "draft mode"; }), job: ctx.job && { id: ctx.job.id, title: ctx.job.title } };
-      await db.query("INSERT INTO reply_desk_drafts (thread_pk, stamp, payload) VALUES ($1,$2,$3) ON CONFLICT (thread_pk) DO UPDATE SET stamp=EXCLUDED.stamp, payload=EXCLUDED.payload, created_at=NOW()", [pk, stamp, JSON.stringify(payload)]).catch(function () {});
+      const payload = await draftPayload(f.chatId, ctx, ai, d);
+      await keepDraft(pk, stamp, payload);
       res.json(payload);
     } catch (e) { res.status(e.rateLimited ? 429 : 500).json({ error: blocked(e) ? "Bella can't read this thread: " + unipileApi.explain(e) : e.message }); }
   });
@@ -804,13 +847,15 @@ module.exports = function registerReplyBot(app, deps) {
     if (!t) return;
     const ids = JSON.parse(t.subject || "[]");
     let sent = 0, skipped = 0, notFound = 0, unread = 0;
+    const boxes = {};
     for (const id of ids) {
-      const c = await db.getOne("SELECT id, first_name, last_name, msg_replied_at, nudged_at FROM sourcing_candidates WHERE id=$1", [id]);
+      const c = await db.getOne("SELECT id, first_name, last_name, msg_replied_at, nudged_at, msg_chat_id FROM sourcing_candidates WHERE id=$1", [id]);
       if (!c || c.msg_replied_at || c.nudged_at) { skipped++; continue; }
       const want = nameKey(c.first_name + " " + c.last_name);
-      let chat = null;
-      for (const inbox of ["RECRUITER_PRIMARY", "RECRUITER_AWAITING-REPLY", "RECRUITER_UNRESPONDED"]) {
-        const list = items(await uni("/" + UNI_ACC() + "/inboxes/" + inbox + "/chats?limit=50").catch(function () { return {}; }));
+      let chat = c.msg_chat_id ? { id: c.msg_chat_id } : null;
+      if (!chat) for (const inbox of ["RECRUITER_PRIMARY", "RECRUITER_AWAITING-REPLY", "RECRUITER_UNRESPONDED"]) {
+        // One look per inbox for the whole batch, not one per person.
+        const list = boxes[inbox] || (boxes[inbox] = items(await uni("/" + UNI_ACC() + "/inboxes/" + inbox + "/chats?limit=50").catch(function () { return {}; })));
         chat = list.find(function (x) { return nameKey(x.name || x.title) === want; });
         if (chat) break;
       }
