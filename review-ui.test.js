@@ -58,7 +58,7 @@ test("K76 one clear Send button when messages are ready; while they go it says s
 test("K79 every card answers whether anyone has reached out before", () => {
   const card = (o, m) => RV.card(Object.assign({ id: 1, name: "A", overlap: o }, m));
   assert.match(card({ status: "team_touched", reasons: ["Bullhorn: LinkedIn InMail, Suzie Hall (2026-12-02)"] }), /Reached out before: yes<\/b><div>Bullhorn: LinkedIn InMail, Suzie Hall/);
-  assert.match(card({ status: "clear", reasons: [] }), /nothing on record[\s\S]*aren't visible here/);
+  assert.match(card({ status: "clear", reasons: [] }), /not fully checked[\s\S]*Anura Recruiter hasn't been checked/);
   assert.match(card({ status: "clear" }, { maybeBullhorn: true }), /not sure[\s\S]*same person/);
   const both = card({ status: "team_touched", clientFlag: "maybe", reasons: ["Works at X. Could be part of current client Y; confirm before approving.", "Bullhorn: Reached Out (2026-11-01)"] });
   assert.match(both, /Could be a current client[\s\S]*Reached out before: yes/);
@@ -68,4 +68,32 @@ test("K79 every card says whether they're in Bullhorn", () => {
   assert.match(RV.card({ id: 1, name: "A", liDegree: 1, overlap: { status: "clear" } }), /Not in Bullhorn/);
   const inBh = RV.card({ id: 1, name: "A", liDegree: 1, candidateId: 7, bhStatus: "Active", overlap: { status: "clear" } });
   assert.match(inBh, /In Bullhorn<\/b> · Active/); assert.doesNotMatch(inBh, /Not in Bullhorn/);
+});
+
+test("K80 every list answers the same three things: connection, Bullhorn, reached out before", () => {
+  const t = (c) => Array.from(RV.facts(c), (f) => f.text);
+  assert.deepEqual(t({ liDegree: 1, overlap: { status: "clear" } }), ["Your 1st connection", "Not in Bullhorn", "Anura Recruiter not checked yet"]);
+  assert.deepEqual(t({ liDegree: 2, candidateId: 7, bhStatus: "Active", overlap: { status: "team_touched", reasons: ["Works at X, a current client", "Bullhorn: InMail, Suzie Hall (2026-12-02)"] } }), ["2nd connection", "In Bullhorn · Active", "Reached out before · Bullhorn: InMail, Suzie Hall (2026-12-02)"]);
+  const looked = { liDegree: 1, overlap: { status: "clear", reasons: ["Anura Recruiter checked 12/16: in 1 project, not contacted."] } };
+  assert.equal(t(looked)[2], looked.overlap.reasons[0]); assert.match(RV.card(Object.assign({ id: 1, name: "A" }, looked)), /Reached out before: no<\/b><div>Anura Recruiter checked 12\/16/);
+  assert.deepEqual(t({}), ["Connection not checked", "Not in Bullhorn", "Outreach not checked yet"]);
+  assert.deepEqual(t({ maybeBullhorn: true, overlap: { status: "clear" } }).slice(1), ["Maybe in Bullhorn (same name)", "Reached out before: not sure"]);
+  assert.match(t({ msgStatus: "sent", msgSentAt: "2026-12-16T18:00:00Z", overlap: { status: "clear" } })[2], /^Messaged for this job 12\/16/);
+  assert.doesNotMatch(RV.factLine({ bhStatus: "<img>", candidateId: 1 }), /<img/);
+  assert.match(RV.card({ id: 1, name: "A", overlap: { status: "clear" } }), /Connection not checked/);
+  const page = fs.readFileSync(require("node:path").join(__dirname, "public/index.html"), "utf8");
+  assert.equal((page.match(/srcFacts\(c\)/g) || []).length, 4, "board, table and pop-up use it, plus its definition");
+});
+
+test("K81 an out-of-date page refreshes itself, or offers to when something is half typed", async () => {
+  const run = async (typed) => {
+    let v = "a", tick, reloads = 0; const added = [];
+    const doc = { hidden: false, querySelectorAll: () => (typed ? [{ offsetParent: {}, value: "hi", defaultValue: "" }] : []), addEventListener() {}, getElementById: () => added[0] || null, createElement: () => ({ style: {} }), body: { appendChild: (b) => added.push(b) } };
+    vm.runInNewContext(fs.readFileSync(require("node:path").join(__dirname, "public/fresh.js"), "utf8"), { window: {}, document: doc, location: { reload: () => reloads++ }, setInterval: (f) => { tick = f; }, fetch: async () => ({ ok: true, json: async () => ({ v }) }) });
+    const wait = () => new Promise((r) => setImmediate(r));
+    await wait(); v = "b"; tick(); await wait(); tick(); await wait();
+    return { reloads, added };
+  };
+  assert.ok((await run(false)).reloads >= 1);
+  const t = await run(true); assert.equal(t.reloads, 0); assert.equal(t.added.length, 1); assert.match(t.added[0].textContent, /refresh/);
 });

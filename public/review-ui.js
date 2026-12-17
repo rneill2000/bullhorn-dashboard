@@ -86,9 +86,9 @@
     var x = '<article class="rv-card" id="rv-' + c.id + '"><div class="rv-head"><h2 class="rv-name">' + h(c.name) + "</h2>" + (url ? '<a class="rv-li" href="' + h(url) + '" target="_blank" rel="noopener">LinkedIn ↗</a>' : "") + "</div>";
     var sub = [c.title, c.company].filter(Boolean).join(", ");
     if (sub) x += '<div class="rv-sub">' + h(sub) + "</div>";
-    var line = [c.liDegree === 1 ? "Your 1st connection" : c.liDegree === 2 ? "2nd connection" : "", c.location, c.availableMs && c.availableMs > Date.now() ? "Available " + day(c.availableMs) : ""].filter(Boolean);
+    var line = [facts(c)[0].text, c.location, c.availableMs && c.availableMs > Date.now() ? "Available " + day(c.availableMs) : ""].filter(Boolean);
     x += '<div class="rv-line' + (knowsUs(c) ? " known" : "") + '">' + line.map(h).join(" · ") + "</div>";
-    x += '<div class="rv-bh' + (c.candidateId ? " in" : "") + '">' + (c.candidateId ? "<b>In Bullhorn</b>" + (c.bhStatus ? " · " + h(c.bhStatus) : "") + (window.RV_OPEN_RECORD ? ' <a href="#" onclick="RV_OPEN_RECORD(' + c.candidateId + ');return false">Open record</a>' : "") : "<b>Not in Bullhorn</b>") + "</div>";
+    x += '<div class="rv-bh' + (c.candidateId ? " in" : "") + '">' + (c.candidateId ? "<b>In Bullhorn</b>" + (c.bhStatus ? " · " + h(c.bhStatus) : "") + (window.RV_OPEN_RECORD ? ' <a href="#" onclick="RV_OPEN_RECORD(' + c.candidateId + ');return false">Open record</a>' : "") : "<b>" + facts(c)[1].text + "</b>") + "</div>";
 
     if (c.msgNote) x += '<div class="rv-ov warn"><b>Before sending</b><div>' + h(c.msgNote) + "</div></div>";
     x += contactBefore(c);
@@ -103,14 +103,27 @@
     if (c.msgDraft && c.msgDraft !== jobText(c)) x += '<label class="rv-lbl" for="rv-msg-' + c.id + '">Their message</label><textarea class="rv-ta" id="rv-msg-' + c.id + '" rows="' + Math.max(7, Math.ceil(c.msgDraft.length / 40) + (c.msgDraft.match(/\n/g) || []).length) + '">' + h(c.msgDraft) + "</textarea>";
     return x + "</article>";
   }
+  /** The three things Rachel wants to know about anyone, wherever they're listed: how we're connected, in Bullhorn, reached out before. */
+  function facts(c) {
+    var st = (c.overlap || {}).status, why = ((c.overlap || {}).reasons || []).filter(function (t) { return !/current client/i.test(t); });
+    return [
+      { known: c.liDegree === 1, text: c.liDegree === 1 ? "Your 1st connection" : c.liDegree === 2 ? "2nd connection" : c.liDegree === 3 ? "3rd connection" : "Connection not checked" },
+      { known: !!c.candidateId, text: c.candidateId ? "In Bullhorn" + (c.bhStatus ? " · " + c.bhStatus : "") : c.maybeBullhorn ? "Maybe in Bullhorn (same name)" : "Not in Bullhorn" },
+      c.msgSentAt || c.msgStatus === "sent" ? { known: true, text: "Messaged for this job" + (c.msgSentAt ? " " + day(+new Date(c.msgSentAt)) : "") } :
+      { warn: st === "team_touched" || st === "on_job" || (st === "clear" && !teamChecked(c)), text: st === "team_touched" || st === "on_job" ? "Reached out before" + (why[0] ? " · " + why[0] : "") : !st || st === "unchecked" ? "Outreach not checked yet" : c.maybeBullhorn ? "Reached out before: not sure" : teamChecked(c) ? why.filter(function (t) { return /Anura Recruiter/i.test(t); })[0] : "Anura Recruiter not checked yet" }
+    ];
+  }
+  /** The team works in its own Recruiter account. Until someone has looked there, nobody can say "no one reached out". */
+  function teamChecked(c) { return /Anura Recruiter/i.test(((c.overlap || {}).reasons || []).join(" ")); }
+  function factLine(c) { return '<div class="rv-f3">' + facts(c).map(function (f) { return '<span class="' + (f.warn ? "warn" : f.known ? "known" : "") + '">' + h(f.text) + "</span>"; }).join("") + "</div>"; }
   /** "Has anyone reached out before?" Always answered, with who and when, or where we looked and found nothing. */
   function contactBefore(c) {
     var ov = c.overlap || {}, why = (ov.reasons || []).slice(), client = why.filter(function (t) { return /current client/i.test(t); });
     why = why.filter(function (t) { return client.indexOf(t) < 0; });
     var x = ov.clientFlag === "maybe" ? '<div class="rv-ov warn"><b>Could be a current client</b>' + client.map(function (t) { return "<div>" + h(t) + "</div>"; }).join("") + "</div>" : "";
     if (ov.status === "team_touched" || ov.status === "on_job") return x + '<div class="rv-ov warn"><b>Reached out before: yes</b>' + why.slice(0, 4).map(function (t) { return "<div>" + h(t) + "</div>"; }).join("") + "</div>";
-    return x + '<div class="rv-ov ' + (c.maybeBullhorn ? "warn" : "grey") + '"><b>' + (c.maybeBullhorn ? "Reached out before: not sure" : "Reached out before: nothing on record") + "</b><div>" +
-      (c.maybeBullhorn ? "Someone with this name is in Bullhorn. Check if it's the same person." : why.length ? h(why.slice(0, 2).join(" ")) : "Looked in Bullhorn and Bella's messages. The team's own Recruiter messages aren't visible here.") + "</div></div>";
+    return x + '<div class="rv-ov ' + (c.maybeBullhorn || !teamChecked(c) ? "warn" : "grey") + '"><b>' + (c.maybeBullhorn ? "Reached out before: not sure" : teamChecked(c) ? "Reached out before: no" : "Reached out before: not fully checked") + "</b><div>" +
+      (c.maybeBullhorn ? "Someone with this name is in Bullhorn. Check if it's the same person." : why.length ? h(why.slice(0, 2).join(" ")) : "Nothing in Bullhorn or Bella's messages. The team's Anura Recruiter hasn't been checked for them yet.") + "</div></div>";
   }
   /** The two buttons for the person on screen. Always in the same place. */
   function actions(c) {
@@ -147,7 +160,7 @@
   function list(title, rows, line, undo) {
     if (!rows.length) return "";
     return '<h3 class="rv-lh">' + title + " <span>" + rows.length + "</span></h3>" + rows.map(function (c) {
-      return '<div class="rv-row"><div><div class="rv-rn">' + nameLink(c) + '</div><div class="rv-sub">' + h(line(c)) + "</div></div>" + (undo && !blockedRow(c) ? '<button class="rv-btn small" onclick="RV.back(' + c.id + ')">' + undo + "</button>" : "") + "</div>";
+      return '<div class="rv-row"><div><div class="rv-rn">' + nameLink(c) + '</div><div class="rv-sub">' + h(line(c)) + "</div>" + factLine(c) + "</div>" + (undo && !blockedRow(c) ? '<button class="rv-btn small" onclick="RV.back(' + c.id + ')">' + undo + "</button>" : "") + "</div>";
     }).join("");
   }
   function everyone(p) {
@@ -371,7 +384,7 @@
       apiFetch("sourcing/" + S.jobId + "/send/stop", { method: "POST", body: {} }).then(function () { S.rows.forEach(function (c) { if (c.msgStatus === "queued") c.msgStatus = "approved"; }); redraw(); if (typeof showToast === "function") showToast("Stopped. The rest are waiting for you."); })
         .catch(function (e) { if (typeof showToast === "function") showToast("Didn't stop: " + e.message, "error"); });
     },
-    plain: plain, jobDescription: jobDescription, pile: pile, card: card, actions: actions, sendBar: sendBar,
+    plain: plain, jobDescription: jobDescription, pile: pile, card: card, facts: facts, factLine: factLine, actions: actions, sendBar: sendBar,
     load: function (el, jobId) {
       reset(el, jobId); S.onChange = null;
       // Seen this list before? Show it straight away and freshen it behind.
@@ -513,6 +526,7 @@
     ".rv-nav{display:flex;gap:6px;margin:0 12px 12px}.rv-nav button{flex:1 1 auto;min-height:44px;padding:0 8px;white-space:nowrap;border:0;border-radius:12px;background:#e8eef3;color:#334155;font-family:inherit;font-weight:600;font-size:14px;cursor:pointer}" +
     ".rv-done2{margin:0 12px 12px;background:#fff;border:1px solid #e5e9ef;border-radius:18px;padding:32px 20px 20px;text-align:center}.rv-done2>b{font-size:20px}.rv-tick{width:52px;height:52px;line-height:52px;margin:0 auto 12px;border-radius:50%;background:#dcfce7;color:#15803d;font-size:26px;font-weight:700}.rv-done2 .rv-btn:first-of-type{margin-top:18px}" +
     ".rv-shade{position:fixed;inset:0;z-index:35;background:rgba(15,23,42,.45);display:flex;align-items:flex-end;justify-content:center}.rv-sheet{display:flex;flex-direction:column;width:100%;max-width:640px;max-height:88vh;background:#fff;border-radius:20px 20px 0 0;padding-bottom:env(safe-area-inset-bottom)}.rv-sheet header{position:static;background:none;color:#0f172a;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 18px 8px}.rv-sheet h2{margin:0;font-size:20px}.rv-body{overflow:auto;padding:4px 18px 22px;-webkit-overflow-scrolling:touch}@media(min-width:700px){.rv-shade{align-items:center}.rv-sheet{border-radius:20px}}" +
+    ".rv-f3{display:flex;flex-direction:column;gap:1px;margin-top:4px;font-size:12px;line-height:1.4;color:#64748b}.rv-f3 .known{color:#166534;font-weight:600}.rv-f3 .warn{color:#92400e;font-weight:600}" +
     ".rv-hint{font-size:14px;color:#64748b;line-height:1.45;margin:8px 0}.rv-lh{font-size:15px;margin:20px 0 4px}.rv-lh:first-child{margin-top:0}.rv-lh span{color:#64748b}.rv-body .rv-row{padding:10px 0}.rv-jdtext .rv-jd{margin:0;border:0}.rv-jdtext .rv-jd summary{display:none}.rv-jdtext .rv-jd>div{max-height:none;padding:0;font-size:16px}" +
     ".rv-skel{height:64px;margin:12px;border-radius:14px;background:#e8eef3;animation:rvsk 1.1s ease-in-out infinite alternate}.rv-skel.big{height:380px}@keyframes rvsk{to{opacity:.5}}@media(prefers-reduced-motion:reduce){.rv-skel{animation:none}}" +
     ".rv-bh{margin-top:8px;font-size:15px;color:#475569}.rv-bh.in{color:#15803d}.rv-bh a{color:#176087;font-weight:600;margin-left:8px;display:inline-block;padding:6px 0}" +
