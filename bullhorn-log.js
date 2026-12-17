@@ -89,9 +89,12 @@ function register(app, deps) {
     // A create we're unsure of: give Bullhorn's search time to show it, then look again before doing anything.
     if (was && was.state === "writing" && Date.now() - new Date(was.at) < 15 * 60000) return null;
     const fn = String(p.first_name || "").replace(/[^A-Za-z' -]/g, "").trim().split(/\s+/)[0], ln = overlap.surname(p.last_name).replace(/["\\]/g, "");
-    if (fn.length < 2 || ln.length < 2) { out.asks++; if (!dry) await mark(key, "ask", { why: "Their full name isn't shown", data: { p: p, choices: [] } }); return null; }
+    if (fn.length < 2 || ln.replace(/[^a-z]/gi, "").length < 2) { out.asks++; if (!dry) await mark(key, "ask", { why: "Their full name isn't shown", data: { p: p, choices: [] } }); return null; }
     const q = "isDeleted:0 AND lastName:\"" + ln + "\" AND firstName:" + fn.slice(0, 3).replace(/[^A-Za-z]/g, "") + "*";
     const forced = was && was.state === "new"; // Rachel said it's someone else
+    // Bullhorn's search takes a while to show a new record. Without a LinkedIn link to tell them apart, use the one we just made for that name.
+    const twin = !forced && !slug(p.url) && await db.getOne("SELECT person_id, data FROM bh_log WHERE key LIKE 'person:%' AND state='done' AND data->>'name'=$1 AND data->>'created'='true' AND at > NOW() - INTERVAL '1 day' LIMIT 1", [squash(p.first_name + " " + cleanLast(p.last_name))]);
+    if (twin) return { id: twin.person_id, type: "Candidate" };
     const s = forced ? {} : settle(p, (await read("search/Candidate", { query: q, fields: "id,firstName,lastName,companyName,occupation,email,companyURL", count: 50 })).data || [],
       p.company ? (await read("search/ClientContact", { query: q, fields: "id,firstName,lastName,clientCorporation(name)", count: 20 })).data || [] : []);
     if (s.ask) { out.asks++; if (dry) (out.ask = out.ask || []).push(p.first_name + " " + p.last_name); else await mark(key, "ask", { why: "Same name in Bullhorn", data: { p: p, choices: s.ask } }); return null; }
@@ -106,7 +109,7 @@ function register(app, deps) {
     let r;
     try { r = await write("entity/Candidate", record(p), "PUT"); } catch (e) { if (refused(e)) await mark(key, "failed", { why: e.message.slice(0, 200) }); out.failed++; console.error("[Bullhorn log] " + e.message); return null; }
     const id = r && r.changedEntityId; if (!id) return null;
-    await mark(key, "done", { person: id, data: { type: "Candidate", created: true } }); await link(p, { person_id: id, data: { type: "Candidate" } });
+    await mark(key, "done", { person: id, data: { type: "Candidate", created: true, name: squash(p.first_name + " " + cleanLast(p.last_name)) } }); await link(p, { person_id: id, data: { type: "Candidate" } });
     return { id: id, type: "Candidate" };
   }
   /** Every list this person is on now points at their record. */
@@ -115,12 +118,17 @@ function register(app, deps) {
     if (slug(p.url)) await db.query("UPDATE sourcing_candidates SET candidate_id=$1 WHERE candidate_id IS NULL AND LOWER(COALESCE(public_linkedin_url,'')) ~ ('linkedin\\.com/in/' || $2 || '/?$')", [hit.person_id, slug(p.url).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")]);
     else if (p.row_id) await db.query("UPDATE sourcing_candidates SET candidate_id=$1 WHERE candidate_id IS NULL AND id=$2", [hit.person_id, p.row_id]);
   }
-  /** A LinkedIn note someone already made for this person that day, by hand or by the morning logger. */
-  const already = function (id, when) { return db.getOne("SELECT id FROM notes n WHERE person_id=$1 AND action LIKE 'LinkedIn%' AND COALESCE(is_deleted,false)=false AND commenting_person_id IN (" + RACHEL + "," + AUTOMATION + ") AND NOT EXISTS (SELECT 1 FROM bh_log b WHERE b.note_id = n.id) AND (to_timestamp(date_added/1000.0) AT TIME ZONE 'America/Chicago')::date = $2::date LIMIT 1", [id, day(when)]); };
+  /** A LinkedIn note someone already made for this person that day, by hand or by the morning logger. Asked of Bullhorn itself: our copy runs behind. */
+  async function already(who, when) {
+    const list = (await read("entity/" + who.type + "/" + who.id + "/notes", { fields: "id,action,dateAdded,commentingPerson(id),isDeleted", count: 100 })).data || [];
+    const same = list.filter(function (n) { return /^LinkedIn/.test(n.action || "") && !n.isDeleted && n.commentingPerson && (n.commentingPerson.id === RACHEL || n.commentingPerson.id === AUTOMATION) && day(n.dateAdded) === day(when); });
+    const ours = new Set((await db.getAll("SELECT note_id FROM bh_log WHERE note_id IS NOT NULL AND person_id=$1", [who.id])).map(function (r) { return r.note_id; }));
+    return same.find(function (n) { return !ours.has(n.id); }) || null;
+  }
 
   async function note(key, who, o, dry, out) {
     if (await entry(key)) return;
-    if (who.id > 0) { const a = await already(who.id, o.when); if (a) { out.already++; if (!dry) await mark(key, "already", { person: who.id, note: a.id }); return; } }
+    if (who.id > 0) { const a = await already(who, o.when); if (a) { out.already++; if (!dry) await mark(key, "already", { person: who.id, note: a.id }); return; } }
     out.notes++;
     if (dry) return;
     await mark(key, "writing", { person: who.id });
