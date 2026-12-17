@@ -208,3 +208,4 @@ Route tests need Postgres: CI sets CARD_TEST_DATABASE_URL (postgres service in t
 | K82 | The team check: "not messaged" only for someone found in the team's Recruiter and not among the people it messaged; not found stays unchecked; same name only says so; a project for this job is a hard stop once messaged | team-check.test.js |
 | K83 | While Bella is in the team's account nothing else uses LinkedIn; she always goes back, also after a crash or restart; if she can't, nothing sends from Recruiter until she does | team-check.test.js, unipile.test.js |
 | K84 | Inbox checks and "which Recruiter account are we in" always ask LinkedIn now, never a saved copy (the service may answer from one up to an hour old) | unipile.test.js, team-check.test.js |
+| K85 | A good person who isn't free now is asked when they will be and for a resume for our pipeline; trainers, uncertified people and flat nos are not | reply-desk/bot.test.js |
