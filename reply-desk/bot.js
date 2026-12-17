@@ -451,7 +451,7 @@ module.exports = function registerReplyBot(app, deps) {
       if (!lastAny || lastAny.fromUs) return;
       // Same message twice (webhook retries): handle once.
       const seen = await db.getOne("SELECT 1 FROM reply_bot_metrics WHERE chat_id = $1 AND their_msg_at = $2", [chatId, lastAny.when ? new Date(lastAny.when).toISOString() : null]).catch(function () { return null; });
-      if (seen && lastAny.when) return;
+      const handled = !!(seen && lastAny.when);
       const lastThem = ctx.messages.filter(function (m) { return !m.fromUs; }).pop();
       const candidateText = ctx.messages.slice(-4).filter(function (m) { return !m.fromUs; }).map(function (m) { return m.text; }).join("\n");
       // Close the loop on the review list: they answered.
@@ -463,17 +463,20 @@ module.exports = function registerReplyBot(app, deps) {
       const clientsEarly = deps.getClients ? await deps.getClients().catch(function () { return []; }) : [];
       ctx.clients = clientsEarly.map(function (c) { return c.name || c; });
       if (box === "personal" && !ctx.job) {
+        if (handled) return;
         const pre = await askClaude(ctx);
         if (pre.isCandidateConversation === false) {
           await db.query("INSERT INTO reply_bot_log (chat_id,name,candidate_text,action,why) VALUES ($1,$2,$3,'skipped','personal inbox, not a candidate')", [chatId, ctx.name, candidateText]).catch(function () {});
           return;
         }
       }
-      // Keep the Reply Desk board in sync with what Unipile sees.
+      // Keep the Reply Desk board in sync with what Unipile sees. Someone on a job list, or a personal chat that
+      // passed the check above, always shows, even if Bullhorn also has that name as a client contact.
       await store.upsertThread(db, { source: box === "recruiter" ? "recruiter" : "linkedin",
         threadId: chatId, name: ctx.name,
         messages: ctx.messages.map(function (m) { return { sender: m.fromUs ? OWNER_NAME : ctx.name, text: m.text, when: m.when }; }) },
-        { ownerName: OWNER_NAME, autoReplyOn: MODE() === "auto", stayClosed: /^Rachel marked not a target/.test(ctx.excluded || "") });
+        { ownerName: OWNER_NAME, autoReplyOn: MODE() === "auto", recruiting: !!ctx.job || box === "personal", stayClosed: /^Rachel marked not a target/.test(ctx.excluded || "") });
+      if (handled) return;
       const clients = deps.getClients ? await deps.getClients().catch(function () { return []; }) : [];
       const t0 = Date.now();
       ctx.clients = clients.map(function (c) { return c.name || c; });
@@ -539,7 +542,8 @@ module.exports = function registerReplyBot(app, deps) {
     seen: { get: async function (id) { const r = await db.getOne("SELECT stamp FROM reply_desk_seen WHERE chat_id=$1", [id]); return r && r.stamp; },
       set: function (id, s) { return db.query("INSERT INTO reply_desk_seen (chat_id, stamp) VALUES ($1,$2) ON CONFLICT (chat_id) DO UPDATE SET stamp=EXCLUDED.stamp", [id, s]); } },
     ours: function (c, m) { return db.query("UPDATE reply_desk_threads SET last_sender=$2, last_text=$3, last_at=COALESCE($4::timestamptz,NOW()), column_key=CASE WHEN column_key='needs_you' THEN 'waiting' ELSE column_key END, updated_at=NOW() WHERE thread_id=$1", [c.id, OWNER_NAME, String(m.text || "").slice(0, 500), m.when || null]); },
-    theirs: function (c) { return handle({ chatId: c.id, senderName: c.name || c.title || null, receivedAt: new Date().toISOString() }); },
+    // handle() stops early for plenty of good reasons; only false means it has to be tried again.
+    theirs: async function (c) { return (await handle({ chatId: c.id, senderName: c.name || c.title || null, receivedAt: new Date().toISOString() })) !== false; },
     saveTime: function (t) { return db.query("INSERT INTO reply_desk_looks (id, looked_at) VALUES (1,$1) ON CONFLICT (id) DO UPDATE SET looked_at=EXCLUDED.looked_at", [t]); },
   });
   setInterval(function () { if (db.ready && uniOn() && MODE() !== "off" && pull.current.due()) pull.current.run().catch(function (e) { console.error("[Inbox] " + e.message); }); }, 60000).unref();

@@ -71,7 +71,7 @@ async function upsertThread(db, t, opts) {
   const ownerName = opts.ownerName;
   const nameKey = classify.normalizeName(t.name);
   const match = await matchPerson(db, nameKey);
-  const rel = classify.relationship(match);
+  const rel = opts.recruiting ? "candidate" : classify.relationship(match);
   const msgs = (t.messages || []).filter(function (m) { return m.text; });
   const last = msgs[msgs.length - 1] || {};
   const existing = await db.query(`SELECT id, closed, last_text FROM reply_desk_threads WHERE source=$1 AND thread_id=$2`, [t.source, t.threadId]);
