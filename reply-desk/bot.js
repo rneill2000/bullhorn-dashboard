@@ -719,15 +719,15 @@ module.exports = function registerReplyBot(app, deps) {
     try {
       await ready();
       const pk = Number(req.body && req.body.threadPk);
+      // Marked DNU (do not use) in Bullhorn: no reply is written, and LinkedIn isn't read for it. Checked first, so a draft written before they were marked is never shown again.
+      const never = await dnuFor(db, await db.getOne("SELECT id, name, candidate_id, job_id, thread_id FROM reply_desk_threads WHERE id = $1", [pk]));
+      if (never) return res.json({ chatId: never.chatId, inbox: inboxOf(never.chatId), dnu: true, draft: "", fit: "no", fitWhy: "Marked " + never.status + " in Bullhorn. Don't pursue.", flags: [] });
       // Opening Today must not re-read LinkedIn: reuse the draft until they write again or Rachel asks for a rewrite.
       const stamp = draftStamp(await db.getOne("SELECT last_at, last_text FROM reply_desk_threads WHERE id = $1", [pk]));
       if (!(req.body && req.body.force)) {
         const kept = await db.getOne("SELECT payload FROM reply_desk_drafts WHERE thread_pk = $1 AND stamp = $2", [pk, stamp]).catch(function () { return null; });
         if (kept) return res.json(Object.assign({ cached: true }, kept.payload));
       }
-      // Marked DNU (do not use) in Bullhorn: no reply is written, and LinkedIn isn't read for it.
-      const never = await dnuFor(db, await db.getOne("SELECT id, name, candidate_id, job_id, thread_id FROM reply_desk_threads WHERE id = $1", [pk]));
-      if (never) return res.json({ chatId: never.chatId, inbox: inboxOf(never.chatId), dnu: true, draft: "", fit: "no", fitWhy: "Marked " + never.status + " in Bullhorn. Don't pursue.", flags: [] });
       const f = await chatForThread(pk);
       const ctx = await context(f.chatId, { chatId: f.chatId, senderName: f.thread.name });
       const candidateText = ctx.messages.slice(-4).filter(function (m) { return !m.fromUs; }).map(function (m) { return m.text; }).join("\n");
@@ -755,6 +755,9 @@ module.exports = function registerReplyBot(app, deps) {
       const text = String(b.text || "").trim();
       if (!b.chatId || !text) return res.status(400).json({ error: "chatId and text required" });
       if (text.length > 1900) return res.status(400).json({ error: "Too long for LinkedIn" });
+      // Never reach out to a DNU: stopped here too, whatever is on the screen.
+      const never = await dnuFor(db, await db.getOne("SELECT id, name, candidate_id, job_id, thread_id FROM reply_desk_threads WHERE thread_id = $1 ORDER BY id DESC LIMIT 1", [b.chatId]).catch(function () { return null; }));
+      if (never) return res.status(403).json({ error: "Not sent: they're marked " + never.status + " in Bullhorn." });
       await sendChat(b.chatId, text);
       await store.addOurs(db, b.chatId, OWNER_NAME, text).catch(function (e) { console.error("[ReplyBot] keep: " + e.message); });
       const u = deps.getUser ? deps.getUser(req) : null;
