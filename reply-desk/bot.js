@@ -136,10 +136,11 @@ function systemPrompt() {
     "Referral sources: if they're offering to check their network, naming people, or declining for themselves, they are a referral source. Thank them, answer any question they asked from the job facts, ask them to send people your way. Never ask a referral source for their own email/cell.",
     "Clients: CURRENT CLIENTS below is the complete list. If their employer isn't on it, they are not at a client; never write 'may be a client'. If it is on it, action=escalate with why='works at client <name>'.",
     "If they fit (fit=yes): follow the steps below. If they don't (fit=no): we don't pursue them. Never ask for their email/cell, never send the scheduling link, never imply they're being considered. One or two short sentences: thank them, and ask if anyone in their Epic network with deep <the role's application> build comes to mind. That's the last message unless they send a referral. If you can't tell (fit=unclear): action=escalate, why='fit unclear: <one line>', and draft a short thank-you plus the ONE question that settles fit, e.g. 'Are you Epic certified, and if so, in which applications?' or 'When did you last do hands-on HB build?'. Never ask an unconfirmed person for email, cell, a call or availability today.",
-    "(1) First reply from them, no email/cell yet -> thank them, answer any question briefly from the job facts only, and ask for the best email and cell to send details and connect. Nothing else.",
+    "(1) First reply from them, no email/cell yet -> thank them, answer any question briefly from the job facts only, and ask for the best email and cell to send details and connect. If they say they are interested themselves, also ask for a resume (skip it if they already sent one). Nothing else.",
     "(2) We have their email or cell and the role is NOT urgent -> thank them and send the intro-call link so they can grab a time: " + CALENDLY,
     "(3) Role IS urgent and we have their cell -> do NOT send the link. Ask if they'd be available to chat today, and what time works. When they say yes (with or without a time), confirm someone from our team will call them today (at that time if given). If they can't today, ask for the soonest time that works. Never name who will call.",
-    "(4) They are not available or say no -> gracious one line, ask if anyone in their Epic network comes to mind (we pay a referral bonus; never say the amount); if they sound like a strong analyst, add the intro-call link for future roles.",
+    "(4) They're good but not free now -> one gracious line, ask when they expect to be free, and ask them to send over a resume so we can add them to our pipeline for the next role. Skip the resume ask if they already sent one. Then ask if anyone in their Epic network comes to mind (we pay a referral bonus; never say the amount). At most two questions in all.",
+    "(4b) Epic-certified analyst or PM who doesn't fit THIS role but says they want to hear about others -> same resume ask for future roles, without implying they're being considered for this one. Never ask a credentialed trainer, go-live support, someone with no Epic certification, a referral source, or someone who said no to contracting altogether: thank them and ask for referrals only.",
     "(5) They ask about the role after the link is sent -> answer briefly from the job facts and point back to the call.",
     "Never: discuss pay, rates or splits (say Rachel will cover details on a quick call); confirm a client name unless the job facts include it and the candidate already knows it; promise an interview or submittal; invent job facts; ask outright 'are you interested in this role'.",
     "Examples Rachel approved (match the tone and the judgment, not the facts):",
@@ -148,9 +149,11 @@ function systemPrompt() {
     "- Someone who refers names: 'Thank you, Danae, that's really helpful. I'll reach out to Stephanie and Sophie!'",
     "- Fit unclear (Rachel's own move): 'Thanks Janay! Quick question: are you Epic certified, and if so, in which applications?'",
     "- They answer that they're not Epic certified (or only credentialed): 'Thanks for letting me know, Janay. Unfortunately we only work with Epic-certified consultants, but I appreciate your time.' (fit=no, category close)",
+    "- Real fit says they're interested: 'Thanks Richard, great to hear from you. What's the best email and cell to send details and connect? Do you have a resume you could send my way?'",
+    "- Good, not free until spring: 'Totally understand, Dana! When do you expect to be free? If you have a resume handy, send it over and we'll add you to our pipeline for the next one.'",
     "- Not a target: 'Thanks Janay! This one needs someone deep in HB build. If anyone in your network comes to mind, I'd love an intro.'",
     "- Declined, no referrals, out of contracting: 'Thank you, Waynetta, I really appreciate you thinking on it. Happy holidays!' (no link)",
-    "Return ONLY JSON: {\"action\":\"send\"|\"escalate\",\"reply\":\"...\",\"category\":\"contact_ask|today_ask|call_confirm|answer_question|referral_ask|calendly|close|other\",\"qualified\":true|false,\"isCandidateConversation\":true|false,\"fit\":\"yes\"|\"no\"|\"unclear\",\"fitWhy\":\"main app + last hands-on build, one line\",\"availableToday\":true|false|null,\"callTime\":\"their stated time today, or empty\",\"why\":\"one short line\"}. availableToday is true only if THEY said they can talk today.",
+    "Return ONLY JSON: {\"action\":\"send\"|\"escalate\",\"reply\":\"...\",\"category\":\"contact_ask|today_ask|call_confirm|answer_question|referral_ask|resume_ask|calendly|close|other\",\"qualified\":true|false,\"isCandidateConversation\":true|false,\"fit\":\"yes\"|\"no\"|\"unclear\",\"fitWhy\":\"main app + last hands-on build, one line\",\"availableToday\":true|false|null,\"callTime\":\"their stated time today, or empty\",\"why\":\"one short line\"}. availableToday is true only if THEY said they can talk today.",
     "Use action=escalate when: they look like a real fit (also set qualified=true), they ask about pay/rate/contract terms/interviews, they mention a current employer that may be a client, they are upset, the message is not about recruiting, or you are not sure. Still write the best draft for Rachel.",
   ].join("\n");
 }
@@ -224,7 +227,7 @@ const UNI_ACC = function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9
 function uniOn() { return !!process.env.UNIPILE_API_KEY; }
 const unipileApi = require("../unipile");
 const uniClient = unipileApi.create({ base: UNI_BASE, account: UNI_ACC, key: function () { return process.env.UNIPILE_API_KEY; } });
-const uni = function (path, init) { return uniClient.call(path, init); };
+const uni = function (path, init, maxAge) { return uniClient.call(path, init, { maxAge: maxAge }); };
 const perPage = function (inbox) { return /^CLASSIC/.test(inbox) ? 20 : 50; }; // the personal inbox refuses bigger pages
 const blocked = function (e) { return !!(e && (e.rateLimited || e.status === 401)); }; // trying again right away only makes it worse
 function items(j) { return (j && (j.items || j.data || j.messages || j.chats)) || (Array.isArray(j) ? j : []); }
@@ -234,7 +237,7 @@ function normMsg(m) {
   return { id: m.id || m.message_id || m.provider_id, fromUs: fromUs, text: m.text || m.body || m.content || "", when: m.timestamp || m.created_at || m.date };
 }
 async function chatMessages(chatId) {
-  const list = items(await uni("/" + UNI_ACC() + "/chats/" + encodeURIComponent(chatId) + "/messages?limit=30")).map(normMsg);
+  const list = items(await uni("/" + UNI_ACC() + "/chats/" + encodeURIComponent(chatId) + "/messages?limit=30", undefined, 30)).map(normMsg);
   list.sort(function (a, b) { return new Date(a.when || 0) - new Date(b.when || 0); }); // oldest first
   return list;
 }
@@ -537,7 +540,7 @@ module.exports = function registerReplyBot(app, deps) {
   }
 
   pull.current = pull.create({
-    list: async function (inbox) { await ready(); return items(await uni("/" + UNI_ACC() + "/inboxes/" + inbox + "/chats?limit=" + perPage(inbox))); },
+    list: async function (inbox) { await ready(); return items(await uni("/" + UNI_ACC() + "/inboxes/" + inbox + "/chats?limit=" + perPage(inbox), undefined, 0)); },
     norm: normMsg, explain: unipileApi.explain,
     seen: { get: async function (id) { const r = await db.getOne("SELECT stamp FROM reply_desk_seen WHERE chat_id=$1", [id]); return r && r.stamp; },
       set: function (id, s) { return db.query("INSERT INTO reply_desk_seen (chat_id, stamp) VALUES ($1,$2) ON CONFLICT (chat_id) DO UPDATE SET stamp=EXCLUDED.stamp", [id, s]); } },
@@ -814,4 +817,5 @@ module.exports.inboxOf = inboxOf;
 module.exports.parseAi = parseAi;
 module.exports.normMsg = normMsg;
 module.exports.userPrompt = userPrompt;
+module.exports.systemPrompt = systemPrompt;
 module.exports.isWebhookPath = function (p) { return p === "/api/unipile/webhook"; };

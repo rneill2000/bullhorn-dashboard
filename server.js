@@ -6667,6 +6667,8 @@ app.put("/api/sourcing/:id", async (req, res) => {
     var result = await db.updateSourcingCandidate(id, body);
     if (!result) return res.status(404).json({ error: "Not found" });
     console.log("[Sourcing] Updated", id);
+    if (body.reviewNote === "Works for a client") await db.setWorksForClient(id, true);
+    else if (body.reviewNote != null || body.reviewStatus === "pending" || body.reviewStatus === "approved") await db.setWorksForClient(id, false);
     if (body.reviewStatus === "approved") {
       // Write the first message right away, in the background. It waits for Rachel's OK.
       db.getOne("SELECT job_id FROM sourcing_candidates WHERE id=$1", [id]).then(function (r) { if (r) return messageWriter.approved(r.job_id, id); }).catch(function (e) { console.error("[Messages] " + e.message); });

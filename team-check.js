@@ -65,11 +65,11 @@ function create(o) {
   const pause = function () { return sleep(6500); };
 
   async function contracts(call) {
-    const l = ((await call("/" + acc() + "/linkedin/contracts")).contracts || []).filter(function (c) { return !c.product || c.product === "recruiter"; });
+    const l = ((await call("/" + acc() + "/linkedin/contracts", undefined, 0)).contracts || []).filter(function (c) { return !c.product || c.product === "recruiter"; });
     const label = function (c) { return String(c.name || "") + " " + String(c.description || ""); };
     return { list: l, home: l.find(function (c) { return /carex/i.test(label(c)); }), team: l.find(function (c) { return /anura/i.test(label(c)); }), now: l.find(function (c) { return c.selected; }) };
   }
-  const select = function (call, id) { return call("/" + acc() + "/linkedin/contracts/" + encodeURIComponent(id) + "/select", { method: "POST" }); };
+  const select = async function (call, id) { const r = await call("/" + acc() + "/linkedin/contracts/" + encodeURIComponent(id) + "/select", { method: "POST" }); state.switched = { to: id, said: r && r.contract ? { id: r.contract.id, selected: r.contract.selected } : null }; };
 
   /** Back to Rachel's own account. Until that's confirmed, nothing else may use Recruiter. */
   async function goHome(call, id) {
@@ -88,7 +88,7 @@ function create(o) {
     const id = await o.getAway();
     if (!id) { unipile.strand(false); return true; }
     unipile.strand(true);
-    return unipile.alone(function (pass) { return goHome(function (p, i) { return o.client.call(p, i, { pass: pass, takeSeat: true }); }, id); });
+    return unipile.alone(function (pass) { return goHome(function (p, i, age) { return o.client.call(p, i, { pass: pass, takeSeat: true, maxAge: age }); }, id); });
   }
 
   async function search(call, body) {
@@ -106,7 +106,7 @@ function create(o) {
   /** people: rows for one job. Returns { checked, messaged, unfound, problem, results: Map(id -> verdict) }. */
   function check(people, jobId) {
     return unipile.alone(async function (pass) {
-      const call = function (p, i) { return o.client.call(p, i, { pass: pass, takeSeat: true }); };
+      const call = function (p, i, age) { return o.client.call(p, i, { pass: pass, takeSeat: true, maxAge: age }); };
       const out = { checked: 0, messaged: 0, unfound: 0, problem: "", results: new Map() };
       const today = day(o.now ? o.now() : Date.now()).replace(/\/\d+$/, "");
       let home = null;
@@ -139,7 +139,7 @@ function create(o) {
         let n = 0;
         for (const r of reads.filter(function (x) { return x.messaged === "yes" && x.p && x.p.id; })) {
           if (n++ >= MAX_READS) break;
-          try { await pause(); const full = await call("/" + acc() + "/users/" + encodeURIComponent(r.p.id) + "?with_sections=linkedin_recruiting_activity&variant=linkedin_recruiter"); r.acts = activity(full); if (!r.acts.length) state.shape = shape(full); }
+          try { await pause(); const full = await call("/" + acc() + "/users/" + encodeURIComponent(r.p.id) + "?with_sections=linkedin_recruiting_activity&variant=linkedin_recruiter", undefined, 0); r.acts = activity(full); if (!r.acts.length) state.shape = shape(full); }
           catch (e) { state.readError = unipile.explain(e); if (e.rateLimited || e.sessionConflict) break; }
         }
         reads.forEach(function (r) { const v = verdict(r, jobId, today); if (v.detail) { out.checked++; if (r.messaged) out.messaged++; } else out.unfound++; out.results.set(r.c.id, v); });
@@ -148,7 +148,7 @@ function create(o) {
       return out;
     });
   }
-  return { check: check, recover: recover, state: state, look: function () { return contracts(function (p, i) { return o.client.call(p, i); }); } };
+  return { check: check, recover: recover, state: state, look: function () { return contracts(function (p, i, age) { return o.client.call(p, i, { maxAge: age }); }); } };
 }
 /** Field names only, never anyone's details: enough to see what LinkedIn sends back. */
 function shape(x, depth) { if (Array.isArray(x)) return x.length ? [shape(x[0], (depth || 0) + 1)] : []; if (!x || typeof x !== "object") return typeof x; if ((depth || 0) > 5) return "…"; const o = {}; Object.keys(x).forEach(function (k) { o[k] = shape(x[k], (depth || 0) + 1); }); return o; }

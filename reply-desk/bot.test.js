@@ -162,3 +162,9 @@ test("K59 a saved draft is reused until the conversation changes", function () {
   assert.notStrictEqual(bot.draftStamp(t), bot.draftStamp(Object.assign({}, t, { last_text: "And the travel?" })));
   assert.notStrictEqual(bot.draftStamp(t), bot.draftStamp(Object.assign({}, t, { last_at: "2026-12-16T18:00:00Z" })));
 });
+
+test("K85 good but not free now: ask for a resume for the pipeline, never from trainers or people who said no to contracting", function () {
+  const p = bot.systemPrompt();
+  assert.match(p, /not free now -> [^\n]*send over a resume so we can add them to our pipeline/);
+  assert.match(p, /Never ask a credentialed trainer[^\n]*said no to contracting altogether/); assert.ok(p.includes("resume_ask"));
+});

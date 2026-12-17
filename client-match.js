@@ -17,6 +17,13 @@ function core(s) {
 }
 function words(s) { return core(s).split(" ").filter(function (w) { return w.length > 1; }); }
 
+// "Exact Sciences MSA 2025", "MSA - MaineHealth", "CHRISTUS Health MSA 2024 (WTC)" -> the client's own name.
+function fromAgreement(title) {
+  if (!/\bMSA\b/i.test(title || "")) return "";
+  var n = String(title).replace(/\([^)]*\)/g, " ").replace(/\bMSA\b/gi, " ").replace(/\b(19|20)\d{2}\b/g, " ").replace(/\s+/g, " ").replace(/^[\s\-–:,]+|[\s\-–:,]+$/g, "");
+  return core(n).length >= 4 ? n : "";
+}
+
 // Returns {client, strength: "match"|"maybe"} or null.
 function matchClient(employer, clients) {
   if (!employer) return null;
@@ -41,7 +48,7 @@ function matchClient(employer, clients) {
     }
     if (!strength) return;
     var rank = (strength === "match" ? 1000 : 0) + score;
-    if (!best || rank > best.rank) best = { client: name, clientId: c.id || null, strength: strength, rank: rank };
+    if (!best || rank > best.rank) best = { client: c.of || name, clientId: c.id || null, strength: strength, rank: rank };
   });
   if (best) delete best.rank;
   return best;
@@ -61,4 +68,4 @@ function clientConflict(positions, clients) {
   return hit;
 }
 
-module.exports = { matchClient: matchClient, clientConflict: clientConflict, core: core };
+module.exports = { fromAgreement: fromAgreement, matchClient: matchClient, clientConflict: clientConflict, core: core };

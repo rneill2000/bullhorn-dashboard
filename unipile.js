@@ -6,6 +6,8 @@
 //   - a 409 session_conflict signs out the OTHER Recruiter sessions and retries once (only when opts.takeSeat).
 //     https://developer.unipile.com/v2.0/reference/signoutotherrecruitersessions
 //   - a 429 throws an error with .rateLimited and .retryAfterSec, so callers stop instead of hammering.
+//   - reads can be answered from a copy up to an hour old. opts.maxAge (seconds) says how old is OK; 0 means ask LinkedIn now.
+//     https://developer.unipile.com/v2.0/docs/caching
 //   - profile reads go through pacer(), under the per-minute limit and at uneven gaps.
 
 const SEAT_COOLDOWN_MS = 5 * 60 * 1000; // never fight a person over the seat in a loop
@@ -32,9 +34,10 @@ function create(o) {
   const now = o.now || Date.now;
   let lastTake = null;
 
-  async function raw(path, init) {
+  async function raw(path, init, maxAge) {
+    const age = maxAge === undefined ? {} : { "cache-control": maxAge > 0 ? "max-age=" + maxAge : "no-cache" };
     const r = await doFetch(base() + path, Object.assign({}, init, {
-      headers: Object.assign({ "X-API-KEY": key(), Authorization: "Bearer " + key(), accept: "application/json", "content-type": "application/json" }, (init && init.headers) || {}),
+      headers: Object.assign({ "X-API-KEY": key(), Authorization: "Bearer " + key(), accept: "application/json", "content-type": "application/json" }, age, (init && init.headers) || {}),
     }));
     const text = await r.text();
     if (r.ok) { try { return text ? JSON.parse(text) : {}; } catch (e) { return { raw: text }; } }
@@ -58,13 +61,13 @@ function create(o) {
     } finally { if (!pass && --inFlight === 0) idle.splice(0).forEach(function (r) { r(); }); }
   }
   async function attempt(path, init, opts) {
-    try { return await raw(path, init); }
+    try { return await raw(path, init, opts && opts.maxAge); }
     catch (e) {
       if (!e.sessionConflict || !(opts && opts.takeSeat)) throw e;
       if (lastTake !== null && now() - lastTake < SEAT_COOLDOWN_MS) throw e;
       lastTake = now();
       await raw("/" + account() + "/linkedin/recruiter/sessions/sign-out-others", { method: "POST" });
-      return raw(path, init);
+      return raw(path, init, opts && opts.maxAge);
     }
   }
   return { call: call };

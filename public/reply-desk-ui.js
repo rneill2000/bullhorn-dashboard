@@ -95,9 +95,10 @@
     var h = '<div class="rd-row' + (hot ? ' hot' : '') + '">';
     h += '<div class="rd-top"><div class="rd-av">' + esc(initials(t.name)) + '</div><div class="rd-main">';
     h += '<div style="display:flex;justify-content:space-between;gap:8px"><div class="rd-name">' + esc(cleanName(t.name)) + '</div><div class="rd-when">' + esc(ago(t.last_at)) + '</div></div>';
-    h += '<div class="rd-meta">' + src + (t.candidate_id ? '' : ' · not in Bullhorn yet') + '</div>';
+    h += '<div class="rd-meta">' + src + (t.person || t.candidate_id ? '' : ' · not in Bullhorn yet') + '</div>';
     if (hot && t.reason) h += '<div class="rd-reason">' + esc(t.reason) + '</div>';
     if (t.last_text) h += '<div class="rd-quote">' + esc(t.last_text.length > 280 ? t.last_text.slice(0, 280) + "…" : t.last_text) + '</div>';
+    if (t.person && window.RV && (hot || _open[t.id])) h += RV.about(t.person);
     if (hot) h += draftBox(t);
     h += '<div class="rd-actions">';
     h += '<a class="rd-btn' + (hot ? '' : ' primary') + '" href="' + threadUrl(t) + '" target="_blank" rel="noopener">' + (hot ? 'Open in LinkedIn' : ACTION_WORD[t.column_key]) + '</a>';

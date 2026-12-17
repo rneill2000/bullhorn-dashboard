@@ -39,3 +39,11 @@ test("conflict says employee vs contract", () => {
   assert.equal(clientConflict([{ title: "HB Consultant", company: "SSM Health", employmentType: "Contract" }], CLIENTS).how, "contract");
   assert.equal(clientConflict([{ title: "x", company: "Trinity Health" }], CLIENTS), null);
 });
+
+test("K87 a client is recognized by the name on its signed agreement", () => {
+  const m = require("./client-match"), f = m.fromAgreement;
+  assert.deepEqual(["Exact Sciences MSA 2025", "MSA - MaineHealth", "CHRISTUS Health MSA 2024 (WTC)", "MSA Northeast Georgia Medical Center", "Staffing renewal", "MSA 2026"].map(f), ["Exact Sciences", "MaineHealth", "CHRISTUS Health", "Northeast Georgia Medical Center", "", ""]);
+  const clients = [{ name: "Abbott" }, { name: "Maine Health" }, { name: "Exact Sciences", of: "Abbott" }, { name: "MaineHealth", of: "Maine Health" }];
+  assert.deepEqual(m.clientConflict([{ title: "Senior Program Manager", company: "Exact Sciences" }], clients), { client: "Abbott", clientId: null, strength: "match", employer: "Exact Sciences", how: "employee" });
+  assert.equal(m.matchClient("MaineHealth", clients).strength, "match");
+});

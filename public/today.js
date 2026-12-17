@@ -69,6 +69,7 @@
     h += '<div class="td-meta"><b>' + box + '</b> · ' + e(d.job ? "#" + d.job.id + " " + d.job.title : "no job matched") +
       (d.profileUrl ? ' · <a href="' + e(d.profileUrl) + '" target="_blank" rel="noopener" style="color:#176087;font-weight:600">LinkedIn profile ↗</a>' : "") + '</div>';
     if (t.last_text) h += '<div class="td-quote">' + e(t.last_text.length > 320 ? t.last_text.slice(0, 320) + "…" : t.last_text) + '</div>';
+    if (t.person && window.RV) h += RV.about(t.person);
     if (d.sent) return h + '<div class="td-sent">Sent ✓</div></div>';
     if (d.loading) return h + '<div class="td-meta">Bella is writing a reply…</div></div>';
     if (d.error) return h + '<div class="td-flag no">' + e(d.error) + '</div><div class="td-btns"><button onclick="TD.redo(' + t.id + ')">Try again</button></div></div>';

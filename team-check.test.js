@@ -11,9 +11,11 @@ const R = (slug, name, o) => Object.assign({ id: "AE" + slug, public_identifier:
 function world(o) {
   o = Object.assign({ selected: "carex", messaged: [], all: [], away: null }, o);
   const log = [];
-  const client = { call: async (path, init) => {
+  const client = { call: async (path, init, opts) => {
     log.push(o.selected + " " + path.replace("/acc", "").split("?")[0]);
     if (o.fail && o.fail(path, o)) throw o.fail(path, o);
+    // Like the real one: a list that isn't asked for fresh is a saved copy from before any switch.
+    if (/contracts$/.test(path)) assert.equal(opts.maxAge, 0, "must be asked fresh");
     if (/contracts$/.test(path)) return { contracts: [{ id: "carex", name: "Carex Consulting Group Inc - RPS", product: "recruiter" }, { id: "anura", name: "Anura Connect", product: "recruiter" }].slice(0, o.accounts || 2).map(c => Object.assign(c, { selected: c.id === o.selected })) };
     if (/select$/.test(path)) { const to = path.match(/contracts\/(\w+)/)[1]; if (!(o.stuck && to === "carex")) o.selected = to; return {}; }
     if (/search\/people/.test(path)) { const b = JSON.parse(init.body); o.bodies = (o.bodies || []).concat([b]); if (!b.last_name) return { data: o.noHistory ? [] : [{}] }; return { data: b.recruiting_activity ? o.messaged : o.all }; }
