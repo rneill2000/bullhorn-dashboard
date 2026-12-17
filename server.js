@@ -333,7 +333,8 @@ require("./team-check").register(app, { db: db,
   client: require("./unipile").create({ base: function () { return (process.env.UNIPILE_BASE || "https://api.unipile.com/v2").replace(/\/+$/, ""); }, account: function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; }, key: function () { return process.env.UNIPILE_API_KEY; } }) });
 const bullhornLog = require("./bullhorn-log").register(app, { db: db,
   read: function (path, params) { return bhFetch(path, Object.assign({}, params)); },
-  write: function (path, body, method) { return bhWriteAsService(path, body, method); } });
+  write: function (path, body, method) { return bhWriteAsService(path, body, method); },
+  free: function (msgs, now) { return require("./availability").read(msgs, now); } });
 require("./resumes").register(app, { db: db, ask: require("./resumes").ask, person: bullhornLog.forPerson, mailbox: "rachel@anuraconnect.com",
   account: function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; },
   client: require("./unipile").create({ base: function () { return (process.env.UNIPILE_BASE || "https://api.unipile.com/v2").replace(/\/+$/, ""); }, account: function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; }, key: function () { return process.env.UNIPILE_API_KEY; } }),

@@ -38,6 +38,7 @@
       apiFetch("bullhorn-log").catch(function () { return { asks: [] }; }),
       apiFetch("agent/job-news").catch(function () { return { news: [] }; }),
       apiFetch("resumes").catch(function () { return { resumes: [] }; }),
+      apiFetch("free-soon").catch(function () { return { people: [] }; }),
     ]);
     S.data = {
       replies: (r[0].board && r[0].board.needs_you) || [],
@@ -54,6 +55,7 @@
       same: (r[9].asks || []).filter(function (q) { return q.choices.length; }),
       news: r[10].news || [],
       resumes: (r[11].resumes || []).filter(function (x) { return Date.now() - new Date(x.at) < 3 * 864e5; }).slice(0, 6),
+      free: (r[12].people || []).slice(0, 8),
     };
     S.data.replies.forEach(function (t) { if (!S.drafts[t.id]) draft(t.id); });
   }
@@ -131,6 +133,13 @@
       d.resumes.forEach(function (x) {
         var st = x.state === "saved" ? ["Saved in Bullhorn", x.sent_to ? "sent to " + x.sent_to.split("@")[0].replace(/^./, function (c) { return c.toUpperCase(); }) : "", x.why].filter(Boolean).join(" · ") : x.state === "new" ? "Reading it now" : x.why || "Couldn't save it";
         h += '<div class="td-row"><div><div class="td-name">' + e(x.person || x.name) + '</div><div class="td-meta">' + e([x.title, x.company].filter(Boolean).join(", ")) + (x.job_id ? " · #" + x.job_id + " " + e(x.job_title || "") : "") + '</div><div class="td-meta"' + (/held|failed|asked/.test(x.state) ? ' style="color:#92400e;font-weight:600"' : "") + '>' + e(st) + '</div></div><a href="/api/resumes/' + x.id + '/file" style="flex-shrink:0;color:#176087;font-weight:600;padding:12px 4px">Open</a></div>';
+      });
+    }
+    if (d.free.length) {
+      h += '<div class="td-sec">Coming free · they told us when</div>';
+      d.free.forEach(function (x) {
+        var days = Math.round((Date.parse(x.date + "T12:00:00Z") - Date.now()) / 864e5), when = days <= 0 ? "Free now" : days <= 45 ? "Free in " + days + " day" + (days === 1 ? "" : "s") : "Free " + x.label;
+        h += '<div class="td-row"><div><div class="td-name">' + e(x.name) + '</div><div class="td-meta">' + e([x.title, x.company].filter(Boolean).join(", ")) + '</div><div class="td-meta"><b style="color:' + (days <= 45 ? "#15803d" : "#64748b") + '">' + e(when) + '</b>' + (days > 0 && days <= 45 ? " · " + e(x.label) : "") + (x.said ? ' · &ldquo;' + e(x.said) + '&rdquo;' : "") + '</div></div><a href="https://cls91.bullhornstaffing.com/BullhornSTAFFING/OpenWindow.cfm?entity=Candidate&id=' + Number(x.candidateId) + '" target="_blank" rel="noopener" style="flex-shrink:0;color:#176087;font-weight:600;padding:12px 4px">Bullhorn</a></div>';
       });
     }
     if (d.lists.length) h += '<div class="td-sec">People to review</div>';

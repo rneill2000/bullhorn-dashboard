@@ -112,6 +112,21 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     const gus = (await bl.asks()).find(x => x.choices.length).key;
     assert.equal(await bl.answer(gus, 999), false); assert.equal(await bl.answer(gus, 0), true);
     await bl.run({ limit: 50 }); assert.ok(wrote.slice(n1).some(w => w[1] === "entity/Candidate" && w[2].firstName === "Gus"));
+    // K95 "not until March" goes on their record once, with a note in their words, and shows under Coming free.
+    const soon = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10), av = require("./availability");
+    await rd.upsertThread(db, { source: "linkedin", threadId: "CLASSIC_Eve", name: "Eve Newby, PMP", messages: talk.concat([{ sender: "Eve Newby, PMP", text: "One thing: I'm not available until next month.", when: ago(5) }]) }, { ownerName: "Rachel Neill", recruiting: true });
+    let reads = 0; const bl2 = require("./bullhorn-log").register(null, { db, noTimer: true, sleep: async () => {},
+      free: async (msgs) => { reads++; assert.ok(msgs.some(m => !m.ours && /not available until/.test(m.text))); return { date: soon, said: "I'm not available until next month", openNow: false }; },
+      read: async (p) => /\/notes$/.test(p) ? { data: [] } : /^entity/.test(p) ? { data: { id: 1, email: "x", phone: "x", mobile: "x", dateAvailable: Date.parse("2026-06-01T12:00:00Z") } } : { data: [] },
+      write: async (p, body, m) => { wrote.push([m, p, body]); return { changedEntityId: nextId++ }; } });
+    const n2 = wrote.length, dryFree = await bl2.run({ dry: true, limit: 50 });
+    assert.deepEqual([dryFree.free, dryFree.freeNames[0], wrote.length], [1, "Eve Newby: " + av.label(soon), n2], "a preview says who and when, and writes nothing");
+    const liveFree = await bl2.run({ limit: 50 }); assert.equal(liveFree.free, 1);
+    const freeWrites = wrote.slice(n2).filter(w => w[2].dateAvailable || /Available from/.test(w[2].comments || ""));
+    assert.deepEqual([freeWrites[0][0], freeWrites[0][1], freeWrites[0][2].dateAvailable], ["POST", "entity/Candidate/" + eveId, av.ms(soon)]);
+    assert.match(freeWrites[1][2].comments, new RegExp("<b>Available from " + av.label(soon) + "</b>[\\s\\S]*not available until next month[\\s\\S]*#328[\\s\\S]*record said June 1, 2026 before")); assert.equal(freeWrites[1][2].personReference.id, eveId);
+    const n3 = wrote.length, r3 = reads; await bl2.run({ limit: 50 }); await bl2.run({ limit: 50 }); assert.deepEqual([wrote.length, reads], [n3, r3], "read once, written once");
+    assert.deepEqual((await bl2.freeSoon()).map(x => [x.candidateId, x.date, x.said, x.jobId]), [[eveId, soon, "I'm not available until next month", 328]]);
     await q("DELETE FROM sourcing_candidates"); await q("UPDATE jobs SET title=title");
 
     // K91 keeps looking for urgent and hot jobs, and stops when they're covered.
