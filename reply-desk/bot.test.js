@@ -187,15 +187,40 @@ test("K96 when a conversation can't be opened, their newest message is added to 
   assert.strictEqual(bot.withLatest([], last).length, 1); assert.strictEqual(bot.withLatest(held, { text: "" }).length, 1);
 });
 
-test("K100 no reply is drafted for someone marked DNU in Bullhorn, whichever way we know who they are", async function () {
-  const mk = (status, listRow) => ({ query: async () => ({ rows: listRow ? [listRow] : [] }), getOne: async (q, v) => (/FROM candidates/.test(q) ? { status: status, id: v[0] } : null) });
-  const t = { id: 5, name: "Ryne Henderson", candidate_id: 77, job_id: 457, thread_id: "RECRUITER_x" };
-  assert.deepStrictEqual(await bot.dnuFor(mk("DNU"), t), { status: "DNU", chatId: "RECRUITER_x" });
-  assert.strictEqual(await bot.dnuFor(mk("Active"), t), null);
-  assert.strictEqual(await bot.dnuFor(mk("DNU"), Object.assign({}, t, { candidate_id: null })), null, "not in Bullhorn: nothing to go on");
-  const viaList = await bot.dnuFor(mk("Do Not Use", { id: 1, job_id: 457, candidate_id: 88, first_name: "Ryne", last_name: "Henderson", msg_status: "sent" }), Object.assign({}, t, { candidate_id: null }));
-  assert.strictEqual(viaList.status, "Do Not Use");
-  assert.strictEqual(await bot.dnuFor(mk("DNU"), null), null);
+test("K100 no reply for someone marked DNU: their own record, or anyone in Bullhorn with their name; a failed check is an error", async function () {
+  // candidates: id -> {first_name, last_name, status}. listRow: their job-list entry, if any.
+  const mk = (cands, listRow) => ({ query: async () => ({ rows: listRow ? [listRow] : [] }), getOne: async (q, v) => {
+    if (/WHERE id = \$1/.test(q)) { const c = cands[v[0]]; return c ? Object.assign({ id: v[0] }, c) : null; }
+    const id = Object.keys(cands).find(k => cands[k].first_name.toLowerCase() === v[0] && cands[k].last_name.toLowerCase().indexOf(v[1].replace(/%$/, "")) === 0 && /dnu|do not/i.test(cands[k].status));
+    return id ? Object.assign({ id: Number(id) }, cands[id]) : null; } });
+  const t = { id: 5, name: "Ryne Henderson", candidate_id: 77, job_id: 457, thread_id: "RECRUITER_x" }, ryne = (status) => ({ first_name: "Ryne", last_name: "Henderson", status: status });
+  const own = await bot.dnuFor(mk({ 77: ryne("DNU") }), t);
+  assert.deepStrictEqual([own.status, own.sure, own.chatId, own.why], ["DNU", true, "RECRUITER_x", "Marked DNU in Bullhorn. Don't pursue."]);
+  assert.strictEqual(await bot.dnuFor(mk({ 77: ryne("Active") }), t), null);
+  const unlinked = await bot.dnuFor(mk({ 88: ryne("DNU - per client") }), Object.assign({}, t, { candidate_id: null }));
+  assert.deepStrictEqual([unlinked.sure, unlinked.id], [false, 88]); assert.match(unlinked.why, /Someone named Ryne Henderson is marked DNU - per client in Bullhorn \(#88\)\. Held/);
+  const twin = await bot.dnuFor(mk({ 77: ryne("Active"), 88: ryne("Do Not Use") }), t); assert.strictEqual(twin.id, 88, "the conversation points at the wrong one of two same-name records");
+  assert.strictEqual((await bot.dnuFor(mk({ 88: ryne("DNU") }), null, "Ryne Henderson, MBA")).id, 88, "no conversation row: the name from the screen is checked");
+  assert.strictEqual(await bot.dnuFor(mk({}), null), null);
+  await assert.rejects(bot.dnuFor({ query: async () => ({ rows: [] }), getOne: async () => { throw new Error("db down"); } }, t), /db down/);
+});
+
+test("K100 every way a reply can leave asks the DNU check first, and none of them swallow a failed check", function () {
+  const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "bot.js"), "utf8"), part = (a, b) => { const i = src.indexOf(a); return src.slice(i, src.indexOf(b, i)); };
+  const draft = part('app.post("/api/reply-bot/draft"', 'app.post("/api/reply-bot/send"'), send = part('app.post("/api/reply-bot/send"', "app.get(\"/api/reply-bot/calls\""), nudge = part("async function sendNudges", "setInterval(function () { if (uniOn()) ready().then(proposeNudges)");
+  assert.ok(draft.indexOf("await dnuFor(db,") < draft.indexOf("FROM reply_desk_drafts"), "before a saved draft is reused");
+  assert.ok(send.indexOf("dnuFor(db,") > 0 && send.indexOf("dnuFor(db,") < send.indexOf("await sendChat("), "before a reply is sent"); assert.match(send, /catch \(e\) \{ return res\.status\(503\)/);
+  assert.ok(nudge.indexOf("dnc.check(db,") > 0 && nudge.indexOf("dnc.check(db,") < nudge.indexOf("await sendChat("), "before a follow-up bump");
+  assert.doesNotMatch(src.slice(src.indexOf("async function dnuFor"), src.indexOf("module.exports = function registerReplyBot")), /\.catch\(/, "dnuFor itself never turns an error into a yes");
+});
+
+test("K98 a late notice about our own message can't hide their newer reply; edits and reactions are read the old way", function () {
+  const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "bot.js"), "utf8");
+  assert.match(src.slice(src.indexOf("async function noteOurs")), /WHERE thread_id=\$1 AND \(last_at IS NULL OR \$4::timestamptz IS NULL OR \$4::timestamptz >= last_at\)/);
+  const m = { object: "Message", chat_id: "c", is_sender: true, text: "x", timestamp: "2026-12-17T13:54:34.641Z" };
+  assert.strictEqual(bot.parseEvent(m).last.fromUs, true);
+  for (const k of ["is_event", "is_edited", "is_deleted"]) assert.strictEqual(bot.parseEvent(Object.assign({}, m, { [k]: true })).last, null, k);
+  assert.strictEqual(bot.parseEvent(Object.assign({}, m, { timestamp: undefined })).last, null);
 });
 
 test("K99 the scheduling link is the recruiting team's: drafts say the call is with our recruiting team, not with Rachel", function () {
@@ -203,9 +228,4 @@ test("K99 the scheduling link is the recruiting team's: drafts say the call is w
   assert.match(p, /grab a time with our recruiting team: https:\/\/calendly\.com\//); assert.match(p, /not with Rachel/);
 });
 
-test("K100 the DNU check comes before a saved draft is reused", function () {
-  const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "bot.js"), "utf8"), route = src.slice(src.indexOf('app.post("/api/reply-bot/draft"'));
-  assert.ok(route.indexOf("await dnuFor(db,") > 0 && route.indexOf("await dnuFor(db,") < route.indexOf("FROM reply_desk_drafts"));
-  const send = src.slice(src.indexOf('app.post("/api/reply-bot/send"'));
-  assert.ok(send.indexOf("await dnuFor(db,") > 0 && send.indexOf("await dnuFor(db,") < send.indexOf("await sendChat("), "a reply to a DNU is refused before LinkedIn is called");
-});
+

@@ -169,17 +169,23 @@ function register(app, deps) {
   /** When they told us they're free. Reads what they wrote, once; the date goes on their record with a note in their words. */
   async function freeDates(dry, out) {
     if (!deps.free) return;
-    const rows = await db.getAll("SELECT m.id, m.text, t.id AS tid, t.source, t.thread_id, t.name, t.candidate_id, t.job_id FROM reply_desk_messages m JOIN reply_desk_threads t ON t.id=m.thread_pk WHERE m.free_at IS NULL AND m.sender NOT LIKE 'Rachel Neill%' AND COALESCE(m.sent_at, NOW()) > NOW() - INTERVAL '120 days' ORDER BY m.id DESC LIMIT 300");
-    const by = new Map(); rows.forEach(function (m) { if (!by.has(m.tid)) by.set(m.tid, { t: { id: m.tid, source: m.source, thread_id: m.thread_id, name: m.name, candidate_id: m.candidate_id, job_id: m.job_id }, ids: [], hint: false }); const g = by.get(m.tid); g.ids.push(m.id); if (avail.hint(m.text)) g.hint = true; });
+    const rows = await db.getAll("SELECT m.id, m.text, m.sent_at, t.id AS tid, t.source, t.thread_id, t.name, t.candidate_id, t.job_id FROM reply_desk_messages m JOIN reply_desk_threads t ON t.id=m.thread_pk WHERE m.free_at IS NULL AND m.sender NOT LIKE 'Rachel Neill%' AND COALESCE(m.sent_at, NOW()) > NOW() - INTERVAL '120 days' ORDER BY m.id DESC LIMIT 300");
+    const by = new Map(); rows.forEach(function (m) { if (!by.has(m.tid)) by.set(m.tid, { t: { id: m.tid, source: m.source, thread_id: m.thread_id, name: m.name, candidate_id: m.candidate_id, job_id: m.job_id }, ids: [], hint: false, newest: null }); const g = by.get(m.tid); g.ids.push(m.id); if (!g.newest || new Date(m.sent_at) > new Date(g.newest)) g.newest = m.sent_at || g.newest; if (avail.hint(m.text)) g.hint = true; });
     const seen = function (ids) { return dry || !ids.length ? null : db.query("UPDATE reply_desk_messages SET free_at=NOW() WHERE id = ANY($1::int[])", [ids]); };
     await seen([].concat.apply([], Array.from(by.values()).filter(function (g) { return !g.hint; }).map(function (g) { return g.ids; })));
-    const todo = Array.from(by.values()).filter(function (g) { return g.hint; }).slice(0, 8), known = todo.length ? await who.rowsFor(db, todo.map(function (g) { return g.t; })) : new Map();
+    const hinted = Array.from(by.values()).filter(function (g) { return g.hint; }), known = hinted.length ? await who.rowsFor(db, hinted.map(function (g) { return g.t; })) : new Map();
+    // Conversations with a sure record first, so ones without never crowd the rest out.
+    const sure = function (g) { const r = known.get(g.t.id); return !!(r && r.candidate_id); };
+    const todo = hinted.filter(sure).slice(0, 8).concat(hinted.filter(function (g) { return !sure(g); }));
     for (const g of todo) {
-      const t = g.t, r = known.get(t.id), id = (r && r.candidate_id) || t.candidate_id;
-      if (!id) continue; // no record yet: the next run has one
+      // Only a record we're sure is theirs: the one their job-list entry points at (found by LinkedIn link, email or employer, or
+      // answered by Rachel). A conversation matched to Bullhorn by name alone could be someone else, so it's never written to.
+      const t = g.t, r = known.get(t.id), id = r && r.candidate_id;
+      if (!id) { if (g.newest && Date.now() - new Date(g.newest) > 3 * 864e5) await seen(g.ids); continue; } // no record yet: tried again for three days, then left
       const msgs = (await db.getAll("SELECT sender, sent_at, text FROM reply_desk_messages WHERE thread_pk=$1 ORDER BY sent_at NULLS FIRST, id", [t.id])).map(function (m) { return { ours: /^Rachel Neill/.test(m.sender), text: m.text, at: m.sent_at }; });
       let f;
-      try { f = await deps.free(msgs, Date.now()); } catch (e) { console.error("[Bullhorn log] free date: " + e.message); continue; }
+      // The AI didn't answer: one more go on a later run, then these messages are left, so a bad reply can't be paid for all day.
+      try { f = await deps.free(msgs, Date.now()); } catch (e) { console.error("[Bullhorn log] free date: " + e.message); if (!dry) { const k = "freetry:" + t.id + ":" + g.ids[0]; if (await entry(k)) await seen(g.ids); else await mark(k, "tried", { why: e.message.slice(0, 200) }); } continue; }
       if (!f) { await seen(g.ids); continue; }
       const key = "free:" + id + ":" + f.date, name = String(t.name || "").split(",")[0].trim();
       if (await entry(key)) { await seen(g.ids); continue; }

@@ -8,7 +8,7 @@ function setup(rows, call) {
   const find = (id) => rows.find(r => r.id === id);
   const db = { ready: true,
     getSourcingForJob: async () => rows, getSourcingOverlapContext: async () => ({}),
-    getOne: async (q, v) => { if (/bella_people/.test(q)) return { li_id: "AEMAsaved" }; if (/FROM candidates/.test(q)) { const c = rows.find(r => r.candidateId === v[0]); return c ? { status: c.bhStatus || "Active" } : null; } const n = rows.find(r => r.msgStatus === "queued" && !(v && v[0] && r.liDegree === 1)); if (!n) return null; n.msgStatus = "sending"; return { id: n.id, job_id: 1 }; },
+    getOne: async (q, v) => { if (/bella_people/.test(q)) return { li_id: "AEMAsaved" }; if (/FROM candidates/.test(q)) { if (rows.dbDown) throw new Error("db down"); if (/WHERE id = \$1/.test(q)) { const c = rows.find(r => r.candidateId === v[0]); return c ? { id: v[0], status: c.bhStatus || "Active", last_name: c.lastName } : null; } const tw = (rows.twins || []).find(t => t.first === v[0]); return tw ? { id: tw.id, status: tw.status, last_name: tw.last } : null; } const n = rows.find(r => r.msgStatus === "queued" && !(v && v[0] && r.liDegree === 1)); if (!n) return null; n.msgStatus = "sending"; return { id: n.id, job_id: 1 }; },
     query: async (q, v) => { if (/^ALTER/.test(q)) return {}; const r = find(v[0]); if (/msg_status='sent'/.test(q)) { r.msgStatus = "sent"; saved.push(v); } else if (r && r.msgStatus === v[1]) { r.msgStatus = v[2]; r.note = v[3]; } return { rowCount: 1 }; } };
   const m = s.register(null, { db, noTimer: true, now: () => clock.t, pause: () => 0, account: () => "acc", client: { call: async (p, i, o) => { calls.push([p, i && i.body && JSON.parse(i.body), o]); return call ? call(p) : /\/users\//.test(p) ? { id: "ACoAclassic" } : { chat_id: "c1" }; } } });
   return { m, calls, saved, clock };
@@ -64,4 +64,11 @@ test("K100 someone marked DNU in Bullhorn is never messaged, even if approved", 
     assert.equal(await t.m.tick(), "stopped"); assert.equal(t.calls.length, 0); assert.equal(rows[0].msgStatus, "failed"); assert.match(rows[0].note, /in Bullhorn\. Not sent/);
   }
   const ok = [P({ liDegree: 2, candidateId: 9, bhStatus: "Active" })], t2 = setup(ok); assert.equal(await t2.m.tick(), "sent");
+});
+
+test("K100 a same-name DNU holds the message, and a check that can't run never sends", async () => {
+  const rows = [P({ liDegree: 2, firstName: "Ann", lastName: "Lee, PMP" })]; rows.twins = [{ id: 44, first: "ann", last: "Lee", status: "DNU - per client" }];
+  const t = setup(rows); assert.equal(await t.m.tick(), "stopped"); assert.equal(t.calls.length, 0); assert.match(rows[0].note, /Someone with this name is marked DNU - per client in Bullhorn \(#44\)[\s\S]*Not sent/);
+  const down = [P({ liDegree: 2, candidateId: 9, lastName: "Lee" })]; down.dbDown = true;
+  const t2 = setup(down); assert.equal(await t2.m.tick(), "waiting"); assert.equal(t2.calls.length, 0); assert.equal(down[0].msgStatus, "queued", "kept in line, not sent and not failed");
 });

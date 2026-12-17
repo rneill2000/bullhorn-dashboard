@@ -49,7 +49,7 @@ function rulesOut(p, ctx) {
   if (roles.some(function (r) { return /^epic( systems( corporation)?)?$/i.test(String(r.company).trim()); })) return "works at Epic now";
   if (roles.some(function (r) { return OURS.test(r.company); })) return "already works with us";
   const hit = ctx.clientConflict && roles.length ? ctx.clientConflict(roles, ctx.clients || []) : null;
-  if (hit && hit.strength === "match" && hit.how !== "contract") return "works at a current client"; // a consultant there is fine
+  if (hit && hit.strength === "match" && hit.how === "employee") return "works at a current client"; // a consultant there is fine; an unclear one is read, then Rachel decides
   return null;
 }
 

@@ -56,16 +56,23 @@ function matchClient(employer, clients) {
 
 // positions: [{title, company, employmentType}]
 // A consultant on contract at a client is fine to recruit (Rachel, Dec 17, 2026); the client's own employee is not.
-// how: "contract" | "employee". kind: what Bella read of their situation (consultant_w2, independent_1099, ...), if anything.
+// how: "contract" = LinkedIn says that job is contract, freelance or self-employed. Fine to recruit.
+//      "unclear"  = the title says consultant, or Bella read them as a consultant (kind), but the job isn't marked contract.
+//                   Many hospitals call staff "consultant" ("Nurse Consultant"), so Rachel confirms before anyone is messaged.
+//      "employee" = everything else, and anything LinkedIn marks full-time, part-time or permanent.
 function clientConflict(positions, clients, kind) {
   var ps = (Array.isArray(positions) ? positions : [positions]).filter(function (p) { return p && p.company; });
   var hit = null;
   ps.forEach(function (p) {
     var m = matchClient(p.company, clients);
     if (!m) return;
-    var contract = /\b(contract|freelance|self[- ]employed)\b/i.test(p.employmentType || "") || (/\bconsultant\b/i.test(p.title || "") && !/\bfte\b/i.test(p.title || "")) || /^(consultant_w2|independent_1099)$/.test(kind || "");
-    var r = { client: m.client, clientId: m.clientId, strength: m.strength, employer: p.company, how: contract ? "contract" : "employee" };
-    if (!hit || (r.strength === "match" && hit.strength === "maybe")) hit = r;
+    var type = String(p.employmentType || "");
+    var how = /\b(contract|freelance|self[- ]employed)\b/i.test(type) ? "contract"
+      : /\b(full[- ]?time|part[- ]?time|permanent)\b/i.test(type) ? "employee"
+      : (/\bconsultant\b/i.test(p.title || "") && !/\bfte\b/i.test(p.title || "")) || /^(consultant_w2|independent_1099)$/.test(kind || "") ? "unclear" : "employee";
+    var r = { client: m.client, clientId: m.clientId, strength: m.strength, employer: p.company, how: how };
+    var rank = function (x) { return (x.how === "employee" ? 20 : x.how === "unclear" ? 10 : 0) + (x.strength === "match" ? 1 : 0); };
+    if (!hit || rank(r) > rank(hit)) hit = r; // the strictest reading of any current job wins
   });
   return hit;
 }

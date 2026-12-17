@@ -61,6 +61,17 @@ module.exports = function registerAgentQueue(app, deps) {
     ok(res, ensure().then(async function () {
       await db.query("UPDATE agent_tasks SET status='pending', claimed_at=NULL WHERE status='claimed' AND claimed_at < NOW() - INTERVAL '30 minutes'");
       const rows = await db.getAll("UPDATE agent_tasks SET status='claimed', claimed_at=NOW() WHERE id IN (SELECT id FROM agent_tasks WHERE status='pending' AND kind <> 'nudge' ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING id, kind, name, to_addr AS to, subject, body, when_hint AS \"when\", job_id AS \"jobId\"", [n]);
+      // Never reach out to a DNU: an email, text or invite to one is taken back, not handed to Grok. Can't check = not handed over.
+      const dnc = require("./do-not-contact"), go = [];
+      for (const t of rows) {
+        if (!/^(email|text|schedule)$/.test(t.kind)) { go.push(t); continue; }
+        let hit = null, failed = false;
+        try { hit = await dnc.check(db, { name: t.name }); } catch (e) { failed = true; }
+        if (failed) await db.query("UPDATE agent_tasks SET status='pending', claimed_at=NULL WHERE id=$1", [t.id]);
+        else if (hit) await db.query("UPDATE agent_tasks SET status='cancelled', result=$2, done_at=NOW() WHERE id=$1", [t.id, dnc.why(hit, t.name)]);
+        else go.push(t);
+      }
+      rows.length = 0; rows.push.apply(rows, go);
       return { tasks: rows, rules: "Send body exactly as written. Email: from rachel@anuraconnect.com, send without asking (Rachel approved it on her dashboard). Text: send as written. Schedule: put it on the calendar named in body and email the invite. Then POST /api/agent/tasks/:id/done {ok, result}." };
     }));
   });

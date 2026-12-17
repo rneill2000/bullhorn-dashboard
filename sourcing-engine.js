@@ -21,6 +21,7 @@ const clientMatch = require("./client-match");
 const roleNotes = require("./role-notes");
 const peopleDb = require("./people-db");
 const profileBudget = require("./profile-budget");
+const dnc = require("./do-not-contact");
 
 const MODEL = process.env.SOURCING_MODEL || "claude-sonnet-5-5";
 const UNI = function () { return (process.env.UNIPILE_BASE || "https://api.unipile.com/v2").replace(/\/+$/, ""); };
@@ -146,7 +147,7 @@ function pickRemembered(rows, job, clients, onList) {
     if (!aScore.fitsJob(f.mainApp, job) && !(f.certifications || []).some(function (c) { return aScore.fitsJob(c, job); })) return;
     const roles = f.currentRoles && f.currentRoles.length ? f.currentRoles : [{ title: f.title, company: f.company }];
     const hit = clientMatch.clientConflict(roles, clients || [], f.currentType);
-    if (hit && hit.strength === "match" && hit.how !== "contract") return; // the client's employee; a consultant there is fine
+    if (hit && hit.strength === "match" && hit.how === "employee") return; // the client's employee; a consultant there is fine, an unclear one waits for Rachel
     if (roles.some(function (x) { return x && blurbs.OURS.test(x.company || ""); })) return;
     const sc = aScore.score(f, job);
     if (sc.out || sc.band === "C") return;
@@ -328,8 +329,8 @@ module.exports = function registerSourcingEngine(app, deps) {
       if (blurbs.OURS.test(employer)) { st.out["already works with us"] = (st.out["already works with us"] || 0) + 1; return; }
       // The client's own employee is off limits. A consultant on contract there is fine.
       const atClient = clients.some(function (c) { return c && employer && (employer.toLowerCase().indexOf(String(c).toLowerCase()) >= 0); });
-      const asConsultant = atClient && (clientMatch.clientConflict(f.currentRoles && f.currentRoles.length ? f.currentRoles : [{ title: f.title, company: employer }], clients, f.currentType) || {}).how === "contract";
-      if (atClient && !asConsultant) { st.client++; return; }
+      const asEmployee = atClient && (clientMatch.clientConflict(f.currentRoles && f.currentRoles.length ? f.currentRoles : [{ title: f.title, company: employer }], clients, f.currentType) || { how: "employee" }).how === "employee";
+      if (asEmployee) { st.client++; return; } // "unclear" goes on the list locked, for Rachel to confirm
       const nm = personName(p, f);
       if (!nm.firstName || !nm.lastName) { st.out["no name shown"] = (st.out["no name shown"] || 0) + 1; return; }
       out.push({ source: "linkedin", liId: id, firstName: nm.firstName, lastName: nm.lastName, title: f.title || p.headline, company: employer, location: f.location || p.location,
@@ -358,10 +359,12 @@ module.exports = function registerSourcingEngine(app, deps) {
     let all = pool.concat(li).sort(function (a, b) { return b.score - a.score; });
     // Overlap: on this job already / team already reached out (Bullhorn submissions + other jobs' outreach).
     if (db.matchBullhornPeople) await db.matchBullhornPeople(li, jobId).catch(function (e) { console.error("[Sourcing] Bullhorn match: " + e.message); });
-    // Marked DNU (do not use) in Bullhorn: never suggested, for any job.
+    // Marked DNU (do not use) in Bullhorn, or sharing a name with someone who is: never suggested, for any job.
+    // If the list can't be read the search fails rather than risk suggesting one.
     const bhIds = all.map(function (c) { return c.candidateId; }).filter(Boolean);
-    const dnu = new Set(bhIds.length && db.getAll ? (await db.getAll("SELECT id FROM candidates WHERE id = ANY($1::int[]) AND LOWER(TRIM(status)) IN ('dnu','do not use','do not contact')", [bhIds]).catch(function () { return []; })).map(function (r) { return r.id; }) : []);
-    all = all.filter(function (c) { return !dnu.has(c.candidateId); });
+    const dnu = new Set(bhIds.length ? (await db.getAll("SELECT id FROM candidates WHERE id = ANY($1::int[]) AND status ~* $2", [bhIds, dnc.NEVER_SQL])).map(function (r) { return r.id; }) : []);
+    const dnuNames = await dnc.names(db);
+    all = all.filter(function (c) { return !dnu.has(c.candidateId) && !(c.source === "linkedin" && dnuNames.has(dnc.key(c.firstName, c.lastName))); });
     const taken = new Set(pool.map(function (c) { return c.candidateId; }));
     all = all.filter(function (c) { return c.source !== "linkedin" || !c.candidateId || !taken.has(c.candidateId); });
     const ctx = await db.getSourcingOverlapContext(jobId, all).catch(function () { return null; });
