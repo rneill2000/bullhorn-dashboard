@@ -92,3 +92,13 @@ test("project manager jobs are not held to build", function () {
   assert.equal(sc.ask, null);
   assert.equal(sc.band, "A");
 });
+
+test("PB and HB are different skills: both certifications, one main app", function () {
+  const f = { certifications: ["Resolute HB", "Resolute PB"], mainApp: "Resolute PB", buildYears: { "Resolute PB": 8 }, epicAlumni: true, epicRole: "implementation", currentType: "consultant_w2" };
+  const hb = a.score(f, { app: "Resolute HB", apps: ["Resolute HB"], role: "analyst" });
+  assert.equal(hb.band, "B");
+  assert.match(hb.why, /no Resolute HB build on record, so ask/);
+  const pb = a.score(f, { app: "Resolute PB", apps: ["Resolute PB"], role: "analyst" });
+  assert.equal(pb.band, "A");
+  assert.equal(a.handsOn({ mainApp: "Professional Billing" }, { app: "Resolute HB" }), "none");
+});
