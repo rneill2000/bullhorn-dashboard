@@ -3465,7 +3465,29 @@ async function dbGetCurrentClients() {
      SELECT DISTINCT client_id AS id, client_name AS name FROM placements
       WHERE client_name IS NOT NULL AND (date_end IS NULL OR date_end > $1)
         AND COALESCE(status,'') NOT IN ('Terminated','Completed','Submitted','Withdrawn','Cancelled')`, [now]
-  )).rows.filter(function(r) { return r.name; });
+  )).rows.filter(function(r) { return r.name; }).concat(await clientOtherNames(now));
+}
+
+// The same clients under the names people put on LinkedIn: "Exact Sciences" is filed as Abbott, "Northeast Georgia
+// Medical Center" as NGHS. Taken from their signed agreements, plus anyone Rachel skipped as working for a client.
+async function clientOtherNames(now) {
+  var fromAgreement = require("./client-match").fromAgreement, out = [];
+  try {
+    (await query(
+      `SELECT DISTINCT o.client_id AS id, o.client_name, o.title FROM opportunities o WHERE o.status = 'Executed' AND COALESCE(o.is_deleted,false) = false
+         AND (EXISTS (SELECT 1 FROM clients c WHERE c.id = o.client_id AND c.status = 'Active Account')
+           OR EXISTS (SELECT 1 FROM placements p WHERE p.client_id = o.client_id AND (p.date_end IS NULL OR p.date_end > $1) AND COALESCE(p.status,'') NOT IN ('Terminated','Completed','Submitted','Withdrawn','Cancelled')))`, [now]
+    )).rows.forEach(function(r) { var n = fromAgreement(r.title); if (n && n !== r.client_name) out.push({ id: r.id, name: n, of: r.client_name || n }); });
+    await query("CREATE TABLE IF NOT EXISTS client_other_names (name TEXT PRIMARY KEY, sourcing_id INTEGER, added_at TIMESTAMPTZ DEFAULT NOW())");
+    (await query("SELECT name FROM client_other_names")).rows.forEach(function(r) { out.push({ id: null, name: r.name }); });
+  } catch (e) { console.error("[Clients] other names: " + e.message); }
+  return out;
+}
+/** Rachel said this person works for a client: remember the employer for every job. Undoing it forgets it again. */
+async function dbSetWorksForClient(sourcingId, on) {
+  await query("CREATE TABLE IF NOT EXISTS client_other_names (name TEXT PRIMARY KEY, sourcing_id INTEGER, added_at TIMESTAMPTZ DEFAULT NOW())");
+  if (!on) return void await query("DELETE FROM client_other_names WHERE sourcing_id = $1", [sourcingId]);
+  await query("INSERT INTO client_other_names (name, sourcing_id) SELECT TRIM(company), id FROM sourcing_candidates WHERE id = $1 AND LENGTH(TRIM(COALESCE(company,''))) > 2 ON CONFLICT (name) DO NOTHING", [sourcingId]);
 }
 
 // Context for the overlap check: Bullhorn submissions on this job, and
@@ -3766,6 +3788,7 @@ module.exports = {
   matchBullhornPeople: dbMatchBullhornPeople,
   getSourcingReviewSummary: dbGetSourcingReviewSummary,
   getCurrentClients: dbGetCurrentClients,
+  setWorksForClient: dbSetWorksForClient,
   getMessagingLessons: dbGetMessagingLessons,
   createSourcingRequest: dbCreateSourcingRequest,
   listSourcingRequests: dbListSourcingRequests,

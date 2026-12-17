@@ -217,7 +217,7 @@
     return '<div class="rv-shade" onclick="if(event.target===this)RV.sheet(null)"><section class="rv-sheet" role="dialog" aria-modal="true" aria-label="' + T[S.sheet] + '"><header><h2>' + T[S.sheet] + '</h2><button class="rv-btn small" onclick="RV.sheet(null)">Close</button></header><div class="rv-body" id="rv-body">' + body + "</div></section></div>";
   }
 
-  var WHY = ["Not enough experience", "Wrong Epic area", "Wrong kind of role", "Too senior", "Already talking to them"];
+  var WHY = ["Works for a client", "Not enough experience", "Wrong Epic area", "Wrong kind of role", "Too senior", "Already talking to them"];
 
   /** One box for "these aren't right" and "find more". Her notes for this job stay listed until she removes them. */
   function tellBella() {
@@ -418,7 +418,7 @@
     why: function (id, i) {
       var c = byId(id); if (!c || !S.last || S.last.id !== id) return;
       c.reviewNote = WHY[i]; S.last.why = WHY[i]; redraw();
-      apiFetch("sourcing/" + id, { method: "PUT", body: { reviewNote: WHY[i] } }).catch(function (e) { if (typeof showToast === "function") showToast("Didn't save: " + e.message, "error"); });
+      apiFetch("sourcing/" + id, { method: "PUT", body: { reviewNote: WHY[i] } }).then(function () { if (i === 0) { if (typeof showToast === "function") showToast((c.company || "Their employer") + " is off limits for every job now"); refresh(); } }).catch(function (e) { if (typeof showToast === "function") showToast("Didn't save: " + e.message, "error"); });
     },
     tell: function () {
       var t = document.getElementById("rv-tell"), text = t ? t.value.trim() : "", job = S.jobId;

@@ -70,6 +70,16 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     const rich = (await require("./reply-desk/who").forThreads(db, [{ id: 9, name: "Rich Godson, PMP", candidate_id: null, job_id: null }])).get(9);
     assert.deepEqual([rich.title, rich.client, rich.aiRead.summary, rich.aiRead.history.map(h => h.from + h.company)], ["Senior PM", "Maine Health", "Rev cycle PM", ["2022CHOP"]]);
 
+    // K87 a client filed under its parent's name, and one only Rachel knew about.
+    await q("INSERT INTO clients (id,name,status) VALUES (9,'Abbott','Active Account'),(10,'Old Co','Archive')");
+    await q("INSERT INTO opportunities (id,title,status,client_id,client_name) VALUES (394,'Exact Sciences MSA 2025','Executed',9,'Abbott'),(395,'Former Friends MSA 2020','Executed',10,'Old Co')");
+    await db.bulkAddSourcing(328, [{ firstName: "Nat", lastName: "Zed", company: "Secret Client Org", overlapStatus: "clear" }], null, "Bella");
+    const nat = (await db.getSourcingForJob(328)).find(c => c.firstName === "Nat"), names = async () => (await db.getCurrentClients()).map(c => c.name + (c.of ? "=" + c.of : ""));
+    assert.ok((await names()).includes("Exact Sciences=Abbott")); assert.ok(!(await names()).some(n => /Former Friends/.test(n)));
+    await db.setWorksForClient(nat.id, true); assert.ok((await names()).includes("Secret Client Org"));
+    const ov = require("./sourcing-overlap"); assert.equal(ov.overlapFor(nat, await db.getSourcingOverlapContext(328, [nat])).status, "client");
+    await db.setWorksForClient(nat.id, false); assert.ok(!(await names()).includes("Secret Client Org"));
+
     // K82 K83 the team check finds its own work, writes what it learned, keeps the stronger label and doesn't repeat itself.
     let at = "carex", uses = 0; const calls = [];
     const li = { call: async (path, init) => {

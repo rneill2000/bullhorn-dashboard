@@ -10,7 +10,7 @@ const MINE = "Bella: "; // marks people Bella took off herself, so her own words
 /** Everything Rachel has said about this job, newest first. */
 async function forJob(db, jobId) {
   const notes = (await db.getAll("SELECT id, must_haves FROM sourcing_requests WHERE job_id=$1 AND COALESCE(must_haves,'')<>'' ORDER BY id DESC LIMIT 8", [jobId])).map(function (r) { return { id: r.id, text: r.must_haves }; });
-  const skips = (await db.getAll("SELECT title, company, review_note FROM sourcing_candidates WHERE job_id=$1 AND review_status='skipped' AND COALESCE(review_note,'')<>'' AND review_note NOT LIKE $2 ORDER BY updated_at DESC LIMIT 15", [jobId, MINE + "%"]))
+  const skips = (await db.getAll("SELECT title, company, review_note FROM sourcing_candidates WHERE job_id=$1 AND review_status='skipped' AND COALESCE(review_note,'')<>'' AND review_note NOT LIKE $2 AND review_note NOT LIKE 'Works%client%' ORDER BY updated_at DESC LIMIT 15", [jobId, MINE + "%"]))
     .map(function (r) { return { who: [r.title, r.company].filter(Boolean).join(" at "), why: r.review_note }; });
   return { notes: notes, skips: skips };
 }
