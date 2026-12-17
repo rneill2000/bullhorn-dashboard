@@ -12,7 +12,7 @@ test("K95 only messages that talk about timing are read for a free date", () => 
 });
 
 test("K95 a free date is theirs, real, and in range; their words are only kept if they wrote them", async () => {
-  let asked = 0; const ask = (j) => async (sys, user) => { asked++; assert.match(user, /TODAY: 2026-12-17/); assert.match(user, /THE PERSON \(2026-12-17\): /); return j; };
+  let asked = 0; const ask = (j) => async (sys, user) => { asked++; assert.match(sys, /A month alone is its first day\. 'End of March' is its last day, March 31/); assert.match(user, /TODAY: 2026-12-17/); assert.match(user, /THE PERSON \(2026-12-17\): /); return j; };
   assert.deepEqual(await a.read(said("I'm on a contract and not available until March."), NOW, ask({ date: "2027-03-01", said: "not available until March" })), { date: "2027-03-01", said: "not available until March", openNow: false });
   assert.equal((await a.read(said("Not available until March."), NOW, ask({ date: "2027-03-01", said: "I will be free in spring, promise" }))).said, "", "words they didn't write aren't quoted");
   assert.equal(await a.read(said("Thanks, call me."), NOW, ask({ date: "2027-03-01" })), null); assert.equal(asked, 2, "no timing words, no AI call");
