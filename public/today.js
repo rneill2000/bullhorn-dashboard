@@ -2,7 +2,7 @@
    Order: urgent calls to claim → replies (Bella's draft + Send) → lists to review → Bella's questions → done.
    Talk to Bella from the box at the bottom. Everything else lives under Jobs, Search and More. */
 (function () {
-  var S = { drafts: {}, data: null, loading: false };
+  var S = { drafts: {}, data: null, loading: false, pick: {}, groups: [] };
   var CSS = "" +
     "#main .td-wrap{max-width:720px;margin:0 auto}.td-row{display:flex;align-items:center;gap:12px;margin:8px 12px;padding:12px 12px 12px 16px;border-radius:14px;background:#fff;box-shadow:0 1px 3px rgba(15,35,55,.12)}.td-row>div{flex:1;min-width:0}.td-row button{flex-shrink:0;min-height:48px;font:600 16px -apple-system,system-ui,sans-serif;padding:0 18px;border-radius:12px;border:0;background:#0b6b3a;color:#fff}.td-row button:disabled{opacity:.6}.td-row.send{background:#dcfce7}.td-sec{padding:18px 16px 2px;font-size:15px;font-weight:700;color:#334155}" +
     ".td-head{padding:16px 16px 4px;font-size:22px;font-weight:700}.td-sub{padding:0 16px 10px;color:#5b6b7a;font-size:14px}" +
@@ -18,7 +18,8 @@
     ".td-ask{position:sticky;bottom:0;background:#f7f9fb;padding:10px 12px 12px;border-top:1px solid #e3e8ef;display:flex;gap:8px}" +
     ".td-ask input{flex:1;font:16px -apple-system,system-ui,sans-serif;padding:12px;border:1.5px solid #cfd8e3;border-radius:11px}" +
     ".td-ask button{font:600 16px -apple-system,system-ui,sans-serif;padding:0 16px;border-radius:11px;border:0;background:#0b3a5b;color:#fff}" +
-    ".td-sent{color:#0b6b3a;font-weight:700;padding:6px 0}";
+    ".td-sent{color:#0b6b3a;font-weight:700;padding:6px 0}" +
+    ".td-alt{display:flex;align-items:center;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid #eef1f5;font-size:14px;color:#5b6b7a}.td-alt span{flex:1;min-width:0;overflow-wrap:anywhere}.td-alt button{font:600 14px -apple-system,system-ui,sans-serif;padding:9px 12px;border-radius:10px;border:1px solid #d5dce4;background:#fff;color:#1f2d3a;flex-shrink:0}";
 
   function css() { if (!document.getElementById("td-css")) { var s = document.createElement("style"); s.id = "td-css"; s.textContent = CSS; document.head.appendChild(s); } }
   function e(s) { return window.esc ? window.esc(s) : String(s == null ? "" : s); }
@@ -72,31 +73,65 @@
       }).catch(function (err) { S.drafts[id] = { error: err.message }; }).then(paint);
   }
 
-  function replyCard(t) {
+  var KIND = { email: "Email · Grok sends from your Anura Outlook", text: "Text · Grok sends from your number", schedule: "Book a call · Grok puts it on the calendar", nudge: "Follow-up · Bella bumps everyone who hasn't replied" };
+  var who = function (n) { return String(n || "").split(",")[0].trim().toLowerCase().replace(/\s+/g, " "); };
+  /**
+   * One card per person. Everything waiting on Rachel about someone (a LinkedIn reply, an email, a text) is a step on
+   * their card, in the order she'd reach for it. A reply she already sent is not a step any more.
+   */
+  function people(d, drafts) {
+    var out = [], by = {};
+    var get = function (name) { var k = who(name) || "?" + out.length; if (!by[k]) out.push(by[k] = { key: k, name: name, steps: [], replied: false }); return by[k]; };
+    d.replies.forEach(function (t) { var g = get(t.name); if ((drafts[t.id] || {}).sent) g.replied = true; else g.steps.push({ reply: t }); if (!g.head) g.head = t; });
+    d.tasks.forEach(function (t) { if (t.kind !== "nudge") get(t.name).steps.push({ task: t }); });
+    return out.filter(function (g) { return g.steps.length; });
+  }
+  function replyHead(t) {
     var d = S.drafts[t.id] || { loading: true };
-    var h = '<div class="td-card"><div class="td-k">Reply</div><div class="td-name">' + e(first(t.name)) + '</div>';
     var box = d.inbox === "recruiter" ? "Recruiter" : d.inbox === "personal" ? "Personal LinkedIn" : "LinkedIn";
-    h += '<div class="td-meta"><b>' + box + '</b> · ' + e(d.job ? "#" + d.job.id + " " + d.job.title : "no job matched") +
+    var h = '<div class="td-meta"><b>' + box + '</b> · ' + e(d.job ? "#" + d.job.id + " " + d.job.title : "no job matched") +
       (d.profileUrl ? ' · <a href="' + e(d.profileUrl) + '" target="_blank" rel="noopener" style="color:#176087;font-weight:600">LinkedIn profile ↗</a>' : "") + '</div>';
     if (t.last_text) h += '<div class="td-quote">' + e(t.last_text.length > 320 ? t.last_text.slice(0, 320) + "…" : t.last_text) + '</div>';
     if (t.person && window.RV) h += RV.about(t.person);
-    if (d.sent) return h + '<div class="td-sent">Sent ✓</div></div>';
-    if (d.loading) return h + '<div class="td-meta">Bella is writing a reply…</div></div>';
-    if (d.error) return h + '<div class="td-flag no">' + e(d.error) + '</div><div class="td-btns"><button onclick="TD.redo(' + t.id + ')">Try again</button></div></div>';
-    if (d.dnu) return h + '<div class="td-flag no">' + e(d.fitWhy || "Marked DNU in Bullhorn. Don't pursue.") + '</div><div class="td-btns"><button onclick="TD.skip(' + t.id + ')">Done, no reply</button><button style="color:#8a1c1c;border-color:#f1c4c4" onclick="TD.notTarget(' + t.id + ')">Not a target</button></div></div>';
+    return h;
+  }
+  function replyStep(t) {
+    var d = S.drafts[t.id] || { loading: true }, h = "";
+    if (d.loading) return '<div class="td-meta">Bella is writing a reply…</div>';
+    if (d.error) return '<div class="td-flag no">' + e(d.error) + '</div><div class="td-btns"><button onclick="TD.redo(' + t.id + ')">Try again</button></div>';
+    if (d.dnu) return '<div class="td-flag no">' + e(d.fitWhy || "Marked DNU in Bullhorn. Don't pursue.") + '</div><div class="td-btns"><button onclick="TD.skip(' + t.id + ')">Done, no reply</button><button style="color:#8a1c1c;border-color:#f1c4c4" onclick="TD.notTarget(' + t.id + ')">Not a target</button></div>';
     if (d.fit === "no") h += '<div class="td-flag no">Not a target: ' + e(d.fitWhy || "") + '</div>';
     else if (d.flags && d.flags.length) h += '<div class="td-flag">' + e(d.flags.join(" · ")) + '</div>';
     h += '<textarea id="td-t-' + t.id + '" rows="4">' + e(d.draft || "") + '</textarea>';
-    h += '<div class="td-btns"><button class="go" id="td-s-' + t.id + '" onclick="TD.send(' + t.id + ')">Send</button><button onclick="TD.skip(' + t.id + ')">Done, no reply</button></div>' +
-      '<div class="td-btns"><button onclick="TD.feedback(' + t.id + ')">Tell Bella</button><button style="color:#8a1c1c;border-color:#f1c4c4" onclick="TD.notTarget(' + t.id + ')">Not a target</button></div></div>';
-    return h;
+    return h + '<div class="td-btns"><button class="go" id="td-s-' + t.id + '" onclick="TD.send(' + t.id + ')">Send</button><button onclick="TD.skip(' + t.id + ')">Done, no reply</button></div>' +
+      '<div class="td-btns"><button onclick="TD.feedback(' + t.id + ')">Tell Bella</button><button style="color:#8a1c1c;border-color:#f1c4c4" onclick="TD.notTarget(' + t.id + ')">Not a target</button></div>';
+  }
+  function taskStep(t) {
+    return (t.to ? '<div class="td-meta">To ' + e(t.to) + (t.subject ? " · " + e(t.subject) : "") + '</div>' : "") +
+      '<textarea id="td-a-' + t.id + '" rows="' + (t.kind === "email" ? 7 : 3) + '">' + e(t.body || "") + '</textarea>' +
+      '<div class="td-btns"><button class="go" onclick="TD.approve(' + t.id + ',this)">Approve</button><button onclick="TD.cancelTask(' + t.id + ')">Don\'t send</button></div>';
+  }
+  var stepName = function (s) { return s.reply ? "Reply on LinkedIn" : ({ email: "Email", text: "Text", schedule: "Book a call" }[s.task.kind] || s.task.kind) + (s.task.to ? " to " + s.task.to : ""); };
+  function personCard(g, gi) {
+    var at = Math.min(S.pick[g.key] || 0, g.steps.length - 1), now = g.steps[at];
+    var h = '<div class="td-card"><div class="td-k">' + e(now.reply ? "Reply" : KIND[now.task.kind] || now.task.kind) + '</div><div class="td-name">' + e(first(g.name)) + '</div>';
+    if (g.head) h += replyHead(g.head);
+    if (g.replied) h += '<div class="td-sent" style="margin:8px 0 0">You already replied on LinkedIn ✓</div>';
+    if (g.steps.length > 1 || g.replied) h += '<div class="td-meta" style="margin-top:8px">' + (g.replied ? "Still drafted for " + e(first(g.name)) + ". Send only if you want to reach them another way." : "Bella drafted " + g.steps.length + " ways to answer. Send one.") + '</div>';
+    h += now.reply ? replyStep(now.reply) : taskStep(now.task);
+    g.steps.forEach(function (s, i) {
+      if (i === at) return;
+      h += '<div class="td-alt"><span>Also drafted: ' + e(stepName(s)) + '</span><button onclick="TD.pick(' + gi + "," + i + ')">Open</button>' + (s.task ? '<button onclick="TD.cancelTask(' + s.task.id + ')">Don\'t send</button>' : "") + '</div>';
+    });
+    return h + '</div>';
   }
 
   function paint() {
     var m = document.getElementById("main"); if (!m || window.tab !== "home") return;
     var d = S.data;
     if (!d) { m.innerHTML = '<div class="td-done">Loading…</div>'; return; }
-    var n = d.tasks.length + d.calls.length + d.replies.filter(function (t) { return !(S.drafts[t.id] && S.drafts[t.id].sent); }).length + d.lists.length + d.asks.length + d.ready.length + d.same.length + d.news.length + d.joined.length;
+    var folk = S.groups = people(d, S.drafts), nudges = d.tasks.filter(function (t) { return t.kind === "nudge"; });
+    var n = folk.length + nudges.length + d.calls.length + d.lists.length + d.asks.length + d.ready.length + d.same.length + d.news.length + d.joined.length;
     var h = '<div class="td-head">' + (n ? n + (n === 1 ? " thing needs you" : " things need you") : "You're clear") + '</div>';
     h += '<div class="td-sub">' + (d.working.length ? "Bella is working on " + d.working.length + (d.working.length === 1 ? " task" : " tasks") + "." : "Tell Bella what to work on below.") + '</div>';
     if (d.busy.length) {
@@ -120,13 +155,11 @@
     d.ready.forEach(function (p) {
       h += '<div class="td-row send"><div><div class="td-name">' + p.ready + (p.ready === 1 ? " message" : " messages") + ' ready to send</div><div class="td-meta">' + e(p.title || "") + '</div></div><button onclick="TD.readSend(' + p.job_id + ')">Read and send</button></div>';
     });
-    d.replies.forEach(function (t) { h += replyCard(t); });
-    var KIND = { email: "Email · Grok sends from your Anura Outlook", text: "Text · Grok sends from your number", schedule: "Book a call · Grok puts it on the calendar", nudge: "Follow-up · Bella bumps everyone who hasn't replied" };
-    d.tasks.forEach(function (t) {
-      h += '<div class="td-card"><div class="td-k">' + e(KIND[t.kind] || t.kind) + '</div><div class="td-name">' + e(t.name || "") + '</div>' +
-        (t.to && t.kind !== "nudge" ? '<div class="td-meta">To ' + e(t.to) + (t.subject ? " · " + e(t.subject) : "") + '</div>' : "") +
-        '<textarea id="td-a-' + t.id + '" rows="' + (t.kind === "email" ? 7 : 3) + '">' + e(t.body || "") + '</textarea>' +
-        '<div class="td-btns"><button class="go" onclick="TD.approve(' + t.id + ',this)">' + (t.kind === "nudge" ? "Send follow-ups" : "Approve") + '</button><button onclick="TD.cancelTask(' + t.id + ')">Don\'t send</button></div></div>';
+    folk.forEach(function (g, gi) { h += personCard(g, gi); });
+    nudges.forEach(function (t) {
+      h += '<div class="td-card"><div class="td-k">' + e(KIND.nudge) + '</div><div class="td-name">' + e(t.name || "") + '</div>' +
+        '<textarea id="td-a-' + t.id + '" rows="3">' + e(t.body || "") + '</textarea>' +
+        '<div class="td-btns"><button class="go" onclick="TD.approve(' + t.id + ',this)">Send follow-ups</button><button onclick="TD.cancelTask(' + t.id + ')">Don\'t send</button></div></div>';
     });
     d.notes.forEach(function (x) {
       h += '<div class="td-card"><div class="td-k">Screen notes · from CoRecruit</div><div class="td-name">' + e(x.name || x.email || "") + '</div><div class="td-quote" style="white-space:pre-wrap">' + e(String(x.text || "").slice(0, 700)) + '</div>' + (x.url ? '<div class="td-meta"><a href="' + e(x.url) + '" target="_blank" rel="noopener">Open the call ↗</a></div>' : "") + '</div>';
@@ -202,14 +235,17 @@
     }
     if (!n && !d.jobs.length) h += '<div class="td-done">Nothing waiting on you. Bella will ping you when someone replies.</div>';
     h += '<div class="td-ask"><input id="td-ask" placeholder="Tell Bella… e.g. find HB analysts for #458" onkeydown="if(event.key===\'Enter\')TD.ask()"><button onclick="TD.ask()">Send</button></div>';
-    var keep = {}; d.replies.forEach(function (t) { var el = document.getElementById("td-t-" + t.id); if (el) keep[t.id] = el.value; });
+    // What she has typed stays typed through a repaint: replies and Grok's drafts alike.
+    var keep = {}; Array.prototype.forEach.call(m.querySelectorAll("textarea[id^=td-t-],textarea[id^=td-a-]"), function (el) { keep[el.id] = el.value; });
     m.innerHTML = '<div class="td-wrap">' + h + "</div>";
-    Object.keys(keep).forEach(function (id) { var el = document.getElementById("td-t-" + id); if (el) el.value = keep[id]; });
+    Object.keys(keep).forEach(function (id) { var el = document.getElementById(id); if (el) el.value = keep[id]; });
   }
 
   window.TD = {
     render: async function () { css(); if (!S.data) paint(); await load(); paint(); },
     redo: function (id) { draft(id, true); paint(); },
+    pick: function (gi, i) { var g = (S.groups || [])[gi]; if (g) { S.pick[g.key] = i; paint(); } },
+    people: people,
     send: function (id) {
       var d = S.drafts[id], ta = document.getElementById("td-t-" + id), b = document.getElementById("td-s-" + id);
       if (!d || !ta || !ta.value.trim()) return;

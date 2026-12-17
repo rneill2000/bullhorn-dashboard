@@ -551,7 +551,8 @@ module.exports = function registerReplyBot(app, deps) {
       if ((ctx.contact.email || ctx.contact.phone) && deps.agent && !ctx.excluded && ai.fit === "yes") {
         try {
           if (ctx.contact.email) { const w = await writeFollowUp("email", ctx, isUrgent(ctx.job)); await deps.agent.create({ kind: "email", name: ctx.name, chatId: chatId, jobId: ctx.job && ctx.job.id, to: ctx.contact.email, subject: w.subject, body: w.body }); }
-          if (ctx.contact.phone && !isUrgent(ctx.job)) { const w = await writeFollowUp("text", ctx, false); await deps.agent.create({ kind: "text", name: ctx.name, chatId: chatId, jobId: ctx.job && ctx.job.id, to: ctx.contact.phone, body: w.body }); }
+          // One follow-up per person: the email when they gave one, a text only when a phone number is all we have.
+          else if (ctx.contact.phone && !isUrgent(ctx.job)) { const w = await writeFollowUp("text", ctx, false); await deps.agent.create({ kind: "text", name: ctx.name, chatId: chatId, jobId: ctx.job && ctx.job.id, to: ctx.contact.phone, body: w.body }); }
         } catch (e) { console.error("[ReplyBot] follow-up task: " + e.message); }
       }
       if (ctx.contact.email || ctx.contact.phone) {
