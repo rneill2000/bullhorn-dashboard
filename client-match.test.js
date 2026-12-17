@@ -47,3 +47,20 @@ test("K87 a client is recognized by the name on its signed agreement", () => {
   assert.deepEqual(m.clientConflict([{ title: "Senior Program Manager", company: "Exact Sciences" }], clients), { client: "Abbott", clientId: null, strength: "match", employer: "Exact Sciences", how: "employee" });
   assert.equal(m.matchClient("MaineHealth", clients).strength, "match");
 });
+
+test("K101 a consultant on contract at a client is fine; the client's own employee is not", () => {
+  const C = ["ChristianaCare"];
+  assert.equal(clientConflict([{ title: "Epic HB Analyst", company: "ChristianaCare" }], C).how, "employee");
+  assert.equal(clientConflict([{ title: "Epic HB Analyst", company: "ChristianaCare", employmentType: "Contract" }], C).how, "contract");
+  assert.equal(clientConflict([{ title: "Epic HB Analyst", company: "ChristianaCare" }], C, "independent_1099").how, "contract");
+  assert.equal(clientConflict([{ title: "Epic HB Analyst", company: "ChristianaCare" }], C, "health_system_fte").how, "employee");
+  const o = require("./sourcing-overlap");
+  const on = o.overlapFor({ overlapStatus: "clear", firstName: "A", lastName: "B", currentRoles: [{ title: "Sr PM", company: "ChristianaCare", employmentType: "Contract" }] }, { clients: C });
+  assert.equal(o.blocked(on), false); assert.equal(on.clientFlag, null); assert.match(on.reasons[0], /On contract at ChristianaCare[\s\S]*fine to recruit/);
+  const emp = o.overlapFor({ overlapStatus: "clear", firstName: "A", lastName: "B", currentRoles: [{ title: "Sr PM", company: "ChristianaCare" }] }, { clients: C });
+  assert.equal(o.blocked(emp), true);
+  const { rulesOut } = require("./blurb-triage"), ctx = { clients: C, clientConflict, onList: new Set() };
+  assert.equal(rulesOut({ headline: "PM", current_positions: [{ role: "Project Manager", company: "ChristianaCare" }] }, ctx), "works at a current client");
+  assert.equal(rulesOut({ headline: "PM", current_positions: [{ role: "Epic Consultant", company: "ChristianaCare" }] }, ctx), null);
+  assert.deepEqual(["DNU", "do not use", " Do Not Contact ", "Active", "", null].map(o.neverContact), [true, true, true, false, false, false]);
+});

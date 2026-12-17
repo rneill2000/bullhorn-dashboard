@@ -84,7 +84,10 @@ function overlapFor(row, ctx) {
   var clientFlag = null;
   if (conflict) {
     clientFlag = conflict;
-    if (conflict.strength === "match") {
+    if (conflict.how === "contract") {
+      clientFlag = null;
+      reasons.unshift("On contract at " + conflict.employer + ", a current client (" + conflict.client + "). A consultant there is fine to recruit; check they aren't the client's employee.");
+    } else if (conflict.strength === "match") {
       status = "client";
       reasons.unshift((conflict.how === "contract" ? "On contract at " : "Works at ") + conflict.employer + ", a current client (" + conflict.client + "). Don't recruit.");
     } else if (row.clientOk) {
@@ -109,6 +112,8 @@ function overlapFor(row, ctx) {
 }
 
 // Hard stops: already on this job, or works at a current client.
+/** Bullhorn statuses that mean never contact this person, for any job. */
+function neverContact(status) { return /^(dnu|do not use|do not contact)$/i.test(String(status || "").trim()); }
 function blocked(overlap) { return overlap.status === "on_job" || overlap.status === "client"; }
 
 // What Rachel should message: she approved it and nobody is on this job.
@@ -136,4 +141,4 @@ function bullhornMatch(p, cands) {
   return sure.length === 1 ? { id: sure[0].id } : { maybe: same.length > 0 };
 }
 
-module.exports = { bullhornMatch: bullhornMatch, surname: surname, stronger: stronger, overlapFor: overlapFor, readyToMessage: readyToMessage, blocked: blocked, normLinkedIn: normLinkedIn, LABELS: LABELS, REVIEW: REVIEW, RANK: RANK };
+module.exports = { neverContact: neverContact, bullhornMatch: bullhornMatch, surname: surname, stronger: stronger, overlapFor: overlapFor, readyToMessage: readyToMessage, blocked: blocked, normLinkedIn: normLinkedIn, LABELS: LABELS, REVIEW: REVIEW, RANK: RANK };

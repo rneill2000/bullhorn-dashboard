@@ -8,7 +8,7 @@ function setup(rows, call) {
   const find = (id) => rows.find(r => r.id === id);
   const db = { ready: true,
     getSourcingForJob: async () => rows, getSourcingOverlapContext: async () => ({}),
-    getOne: async (q, v) => { if (/bella_people/.test(q)) return { li_id: "AEMAsaved" }; const n = rows.find(r => r.msgStatus === "queued" && !(v && v[0] && r.liDegree === 1)); if (!n) return null; n.msgStatus = "sending"; return { id: n.id, job_id: 1 }; },
+    getOne: async (q, v) => { if (/bella_people/.test(q)) return { li_id: "AEMAsaved" }; if (/FROM candidates/.test(q)) { const c = rows.find(r => r.candidateId === v[0]); return c ? { status: c.bhStatus || "Active" } : null; } const n = rows.find(r => r.msgStatus === "queued" && !(v && v[0] && r.liDegree === 1)); if (!n) return null; n.msgStatus = "sending"; return { id: n.id, job_id: 1 }; },
     query: async (q, v) => { if (/^ALTER/.test(q)) return {}; const r = find(v[0]); if (/msg_status='sent'/.test(q)) { r.msgStatus = "sent"; saved.push(v); } else if (r && r.msgStatus === v[1]) { r.msgStatus = v[2]; r.note = v[3]; } return { rowCount: 1 }; } };
   const m = s.register(null, { db, noTimer: true, now: () => clock.t, pause: () => 0, account: () => "acc", client: { call: async (p, i, o) => { calls.push([p, i && i.body && JSON.parse(i.body), o]); return call ? call(p) : /\/users\//.test(p) ? { id: "ACoAclassic" } : { chat_id: "c1" }; } } });
   return { m, calls, saved, clock };
@@ -56,4 +56,12 @@ test("K96 when profile lookups are used up, connections wait and InMails keep go
   open = true; t.clock.t += 16 * 60000; // Rachel raised the limit: no seven-hour wait
   assert.equal(await t.m.tick(), "sent"); assert.equal(await t.m.tick(), "sent"); assert.deepEqual(rows.map(r => r.msgStatus), ["sent", "sent", "sent"]);
   assert.equal(s.outcome(limit).wait, 15 * 60000);
+});
+
+test("K100 someone marked DNU in Bullhorn is never messaged, even if approved", async () => {
+  for (const st of ["DNU", "Do Not Use", " dnu "]) {
+    const rows = [P({ liDegree: 2, candidateId: 9, bhStatus: st })], t = setup(rows);
+    assert.equal(await t.m.tick(), "stopped"); assert.equal(t.calls.length, 0); assert.equal(rows[0].msgStatus, "failed"); assert.match(rows[0].note, /in Bullhorn\. Not sent/);
+  }
+  const ok = [P({ liDegree: 2, candidateId: 9, bhStatus: "Active" })], t2 = setup(ok); assert.equal(await t2.m.tick(), "sent");
 });

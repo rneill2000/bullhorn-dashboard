@@ -37,9 +37,9 @@ test("K67 job titles are searched first, her connections before everyone", () =>
 test("K68 people read for another job come back when they fit; misfits, clients and people already listed don't", () => {
   const f = (o) => Object.assign({ mainApp: "Resolute HB", certifications: ["Resolute HB"], roleType: "pm", currentType: "independent_1099", company: "Self", lastHandsOnBuild: "current" }, o);
   const r = (id, first, facts) => ({ li_id: id, fetched_at: "2026-12-10T12:00:00Z", facts: { who: { firstName: first, lastName: "X" }, facts: facts } });
-  const out = engine.pickRemembered([r("1", "Ann", f()), r("2", "Bob", f({ mainApp: "Willow", certifications: ["Willow"] })), r("3", "Cat", f({ company: "ChristianaCare" })), r("4", "Dee", f()), r("5", "Eve", f({ credentialed: true }))],
+  const out = engine.pickRemembered([r("1", "Ann", f()), r("2", "Bob", f({ mainApp: "Willow", certifications: ["Willow"] })), r("3", "Cat", f({ company: "ChristianaCare", currentType: "health_system_fte" })), r("4", "Dee", f()), r("5", "Eve", f({ credentialed: true })), r("6", "Fay", f({ company: "ChristianaCare" }))],
     { app: "Resolute HB", role: "pm" }, ["ChristianaCare"], new Set(["dee x"]));
-  assert.deepEqual(out.map(c => c.firstName), ["Ann"]); assert.match(out[0].why, /Profile read 12\/10/);
+  assert.deepEqual(out.map(c => c.firstName).sort(), ["Ann", "Fay"], "the client's employee is out; a consultant on contract there is fine"); assert.match(out[0].why, /Profile read 12\/10/);
   const old = engine.pickRemembered([Object.assign(r("1", "Ann", f()), { fetched_at: "2024-01-05T12:00:00Z" })], { app: "Resolute HB", role: "pm" }, [], new Set());
   assert.match(old[0].why, /Profile read 1\/5\/2024, so check it's current/);
 });

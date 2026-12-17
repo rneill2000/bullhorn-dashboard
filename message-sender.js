@@ -86,6 +86,8 @@ function register(app, deps) {
       const hit = (await inJob(next.job_id)).find(function (x) { return x.c.id === next.id; });
       const stop = hit ? stopReason(hit.c, hit.o) : "Not found.";
       if (stop) { await set(next.id, "sending", "failed", stop); return "stopped"; }
+      const bh = hit.c.candidateId ? await db.getOne("SELECT status FROM candidates WHERE id = $1", [hit.c.candidateId]).catch(function () { return null; }) : null;
+      if (bh && overlap.neverContact(bh.status)) { await set(next.id, "sending", "failed", "Marked " + bh.status + " in Bullhorn. Not sent."); return "stopped"; }
       const r = await deliver(hit.c);
       // Only the lookup is used up: this connection waits, the InMails behind them don't.
       if (r.wait && r.lookup) { lookupsAt = now() + r.wait; lookupsWhy = r.why + ". Your connections wait; InMails keep going"; await set(next.id, "sending", "queued", ""); nextAt = now() + pause(); return "waiting"; }
