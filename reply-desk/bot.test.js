@@ -197,3 +197,8 @@ test("K100 no reply is drafted for someone marked DNU in Bullhorn, whichever way
   assert.strictEqual(viaList.status, "Do Not Use");
   assert.strictEqual(await bot.dnuFor(mk("DNU"), null), null);
 });
+
+test("K99 the scheduling link is the recruiting team's: drafts say the call is with our recruiting team, not with Rachel", function () {
+  const p = bot.systemPrompt();
+  assert.match(p, /grab a time with our recruiting team: https:\/\/calendly\.com\//); assert.match(p, /not with Rachel/);
+});
