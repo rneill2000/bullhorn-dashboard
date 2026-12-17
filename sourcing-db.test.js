@@ -127,6 +127,16 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     await pdb.decide(db, ["a1"], 701); await pdb.decide(db, ["a1"], 701); assert.deepEqual([...(await pdb.decidedFor(db, 701))], ["a1"]); assert.equal((await pdb.decidedFor(db, 702)).size, 0);
     await q("DELETE FROM sourcing_candidates"); await q("DELETE FROM sourcing_requests");
 
+    // K92 news about a job: kept once, waiting for Rachel, and only for a real job.
+    const routes = {}, fake = { get: (p, f) => { routes["GET " + p] = f; }, post: (p, f) => { routes["POST " + p] = f; } };
+    require("./agent-queue")(fake, { db });
+    const hit = (r, o) => new Promise(done => { const res = { code: 200, status(c) { this.code = c; return this; }, json(v) { done(Object.assign({ code: this.code }, v)); } }; routes[r](Object.assign({ body: {}, params: {} }, o), res); });
+    const said = { jobId: 328, kind: "rejection", text: "Benett was too much of an analyst. They want a formal PM.", who: "Melissa" };
+    const n1st = await hit("POST /api/agent/job-news", { body: said }); assert.ok(n1st.id); assert.equal((await hit("POST /api/agent/job-news", { body: said })).existing, true);
+    assert.equal((await hit("POST /api/agent/job-news", { body: { jobId: 999999, kind: "update", text: "x" } })).code, 500); assert.equal((await hit("POST /api/agent/job-news", { body: { jobId: 328, kind: "hack", text: "x" } })).code, 400);
+    assert.deepEqual((await hit("GET /api/agent/job-news")).news.map(x => [x.job_id, x.who, x.client_name]), [[328, "Melissa", "Maine Health"]]);
+    assert.equal((await hit("POST /api/agent/job-news/:id/:what(used|ignored)", { params: { id: n1st.id, what: "used" } })).ok, true); assert.equal((await hit("GET /api/agent/job-news")).news.length, 0);
+
     // K82 K83 the team check finds its own work, writes what it learned, keeps the stronger label and doesn't repeat itself.
     let at = "carex", uses = 0; const calls = [];
     const li = { call: async (path, init) => {
