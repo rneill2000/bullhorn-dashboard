@@ -76,7 +76,7 @@ test("K80 every list answers the same three things: connection, Bullhorn, reache
   assert.deepEqual(t({ liDegree: 2, candidateId: 7, bhStatus: "Active", overlap: { status: "team_touched", reasons: ["Works at X, a current client", "Bullhorn: InMail, Suzie Hall (2026-12-02)"] } }), ["2nd connection", "In Bullhorn · Active", "Reached out before · Bullhorn: InMail, Suzie Hall (2026-12-02)"]);
   assert.deepEqual(t({}), ["Connection not checked", "Not in Bullhorn", "Outreach not checked yet"]);
   assert.deepEqual(t({ maybeBullhorn: true, overlap: { status: "clear" } }).slice(1), ["Maybe in Bullhorn (same name)", "Reached out before: not sure"]);
-  assert.match(t({ msgStatus: "sent", msgSentAt: "2026-12-16T18:00:00Z", overlap: { status: "clear" } })[2], /^Messaged for this job Dec 16/);
+  assert.match(t({ msgStatus: "sent", msgSentAt: "2026-12-16T18:00:00Z", overlap: { status: "clear" } })[2], /^Messaged for this job 12\/16/);
   assert.doesNotMatch(RV.factLine({ bhStatus: "<img>", candidateId: 1 }), /<img/);
   assert.match(RV.card({ id: 1, name: "A", overlap: { status: "clear" } }), /Connection not checked/);
   const page = fs.readFileSync(require("node:path").join(__dirname, "public/index.html"), "utf8");
