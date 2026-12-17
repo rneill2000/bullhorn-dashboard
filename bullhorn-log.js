@@ -227,6 +227,13 @@ function register(app, deps) {
     app.post("/api/bullhorn-log/answer", async function (req, res) { try { const b = req.body || {}; res.json({ ok: await answer(String(b.key || ""), Number(b.id) || 0) }); } catch (e) { res.status(500).json({ error: e.message }); } });
   }
   if (!deps.noTimer) setInterval(function () { if (busy || !db.ready) return; ensure().then(on).then(function (y) { if (y) return run({ limit: 10 }); }).catch(function (e) { console.error("[Bullhorn log] " + e.message); }); }, 2 * 60000).unref();
-  return { run: run, asks: asks, answer: answer };
+  /** For a resume: the same person lookup, one at a time with the log so nobody is created twice. null = waiting on Rachel. */
+  async function forPerson(p) {
+    for (let i = 0; busy && i < 240; i++) await new Promise(function (r) { setTimeout(r, 1000); });
+    if (busy) throw new Error("Bullhorn log is busy");
+    busy = true;
+    try { await ensure(); return await person(p, false, { asks: 0, found: 0, created: 0, failed: 0 }); } finally { busy = false; }
+  }
+  return { run: run, asks: asks, answer: answer, forPerson: forPerson };
 }
 module.exports = { register: register, record: record, settle: settle, place: place, contactOf: contactOf, shown: shown };

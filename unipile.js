@@ -34,11 +34,17 @@ function create(o) {
   const now = o.now || Date.now;
   let lastTake = null;
 
-  async function raw(path, init, maxAge) {
+  async function raw(path, init, maxAge, binary) {
     const age = maxAge === undefined ? {} : { "cache-control": maxAge > 0 ? "max-age=" + maxAge : "no-cache" };
     const r = await doFetch(base() + path, Object.assign({}, init, {
       headers: Object.assign({ "X-API-KEY": key(), Authorization: "Bearer " + key(), accept: "application/json", "content-type": "application/json" }, age, (init && init.headers) || {}),
     }));
+    if (binary && r.ok) {
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (!/json/i.test((r.headers && r.headers.get && r.headers.get("content-type")) || "")) return buf;
+      const j = JSON.parse(buf.toString("utf8")); // some files come wrapped
+      return j.content ? Buffer.from(j.content, "base64") : null;
+    }
     const text = await r.text();
     if (r.ok) { try { return text ? JSON.parse(text) : {}; } catch (e) { return { raw: text }; } }
     const err = new Error("Unipile " + path.split("?")[0].replace(/acc_[\w]+/, "acc") + " " + r.status + " " + text.slice(0, 200));
@@ -61,13 +67,13 @@ function create(o) {
     } finally { if (!pass && --inFlight === 0) idle.splice(0).forEach(function (r) { r(); }); }
   }
   async function attempt(path, init, opts) {
-    try { return await raw(path, init, opts && opts.maxAge); }
+    try { return await raw(path, init, opts && opts.maxAge, opts && opts.binary); }
     catch (e) {
       if (!e.sessionConflict || !(opts && opts.takeSeat)) throw e;
       if (lastTake !== null && now() - lastTake < SEAT_COOLDOWN_MS) throw e;
       lastTake = now();
       await raw("/" + account() + "/linkedin/recruiter/sessions/sign-out-others", { method: "POST" });
-      return raw(path, init, opts && opts.maxAge);
+      return raw(path, init, opts && opts.maxAge, opts && opts.binary);
     }
   }
   return { call: call };

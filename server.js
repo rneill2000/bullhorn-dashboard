@@ -331,9 +331,21 @@ require("./message-sender").register(app, { db: db, getUser: function (r) { retu
 require("./team-check").register(app, { db: db,
   account: function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; },
   client: require("./unipile").create({ base: function () { return (process.env.UNIPILE_BASE || "https://api.unipile.com/v2").replace(/\/+$/, ""); }, account: function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; }, key: function () { return process.env.UNIPILE_API_KEY; } }) });
-require("./bullhorn-log").register(app, { db: db,
+const bullhornLog = require("./bullhorn-log").register(app, { db: db,
   read: function (path, params) { return bhFetch(path, Object.assign({}, params)); },
   write: function (path, body, method) { return bhWriteAsService(path, body, method); } });
+require("./resumes").register(app, { db: db, ask: require("./resumes").ask, person: bullhornLog.forPerson, mailbox: "rachel@anuraconnect.com",
+  account: function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; },
+  client: require("./unipile").create({ base: function () { return (process.env.UNIPILE_BASE || "https://api.unipile.com/v2").replace(/\/+$/, ""); }, account: function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; }, key: function () { return process.env.UNIPILE_API_KEY; } }),
+  graph: function (user, path, options) { return graphFetch(user, path, options); },
+  read: function (path, params) { return bhFetch(path, Object.assign({}, params)); }, write: function (path, body, method) { return bhWriteAsService(path, body, method); },
+  textOf: async function (buf, kind) { return kind === "pdf" ? extractPdfText(buf) : kind === "docx" ? String(((await mammoth.extractRawText({ buffer: buf })) || {}).value || "") : ""; },
+  upload: async function (id, buf, name) { // same request as the Upload button on a candidate
+    const s = await authenticate(), form = new FormData();
+    form.append("file", new Blob([buf]), name); form.append("externalID", "bella-" + Date.now()); form.append("fileType", "Resume"); form.append("name", name);
+    const r = await fetch(s.restUrl + "file/Candidate/" + id + "?BhRestToken=" + s.bhRestToken, { method: "PUT", body: form, signal: AbortSignal.timeout(60000) });
+    if (!r.ok) throw new Error("Bullhorn file error (" + r.status + ")");
+  } });
 require("./sourcing-engine")(app, { db: db, getClients: function () { return db.getCurrentClients(); }, getUser: function (r) { return getUser(r); } });
 var agentQueue = require("./agent-queue");
 agentQueue(app, { db: db });

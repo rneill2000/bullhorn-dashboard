@@ -37,6 +37,7 @@
       apiFetch("agent/notes").catch(function () { return { notes: [] }; }),
       apiFetch("bullhorn-log").catch(function () { return { asks: [] }; }),
       apiFetch("agent/job-news").catch(function () { return { news: [] }; }),
+      apiFetch("resumes").catch(function () { return { resumes: [] }; }),
     ]);
     S.data = {
       replies: (r[0].board && r[0].board.needs_you) || [],
@@ -52,6 +53,7 @@
       notes: (r[8].notes || []).filter(function (x) { return x.kind === "screen"; }).slice(0, 5),
       same: (r[9].asks || []).filter(function (q) { return q.choices.length; }),
       news: r[10].news || [],
+      resumes: (r[11].resumes || []).filter(function (x) { return Date.now() - new Date(x.at) < 3 * 864e5; }).slice(0, 6),
     };
     S.data.replies.forEach(function (t) { if (!S.drafts[t.id]) draft(t.id); });
   }
@@ -124,6 +126,13 @@
     d.notes.forEach(function (x) {
       h += '<div class="td-card"><div class="td-k">Screen notes · from CoRecruit</div><div class="td-name">' + e(x.name || x.email || "") + '</div><div class="td-quote" style="white-space:pre-wrap">' + e(String(x.text || "").slice(0, 700)) + '</div>' + (x.url ? '<div class="td-meta"><a href="' + e(x.url) + '" target="_blank" rel="noopener">Open the call ↗</a></div>' : "") + '</div>';
     });
+    if (d.resumes.length) {
+      h += '<div class="td-sec">Resumes that came in</div>';
+      d.resumes.forEach(function (x) {
+        var st = x.state === "saved" ? ["Saved in Bullhorn", x.sent_to ? "sent to " + x.sent_to.split("@")[0].replace(/^./, function (c) { return c.toUpperCase(); }) : "", x.why].filter(Boolean).join(" · ") : x.state === "new" ? "Reading it now" : x.why || "Couldn't save it";
+        h += '<div class="td-row"><div><div class="td-name">' + e(x.person || x.name) + '</div><div class="td-meta">' + e([x.title, x.company].filter(Boolean).join(", ")) + (x.job_id ? " · #" + x.job_id + " " + e(x.job_title || "") : "") + '</div><div class="td-meta"' + (/held|failed|asked/.test(x.state) ? ' style="color:#92400e;font-weight:600"' : "") + '>' + e(st) + '</div></div><a href="/api/resumes/' + x.id + '/file" style="flex-shrink:0;color:#176087;font-weight:600;padding:12px 4px">Open</a></div>';
+      });
+    }
     if (d.lists.length) h += '<div class="td-sec">People to review</div>';
     d.lists.forEach(function (j) {
       h += '<div class="td-row"><div><div class="td-name">' + e(j.title) + '</div><div class="td-meta">' + e(j.client || "") + '</div></div><button onclick="openReview(' + j.jobId + ')">Review ' + j.pending + '</button></div>';
