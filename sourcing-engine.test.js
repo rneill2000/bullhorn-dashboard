@@ -30,7 +30,9 @@ test("K67 job titles are searched first, her connections before everyone", () =>
   assert.deepEqual(plan[0].body.network_distance, [1]);
   assert.deepEqual(plan[1].body.job_title[0], { name: "Epic Project Manager", priority: "CAN_HAVE", preferences: "CURRENT" });
   assert.equal(plan[1].body.keywords, 'Epic AND ("HB" OR "PB" OR "Cadence" OR "revenue cycle")');
-  assert.equal(plan.length, 6); assert.deepEqual(plan[2].body, { keywords: "a" });
+  assert.equal(plan.length, 7); assert.deepEqual(plan[3].body, { keywords: "a" });
+  // The best firms get their own search: everyone there who works in the job's apps.
+  assert.equal(plan[2].body.keywords, '("Medix" OR "Evergreen Healthcare Partners" OR "Incisive" OR "Pivot Point") AND Epic AND ("HB" OR "PB" OR "Cadence")');
   assert.equal(engine.searchPlan({ title: "HB", searches: ["a"] }).length, 1);
 });
 

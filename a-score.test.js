@@ -93,6 +93,21 @@ test("project manager jobs are not held to build", function () {
   assert.equal(sc.band, "A");
 });
 
+test("the best firms count: Medix, Evergreen and Incisive most, Pivot Point next", function () {
+  const job = { app: "MyChart", role: "analyst" };
+  const base = { certifications: ["MyChart"], mainApp: "MyChart", currentType: "consultant_w2" };
+  const plain = a.score(base, job).score;
+  const medix = a.score(Object.assign({ company: "Medix Technology" }, base), job);
+  const pivot = a.score(Object.assign({ competitorFirms: ["Pivot Point Consulting"] }, base), job);
+  assert.equal(medix.score, plain + 12);
+  assert.match(medix.why, /at Medix Technology, one of the best firms/);
+  assert.equal(pivot.score, plain + 6);
+  assert.match(pivot.why, /was at Pivot Point Consulting/);
+  assert.equal(a.firm({ company: "Evergreen State College" }).tier, 1); // a name match is a reason to look, never a reason to skip
+  assert.equal(a.firm({ company: "Nordic", competitorFirms: ["Incisive"] }).now, false);
+  assert.equal(a.firm({ company: "Mayo Clinic" }), null);
+});
+
 test("PB and HB are different skills: both certifications, one main app", function () {
   const f = { certifications: ["Resolute HB", "Resolute PB"], mainApp: "Resolute PB", buildYears: { "Resolute PB": 8 }, epicAlumni: true, epicRole: "implementation", currentType: "consultant_w2" };
   const hb = a.score(f, { app: "Resolute HB", apps: ["Resolute HB"], role: "analyst" });
