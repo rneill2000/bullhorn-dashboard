@@ -12,7 +12,7 @@ function hint(text) { return WORDS.test(String(text || "")); }
 const SYS = [
   "You read a LinkedIn conversation between a recruiter (Rachel) and one person, for an Epic healthcare IT staffing firm.",
   "Find only what THE PERSON said about when they themselves could start new work. Ignore what Rachel said, job start dates, and anything about other people.",
-  "date = the first day they could start, as YYYY-MM-DD. A month alone is its first day. 'End of March' or 'after March' is April 1. 'Mid March' is March 15. A quarter is its first day. With no year, it is the next such date after today.",
+  "date = the first day they could start, as YYYY-MM-DD. A month alone is its first day. 'End of March' is its last day, March 31; the end of a quarter or year is its last day too. 'After March' is April 1. 'Mid March' is March 15. A quarter alone is its first day. Otherwise use the closest date to what they said. With no year, it is the next such date after today.",
   "If they said they are free now, openNow is true and date is today. If they gave no time at all, or it is too vague to put a date on ('maybe later', 'not right now'), date is \"\".",
   "If they said different things at different times, the newest wins.",
   "said = their own words about it, copied exactly, under 25 words.",
