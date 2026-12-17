@@ -186,3 +186,14 @@ test("K96 when a conversation can't be opened, their newest message is added to 
   assert.strictEqual(bot.withLatest(all, { fromUs: false, text: "I might be interested myself.", when: "2026-12-18T12:00:00Z" }).length, 3, "the same words a day later are a new message");
   assert.strictEqual(bot.withLatest([], last).length, 1); assert.strictEqual(bot.withLatest(held, { text: "" }).length, 1);
 });
+
+test("K100 no reply is drafted for someone marked DNU in Bullhorn, whichever way we know who they are", async function () {
+  const mk = (status, listRow) => ({ query: async () => ({ rows: listRow ? [listRow] : [] }), getOne: async (q, v) => (/FROM candidates/.test(q) ? { status: status, id: v[0] } : null) });
+  const t = { id: 5, name: "Ryne Henderson", candidate_id: 77, job_id: 457, thread_id: "RECRUITER_x" };
+  assert.deepStrictEqual(await bot.dnuFor(mk("DNU"), t), { status: "DNU", chatId: "RECRUITER_x" });
+  assert.strictEqual(await bot.dnuFor(mk("Active"), t), null);
+  assert.strictEqual(await bot.dnuFor(mk("DNU"), Object.assign({}, t, { candidate_id: null })), null, "not in Bullhorn: nothing to go on");
+  const viaList = await bot.dnuFor(mk("Do Not Use", { id: 1, job_id: 457, candidate_id: 88, first_name: "Ryne", last_name: "Henderson", msg_status: "sent" }), Object.assign({}, t, { candidate_id: null }));
+  assert.strictEqual(viaList.status, "Do Not Use");
+  assert.strictEqual(await bot.dnuFor(mk("DNU"), null), null);
+});

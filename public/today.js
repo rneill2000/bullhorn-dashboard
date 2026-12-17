@@ -81,6 +81,7 @@
     if (d.sent) return h + '<div class="td-sent">Sent ✓</div></div>';
     if (d.loading) return h + '<div class="td-meta">Bella is writing a reply…</div></div>';
     if (d.error) return h + '<div class="td-flag no">' + e(d.error) + '</div><div class="td-btns"><button onclick="TD.redo(' + t.id + ')">Try again</button></div></div>';
+    if (d.dnu) return h + '<div class="td-flag no">' + e(d.fitWhy || "Marked DNU in Bullhorn. Don't pursue.") + '</div><div class="td-btns"><button onclick="TD.skip(' + t.id + ')">Done, no reply</button><button style="color:#8a1c1c;border-color:#f1c4c4" onclick="TD.notTarget(' + t.id + ')">Not a target</button></div></div>';
     if (d.fit === "no") h += '<div class="td-flag no">Not a target: ' + e(d.fitWhy || "") + '</div>';
     else if (d.flags && d.flags.length) h += '<div class="td-flag">' + e(d.flags.join(" · ")) + '</div>';
     h += '<textarea id="td-t-' + t.id + '" rows="4">' + e(d.draft || "") + '</textarea>';

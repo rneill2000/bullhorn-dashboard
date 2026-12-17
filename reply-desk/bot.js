@@ -16,6 +16,7 @@
 const store = require("./store");
 const pull = require("./pull");
 const clientMatch = require("../client-match");
+const overlapRules = require("../sourcing-overlap");
 const sourcingRules = require("../sourcing-rules");
 
 const MODE = function () { return (process.env.REPLY_BOT_MODE || "draft").toLowerCase(); };
@@ -356,6 +357,14 @@ async function notifyRachel(subject, body, opts) {
 
 const sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
 
+/** {status, chatId} when the person behind a conversation is marked never-contact (DNU) in Bullhorn; null otherwise. */
+async function dnuFor(db, t) {
+  if (!t) return null;
+  const row = (await require("./who").rowsFor(db, [t]).catch(function () { return new Map(); })).get(t.id), id = (row && row.candidate_id) || t.candidate_id;
+  const c = id ? await db.getOne("SELECT status FROM candidates WHERE id = $1", [id]).catch(function () { return null; }) : null;
+  return c && overlapRules.neverContact(c.status) ? { status: String(c.status).trim(), chatId: t.thread_id } : null;
+}
+
 module.exports = function registerReplyBot(app, deps) {
   const db = deps.db;
   const inflight = new Set();
@@ -519,6 +528,9 @@ module.exports = function registerReplyBot(app, deps) {
         { ownerName: OWNER_NAME, autoReplyOn: MODE() === "auto", recruiting: !!ctx.job || box === "personal", stayClosed: /^Rachel marked not a target/.test(ctx.excluded || "") });
       if (resumes.current) await resumes.current.fromChat(chatId, ctx.name, ctx.messages).catch(function (e) { console.error("[ReplyBot] files: " + e.message); });
       if (handled) return;
+      // Nothing is drafted or sent to someone marked DNU, in any mode. The conversation still shows, with the reason.
+      const never = await dnuFor(db, await db.getOne("SELECT id, name, candidate_id, job_id, thread_id FROM reply_desk_threads WHERE thread_id = $1", [chatId]).catch(function () { return null; }));
+      if (never) { await db.query("INSERT INTO reply_bot_log (chat_id,name,candidate_text,action,why) VALUES ($1,$2,$3,'skipped',$4)", [chatId, ctx.name, candidateText, "Marked " + never.status + " in Bullhorn. Don't pursue."]).catch(function () {}); return; }
       const clients = deps.getClients ? await deps.getClients().catch(function () { return []; }) : [];
       const t0 = Date.now();
       ctx.clients = clients.map(function (c) { return c.name || c; });
@@ -713,6 +725,9 @@ module.exports = function registerReplyBot(app, deps) {
         const kept = await db.getOne("SELECT payload FROM reply_desk_drafts WHERE thread_pk = $1 AND stamp = $2", [pk, stamp]).catch(function () { return null; });
         if (kept) return res.json(Object.assign({ cached: true }, kept.payload));
       }
+      // Marked DNU (do not use) in Bullhorn: no reply is written, and LinkedIn isn't read for it.
+      const never = await dnuFor(db, await db.getOne("SELECT id, name, candidate_id, job_id, thread_id FROM reply_desk_threads WHERE id = $1", [pk]));
+      if (never) return res.json({ chatId: never.chatId, inbox: inboxOf(never.chatId), dnu: true, draft: "", fit: "no", fitWhy: "Marked " + never.status + " in Bullhorn. Don't pursue.", flags: [] });
       const f = await chatForThread(pk);
       const ctx = await context(f.chatId, { chatId: f.chatId, senderName: f.thread.name });
       const candidateText = ctx.messages.slice(-4).filter(function (m) { return !m.fromUs; }).map(function (m) { return m.text; }).join("\n");
@@ -857,6 +872,7 @@ module.exports.botStreak = botStreak;
 module.exports.extractContact = extractContact;
 module.exports.isUrgent = isUrgent;
 module.exports.parseEvent = parseEvent;
+module.exports.dnuFor = dnuFor;
 module.exports.cleanName = cleanName;
 module.exports.nameKey = nameKey;
 module.exports.inboxOf = inboxOf;

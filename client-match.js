@@ -55,13 +55,15 @@ function matchClient(employer, clients) {
 }
 
 // positions: [{title, company, employmentType}]
-function clientConflict(positions, clients) {
+// A consultant on contract at a client is fine to recruit (Rachel, Dec 17, 2026); the client's own employee is not.
+// how: "contract" | "employee". kind: what Bella read of their situation (consultant_w2, independent_1099, ...), if anything.
+function clientConflict(positions, clients, kind) {
   var ps = (Array.isArray(positions) ? positions : [positions]).filter(function (p) { return p && p.company; });
   var hit = null;
   ps.forEach(function (p) {
     var m = matchClient(p.company, clients);
     if (!m) return;
-    var contract = /\b(contract|freelance|self[- ]employed)\b/i.test(p.employmentType || "") || (/\bconsultant\b/i.test(p.title || "") && !/\bfte\b/i.test(p.title || ""));
+    var contract = /\b(contract|freelance|self[- ]employed)\b/i.test(p.employmentType || "") || (/\bconsultant\b/i.test(p.title || "") && !/\bfte\b/i.test(p.title || "")) || /^(consultant_w2|independent_1099)$/.test(kind || "");
     var r = { client: m.client, clientId: m.clientId, strength: m.strength, employer: p.company, how: contract ? "contract" : "employee" };
     if (!hit || (r.strength === "match" && hit.strength === "maybe")) hit = r;
   });
