@@ -97,6 +97,14 @@ test("webhook payloads from v1 and v2 both give a chat id", function () {
   assert.strictEqual(bot.parseEvent({}).chatId, null);
 });
 
+test("K98 the event itself says whether a message is ours, so our own sends never open the conversation", function () {
+  const sent = bot.parseEvent({ object: "Message", provider: "linkedin", id: "m1", chat_id: "CLASSIC_2-abc", is_sender: true, text: "Hi Ann", timestamp: "2026-12-17T13:54:34.641Z", attachments: [] });
+  assert.deepStrictEqual([sent.chatId, sent.last.fromUs, sent.last.text, sent.last.when], ["CLASSIC_2-abc", true, "Hi Ann", "2026-12-17T13:54:34.641Z"]);
+  const got = bot.parseEvent({ object: "Message", chat_id: "c9", is_sender: false, text: "I'm interested", timestamp: "2026-12-17T14:00:00Z" });
+  assert.deepStrictEqual([got.last.fromUs, got.last.text], [false, "I'm interested"]);
+  assert.strictEqual(bot.parseEvent({ event: "message_received", chat_id: "c1" }).last, null, "an old-style event without the message is read the old way");
+});
+
 test("messages normalize from either API version", function () {
   assert.strictEqual(bot.normMsg({ id: "m", is_sender: 1, text: "hi", timestamp: "t" }).fromUs, true);
   assert.strictEqual(bot.normMsg({ id: "m", from_me: false, body: "yo" }).text, "yo");
