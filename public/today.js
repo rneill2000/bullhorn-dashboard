@@ -39,6 +39,7 @@
       apiFetch("agent/job-news").catch(function () { return { news: [] }; }),
       apiFetch("resumes").catch(function () { return { resumes: [] }; }),
       apiFetch("free-soon").catch(function () { return { people: [] }; }),
+      apiFetch("network-signups").catch(function () { return { signups: [] }; }),
     ]);
     S.data = {
       replies: (r[0].board && r[0].board.needs_you) || [],
@@ -56,6 +57,7 @@
       news: r[10].news || [],
       resumes: (r[11].resumes || []).filter(function (x) { return Date.now() - new Date(x.at) < 3 * 864e5; }).slice(0, 6),
       free: (r[12].people || []).slice(0, 8),
+      joined: (r[13].signups || []).filter(function (x) { return x.state !== "added"; }).slice(0, 10),
     };
     S.data.replies.forEach(function (t) { if (!S.drafts[t.id]) draft(t.id); });
   }
@@ -94,7 +96,7 @@
     var m = document.getElementById("main"); if (!m || window.tab !== "home") return;
     var d = S.data;
     if (!d) { m.innerHTML = '<div class="td-done">Loading…</div>'; return; }
-    var n = d.tasks.length + d.calls.length + d.replies.filter(function (t) { return !(S.drafts[t.id] && S.drafts[t.id].sent); }).length + d.lists.length + d.asks.length + d.ready.length + d.same.length + d.news.length;
+    var n = d.tasks.length + d.calls.length + d.replies.filter(function (t) { return !(S.drafts[t.id] && S.drafts[t.id].sent); }).length + d.lists.length + d.asks.length + d.ready.length + d.same.length + d.news.length + d.joined.length;
     var h = '<div class="td-head">' + (n ? n + (n === 1 ? " thing needs you" : " things need you") : "You're clear") + '</div>';
     h += '<div class="td-sub">' + (d.working.length ? "Bella is working on " + d.working.length + (d.working.length === 1 ? " task" : " tasks") + "." : "Tell Bella what to work on below.") + '</div>';
     if (d.busy.length) {
@@ -129,6 +131,19 @@
     d.notes.forEach(function (x) {
       h += '<div class="td-card"><div class="td-k">Screen notes · from CoRecruit</div><div class="td-name">' + e(x.name || x.email || "") + '</div><div class="td-quote" style="white-space:pre-wrap">' + e(String(x.text || "").slice(0, 700)) + '</div>' + (x.url ? '<div class="td-meta"><a href="' + e(x.url) + '" target="_blank" rel="noopener">Open the call ↗</a></div>' : "") + '</div>';
     });
+    if (d.joined.length) {
+      h += '<div class="td-sec">New from the network page</div>';
+      d.joined.forEach(function (x) {
+        var free = x.free_kind === "now" ? "Free now" : x.free_kind === "date" && x.free_date ? "Free " + new Date(String(x.free_date).slice(0, 10) + "T12:00:00Z").toLocaleDateString("en-US", { timeZone: "UTC", month: "long", day: "numeric", year: "numeric" }) : "Keeping options open";
+        var li = /^https:\/\/www\.linkedin\.com\/in\//.test(x.linkedin || "") ? ' · <a href="' + e(x.linkedin) + '" target="_blank" rel="noopener" style="color:#176087;font-weight:600">LinkedIn ↗</a>' : "";
+        h += '<div class="td-card"><div class="td-k">Joined the network' + (x.came_from ? " · from " + e(x.came_from) : "") + '</div><div class="td-name">' + e(x.first_name + " " + x.last_name) + '</div>' +
+          '<div class="td-meta">' + e([x.role, x.certified ? "Certified: " + x.certified : "", free].filter(Boolean).join(" · ")) + '</div>' +
+          '<div class="td-meta"><b>' + e((x.apps || []).concat(x.other ? [x.other] : []).join(", ")) + '</b></div>' +
+          '<div class="td-meta">' + e([x.email, x.phone].filter(Boolean).join(" · ")) + li + (x.resume_name ? ' · <a href="/api/network-signups/' + Number(x.id) + '/file" style="color:#176087;font-weight:600">Resume</a>' : "") + '</div>' +
+          (x.warn ? '<div class="td-flag no">' + e(x.warn) + '</div>' : "") + (x.why ? '<div class="td-flag">' + e(x.why) + '</div>' : "") +
+          (x.state === "held" ? "" : '<div class="td-btns"><button class="go" onclick="TD.joinAdd(' + Number(x.id) + ',this)">Add to Bullhorn</button><button onclick="TD.joinJunk(' + Number(x.id) + ')">Not real</button></div>') + '</div>';
+      });
+    }
     if (d.resumes.length) {
       h += '<div class="td-sec">Resumes that came in</div>';
       d.resumes.forEach(function (x) {
@@ -240,6 +255,14 @@
         .catch(function (err) { b.disabled = false; b.textContent = "Tell Bella"; if (window.showToast) showToast(err.message, "error"); });
     },
     dropNews: function (id) { apiFetch("agent/job-news/" + id + "/ignored", { method: "POST", body: {} }).then(function () { S.data.news = S.data.news.filter(function (n) { return n.id !== id; }); paint(); }); },
+    joinAdd: function (id, btn) {
+      btn.disabled = true; btn.textContent = "Adding…";
+      apiFetch("network-signups/" + id + "/add", { method: "POST", body: {} }).then(function (r) {
+        if (window.showToast) showToast(r.asked ? "Same name in Bullhorn: answer the question below, then tap Add again" : r.held ? "They're a client contact in Bullhorn" : "Added to Bullhorn");
+        return load().then(paint);
+      }).catch(function (err) { btn.disabled = false; btn.textContent = "Add to Bullhorn"; if (window.showToast) showToast(err.message, "error"); });
+    },
+    joinJunk: function (id) { apiFetch("network-signups/" + id + "/junk", { method: "POST", body: {} }).then(function () { S.data.joined = S.data.joined.filter(function (x) { return x.id !== id; }); paint(); }).catch(function (err) { if (window.showToast) showToast(err.message, "error"); }); },
     same: function (b, id) {
       var k = b.getAttribute("data-k"); b.disabled = true;
       apiFetch("bullhorn-log/answer", { method: "POST", body: { key: k, id: id } }).then(function () { S.data.same = S.data.same.filter(function (q) { return q.key !== k; }); paint(); })

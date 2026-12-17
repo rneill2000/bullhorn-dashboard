@@ -191,6 +191,28 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     await bl3.run({ limit: 50 }); assert.equal(w3.filter(w => w[2] && w[2].dateAvailable).length, 1, "written once their job-list entry points at the record");
     await q("DELETE FROM reply_desk_threads"); await q("DELETE FROM sourcing_candidates"); await q("DELETE FROM candidates WHERE id BETWEEN 9001 AND 9005");
 
+    // K102 the network page: held for Rachel, added once, with the note, free date and resume on the right record.
+    const nj = require("./network-join"), nw = [], njRoutes = {}, njApp = { get: (p, f) => { njRoutes["GET " + p] = f; }, post: (p, f) => { njRoutes["POST " + p] = f; } };
+    let njPerson = { id: 7001, type: "Candidate" };
+    const net = nj.register(njApp, { db, person: async (p) => { nw.push(["person", p]); return njPerson; }, read: async () => ({ data: { id: 7001, email: "old@x.co", phone: "", mobile: "" } }), write: async (p, b, m) => { nw.push([m, p, b]); return { changedEntityId: 1 }; }, upload: async (id, buf, name) => { nw.push(["upload", id, name, buf.length]); } });
+    const njHit = (r, o) => new Promise(done => { const res = { code: 200, status(c) { this.code = c; return this; }, set() { return this; }, type() { return this; }, send(v) { done({ code: this.code, sent: v }); }, json(v) { done(Object.assign({ code: this.code }, v)); } }; njRoutes[r](Object.assign({ body: {}, params: {}, get: () => "9.9.9.9" }, o), res); });
+    const form = (o) => Object.assign({ firstName: "Jordan", lastName: "Rivera", email: "jordan@email.com", phone: "608-555-0100", apps: ["Resolute HB"], certified: "Yes", role: "Analyst", free: "date", freeDate: new Date(Date.now() + 60 * 864e5).toISOString().slice(0, 10), started: Date.now() - 60000, from: "reddit<script>" }, o);
+    assert.equal((await njHit("POST /api/join", { body: form({ resume: { name: "cv.pdf", data: Buffer.concat([Buffer.from("%PDF-1.7\n"), Buffer.alloc(300, 1)]).toString("base64") } }) })).ok, true);
+    assert.equal((await njHit("POST /api/join", { body: form({ apps: ["Resolute HB", "Cadence"] }) })).ok, true, "sent again");
+    assert.equal((await njHit("POST /api/join", { body: form({ website: "x", email: "bot@x.co" }) })).ok, true); assert.equal((await njHit("POST /api/join", { body: form({ email: "bad" }) })).code, 400);
+    let listed = (await njHit("GET /api/network-signups")).signups;
+    assert.deepEqual(listed.map(x => [x.email, x.apps.join("+"), x.resume_name, x.came_from, x.state]), [["jordan@email.com", "Resolute HB+Cadence", "Jordan Rivera Resume.pdf", "redditscript", "new"]], "one row for one person, the robot's isn't kept, and the resume survives the second send");
+    assert.equal(nw.length, 0, "nothing reaches Bullhorn until Rachel taps");
+    const added = await njHit("POST /api/network-signups/:id/add", { params: { id: listed[0].id } }); assert.deepEqual([added.ok, added.candidateId], [true, 7001]);
+    const noteW = nw.find(w => w[1] === "entity/Note")[2], candW = nw.find(w => w[1] === "entity/Candidate/7001")[2];
+    assert.match(noteW.comments, /Joined our network from the web page[\s\S]*Resolute HB, Cadence[\s\S]*Certified:<\/b> Yes/); assert.equal(noteW.personReference.id, 7001);
+    assert.deepEqual(Object.keys(candW).sort(), ["dateAvailable", "mobile", "phone"], "their email was already on file, so it isn't overwritten"); assert.deepEqual(nw.find(w => w[0] === "upload").slice(0, 3), ["upload", 7001, "Jordan Rivera Resume.pdf"]);
+    const n4 = nw.length; assert.equal((await njHit("POST /api/network-signups/:id/add", { params: { id: listed[0].id } })).code, 409); assert.equal(nw.length, n4, "added once");
+    njPerson = null; await njHit("POST /api/join", { body: form({ email: "sam@x.co", firstName: "Sam", lastName: "Twin" }) }); listed = (await njHit("GET /api/network-signups")).signups.filter(x => x.state !== "added");
+    assert.equal((await njHit("POST /api/network-signups/:id/add", { params: { id: listed[0].id } })).asked, true, "same name in Bullhorn: asked, not guessed");
+    assert.equal((await njHit("POST /api/network-signups/:id/junk", { params: { id: listed[0].id } })).ok, true); assert.equal((await db.getOne("SELECT state, phone, resume FROM network_signups WHERE email='sam@x.co'")).state, "junk");
+    void net;
+
     // K93 a resume, from arriving to the recruiter's inbox.
     await q("DELETE FROM sourcing_candidates"); await q("DELETE FROM reply_desk_threads"); await q("DELETE FROM submissions");
     await q("INSERT INTO corporate_users (id,name,email) VALUES (5326,'Jennifer Hemming','jennifer@anuraconnect.com'),(50,'Outside Person','x@elsewhere.com')");

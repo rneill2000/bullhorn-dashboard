@@ -78,7 +78,9 @@ async function extractPdfText(buf) {
 
 const app = express();
 app.use(cors());
-app.use(express.json());
+// The network page may carry a resume (network-join.js); everything else keeps the small default.
+const jsonSmall = express.json(), jsonJoin = express.json({ limit: "8mb" });
+app.use(function (req, res, next) { return (req.path === "/api/join" && req.method === "POST" ? jsonJoin : jsonSmall)(req, res, next); });
 app.use(function (req, res, next) {
   const tok = parseCookies(req).bh_session;
   function enter(user) { reqContext.run({ user: user || null }, next); }
@@ -275,7 +277,8 @@ app.get("/auth/logout", async (req, res) => {
  * Everything requires a signed-in Bullhorn user except: the login flow, the candidate
  * submission portal (links are signed), inbound webhooks (token in URL), a bare health
  * check, and non-HTML static assets. Pages redirect to /login; API calls get a 401. */
-const PUBLIC_EXACT = new Set(["/login", "/health", "/portal", "/api/portal/config", "/api/portal/submit", "/favicon.ico"]);
+// /join and /api/join are the network page an ad sends consultants to (network-join.js): a form in, nothing out.
+const PUBLIC_EXACT = new Set(["/login", "/health", "/portal", "/api/portal/config", "/api/portal/submit", "/favicon.ico", "/join", "/api/join"]);
 // /card/ and /card-edit/ are the Anura Connect Card: unguessable token links for clients and candidates (card.js).
 // /h/ is a health system page (card.js): one client, unguessable token.
 // /demo/b/ is a Card demo link (card-demo.js): made-up candidates, unguessable token, expires. Plain /demo is team-only.
@@ -335,6 +338,9 @@ const bullhornLog = require("./bullhorn-log").register(app, { db: db,
   read: function (path, params) { return bhFetch(path, Object.assign({}, params)); },
   write: function (path, body, method) { return bhWriteAsService(path, body, method); },
   free: function (msgs, now) { return require("./availability").read(msgs, now); } });
+require("./network-join").register(app, { db: db, person: bullhornLog.forPerson,
+  read: function (path, params) { return bhFetch(path, Object.assign({}, params)); }, write: function (path, body, method) { return bhWriteAsService(path, body, method); },
+  upload: async function (id, buf, name) { await require("./bh-file").attach(await authenticate(), "Candidate", id, buf, { name: name, type: "Resume" }); } });
 require("./resumes").register(app, { db: db, ask: require("./resumes").ask, person: bullhornLog.forPerson, mailbox: "rachel@anuraconnect.com",
   account: function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; },
   client: require("./unipile").create({ base: function () { return (process.env.UNIPILE_BASE || "https://api.unipile.com/v2").replace(/\/+$/, ""); }, account: function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; }, key: function () { return process.env.UNIPILE_API_KEY; } }),
