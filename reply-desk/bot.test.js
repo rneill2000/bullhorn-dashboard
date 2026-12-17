@@ -168,3 +168,13 @@ test("K85 good but not free now: ask for a resume for the pipeline, never from t
   assert.match(p, /not free now -> [^\n]*send over a resume so we can add them to our pipeline/);
   assert.match(p, /Never ask a credentialed trainer[^\n]*said no to contracting altogether/); assert.ok(p.includes("resume_ask"));
 });
+
+test("K96 when a conversation can't be opened, their newest message is added to what we hold, once", function () {
+  const held = [{ fromUs: true, text: "Hi Dana, does anyone in your network come to mind?", when: "2026-12-16T15:00:00Z" }];
+  const last = { fromUs: false, text: "I might be interested myself. ", when: "2026-12-17T12:00:00Z" };
+  const all = bot.withLatest(held, last);
+  assert.deepStrictEqual(all.map(function (m) { return m.fromUs; }), [true, false]);
+  assert.strictEqual(bot.withLatest(all, { fromUs: false, text: "I might be interested myself.", when: "2026-12-17T12:00:05Z" }).length, 2, "the same message isn't added twice");
+  assert.strictEqual(bot.withLatest(all, { fromUs: false, text: "I might be interested myself.", when: "2026-12-18T12:00:00Z" }).length, 3, "the same words a day later are a new message");
+  assert.strictEqual(bot.withLatest([], last).length, 1); assert.strictEqual(bot.withLatest(held, { text: "" }).length, 1);
+});

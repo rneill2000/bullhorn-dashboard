@@ -9,6 +9,9 @@
 //   - reads can be answered from a copy up to an hour old. opts.maxAge (seconds) says how old is OK; 0 means ask LinkedIn now.
 //     https://developer.unipile.com/v2.0/docs/caching
 //   - profile reads go through pacer(), under the per-minute limit and at uneven gaps.
+//   - each kind of call has its own counter, so one being used up says nothing about the others. After a 429 that kind
+//     of call is held here, without asking Unipile, and tried again every 15 minutes: the limit is a setting in Unipile
+//     (Configuration > Rate limits) and Rachel may have raised it since.
 
 const SEAT_COOLDOWN_MS = 5 * 60 * 1000; // never fight a person over the seat in a loop
 
@@ -28,6 +31,35 @@ async function alone(fn) {
   finally { visit = null; end(); }
 }
 
+const RECHECK_MS = 15 * 60 * 1000;
+const held = new Map(); // kind of call -> { until, tryAt }
+const KINDS = [
+  [/^POST chats\/:id\/messages\/send$/, "sending replies"], [/^POST inboxes\/:id\/chats\/send$/, "sending new messages"],
+  [/^GET chats\/:id\/messages/, "reading conversations"], [/^GET chats\/:id/, "opening conversations"], [/^GET inboxes/, "checking the inboxes"],
+  [/^GET (users|linkedin\/recruiter\/profiles)\/:id$/, "profile lookups"], [/search/, "searches"],
+];
+/** Which counter a call falls under: the method and the path with the ids taken out. */
+function routeOf(path, method) {
+  const parts = String(path).split("?")[0].split("/").filter(Boolean);
+  if (/^acc_/.test(parts[0] || "")) parts.shift();
+  const out = parts.map(function (x, i) { const before = parts[i - 1]; return x !== "send" && /^(users|chats|inboxes|profiles|attachments|messages)$/.test(before) ? ":id" : x; });
+  return String(method || "GET").toUpperCase() + " " + out.join("/");
+}
+function kindOf(route) { const k = KINDS.find(function (x) { return x[0].test(route); }); return k ? k[1] : "some LinkedIn requests"; }
+/** What's held right now, in plain words, for the dashboard. */
+function limits(at) {
+  at = at == null ? Date.now() : at;
+  const by = {};
+  held.forEach(function (h, route) { if (h.until > at) by[kindOf(route)] = Math.max(by[kindOf(route)] || 0, h.until); });
+  return Object.keys(by).map(function (k) { return { what: k, until: new Date(by[k]).toISOString() }; });
+}
+function limitsText(at) {
+  at = at == null ? Date.now() : at;
+  return limits(at).map(function (l) {
+    return "LinkedIn's daily limit for " + l.what + " is used up until about " + new Date(l.until).toLocaleString("en-US", { timeZone: "America/Chicago", hour: "numeric", minute: "2-digit" }) + " Central";
+  }).join(". ");
+}
+
 function create(o) {
   const doFetch = o.fetch || function (u, i) { return fetch(u, i); };
   const base = o.base, account = o.account, key = o.key;
@@ -35,10 +67,16 @@ function create(o) {
   let lastTake = null;
 
   async function raw(path, init, maxAge, binary) {
+    const route = routeOf(path, init && init.method), h = held.get(route);
+    if (h && now() < h.until && now() < h.tryAt) { // still used up, as far as we know: don't ask again yet
+      const e = new Error("Unipile " + route + " 429 held"); e.status = 429; e.rateLimited = true; e.held = true; e.kind = kindOf(route);
+      e.retryAfterSec = Math.ceil((h.until - now()) / 1000); throw e;
+    }
     const age = maxAge === undefined ? {} : { "cache-control": maxAge > 0 ? "max-age=" + maxAge : "no-cache" };
     const r = await doFetch(base() + path, Object.assign({}, init, {
       headers: Object.assign({ "X-API-KEY": key(), Authorization: "Bearer " + key(), accept: "application/json", "content-type": "application/json" }, age, (init && init.headers) || {}),
     }));
+    if (r.status !== 429) held.delete(route);
     if (binary && r.ok) {
       const buf = Buffer.from(await r.arrayBuffer());
       if (!/json/i.test((r.headers && r.headers.get && r.headers.get("content-type")) || "")) return buf;
@@ -53,6 +91,7 @@ function create(o) {
     err.sessionConflict = r.status === 409 && /session_conflict/.test(text);
     const after = err.rateLimited && r.headers && r.headers.get ? Number(r.headers.get("retry-after")) : NaN;
     if (after > 0) err.retryAfterSec = after;
+    if (err.rateLimited) { err.kind = kindOf(route); held.set(route, { until: now() + (after > 0 ? after * 1000 : 3600000), tryAt: now() + RECHECK_MS }); }
     throw err;
   }
 
@@ -98,9 +137,9 @@ function explain(e) {
   if (!e) return "";
   if (e.wrongAccount) return "checking the team's Recruiter first";
   if (e.sessionConflict) return "your Recruiter seat is open somewhere else";
-  if (e.rateLimited) return "today's LinkedIn request limit is used up" + (e.retryAfterSec ? "; try again in about " + Math.max(1, Math.round(e.retryAfterSec / 3600)) + " hr" : "");
+  if (e.rateLimited) return "today's LinkedIn " + (e.kind ? "limit for " + e.kind : "request limit") + " is used up" + (e.retryAfterSec ? "; try again in about " + Math.max(1, Math.round(e.retryAfterSec / 3600)) + " hr" : "");
   if (e.status === 401) return "LinkedIn is disconnected in Unipile";
   return String(e.message || e).slice(0, 120);
 }
 
-module.exports = { alone: alone, strand: function (on) { stranded = !!on; }, guardSends: function (fn) { guard = fn; }, create: create, pacer: pacer, explain: explain };
+module.exports = { alone: alone, strand: function (on) { stranded = !!on; }, guardSends: function (fn) { guard = fn; }, create: create, pacer: pacer, explain: explain, routeOf: routeOf, limits: limits, limitsText: limitsText, RECHECK_MS: RECHECK_MS, forget: function () { held.clear(); } };

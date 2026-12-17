@@ -4,14 +4,14 @@ const assert = require("node:assert/strict");
 const s = require("./message-sender");
 
 function setup(rows, call) {
-  const calls = [], saved = [];
+  const calls = [], saved = [], clock = { t: 1e12 };
   const find = (id) => rows.find(r => r.id === id);
   const db = { ready: true,
     getSourcingForJob: async () => rows, getSourcingOverlapContext: async () => ({}),
-    getOne: async (q) => { if (/bella_people/.test(q)) return { li_id: "AEMAsaved" }; const n = rows.find(r => r.msgStatus === "queued"); if (!n) return null; n.msgStatus = "sending"; return { id: n.id, job_id: 1 }; },
+    getOne: async (q, v) => { if (/bella_people/.test(q)) return { li_id: "AEMAsaved" }; const n = rows.find(r => r.msgStatus === "queued" && !(v && v[0] && r.liDegree === 1)); if (!n) return null; n.msgStatus = "sending"; return { id: n.id, job_id: 1 }; },
     query: async (q, v) => { if (/^ALTER/.test(q)) return {}; const r = find(v[0]); if (/msg_status='sent'/.test(q)) { r.msgStatus = "sent"; saved.push(v); } else if (r && r.msgStatus === v[1]) { r.msgStatus = v[2]; r.note = v[3]; } return { rowCount: 1 }; } };
-  const m = s.register(null, { db, noTimer: true, pause: () => 0, account: () => "acc", client: { call: async (p, i, o) => { calls.push([p, i && i.body && JSON.parse(i.body), o]); return call ? call(p) : /\/users\//.test(p) ? { id: "ACoAclassic" } : { chat_id: "c1" }; } } });
-  return { m, calls, saved };
+  const m = s.register(null, { db, noTimer: true, now: () => clock.t, pause: () => 0, account: () => "acc", client: { call: async (p, i, o) => { calls.push([p, i && i.body && JSON.parse(i.body), o]); return call ? call(p) : /\/users\//.test(p) ? { id: "ACoAclassic" } : { chat_id: "c1" }; } } });
+  return { m, calls, saved, clock };
 }
 const P = (o) => Object.assign({ id: 1, firstName: "Ann", reviewStatus: "approved", msgStatus: "queued", msgDraft: "Hi Ann", msgSubject: "PM", overlapStatus: "clear", publicLinkedinUrl: "https://www.linkedin.com/in/ann" }, o);
 
@@ -44,4 +44,16 @@ test("K76 nothing goes to a client, someone already on the job, an unapproved pe
     const rows = [P(o)], t = setup(rows); assert.equal(await t.m.tick(), "stopped"); assert.equal(t.calls.length, 0); assert.equal(rows[0].msgStatus, "failed"); assert.ok(rows[0].note);
   }
   const rows = [P({ publicLinkedinUrl: "", liDegree: 1 })], t = setup(rows); assert.equal(await t.m.tick(), "failed"); assert.match(rows[0].note, /No LinkedIn link/);
+});
+
+test("K96 when profile lookups are used up, connections wait and InMails keep going; it looks again in 15 minutes", async () => {
+  const limit = Object.assign(new Error("429"), { status: 429, rateLimited: true, retryAfterSec: 7 * 3600 });
+  let open = false;
+  const rows = [P({ liDegree: 1 }), P({ id: 2, liDegree: 2 }), P({ id: 3, liDegree: 1 })], t = setup(rows, (p) => { if (/\/users\//.test(p)) { if (!open) throw limit; return { id: "ACoAclassic" }; } return { chat_id: "c1" }; });
+  assert.equal(await t.m.tick(), "waiting"); assert.equal(rows[0].msgStatus, "queued");
+  assert.equal(await t.m.tick(), "sent"); assert.deepEqual(rows.map(r => r.msgStatus), ["queued", "sent", "queued"]);
+  assert.equal(await t.m.tick(), null); assert.equal(t.calls.filter(c => /\/users\//.test(c[0])).length, 1, "the second connection isn't even looked up");
+  open = true; t.clock.t += 16 * 60000; // Rachel raised the limit: no seven-hour wait
+  assert.equal(await t.m.tick(), "sent"); assert.equal(await t.m.tick(), "sent"); assert.deepEqual(rows.map(r => r.msgStatus), ["sent", "sent", "sent"]);
+  assert.equal(s.outcome(limit).wait, 15 * 60000);
 });

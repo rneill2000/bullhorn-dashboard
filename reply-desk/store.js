@@ -151,4 +151,10 @@ async function threadMessages(db, id) {
   return r.rows;
 }
 
-module.exports = { ensureSchema, addOurs, upsertThread, listBoard, setClosed, threadMessages, matchPerson, lastChecked };
+/** Everything we hold of one conversation, oldest first, by LinkedIn's id for it. Costs no LinkedIn read. */
+async function transcript(db, threadId) {
+  const r = await db.query(`SELECT m.sender, m.sent_at, m.text FROM reply_desk_messages m JOIN reply_desk_threads t ON t.id = m.thread_pk WHERE t.thread_id=$1 ORDER BY m.sent_at NULLS FIRST, m.id`, [threadId]);
+  return r.rows;
+}
+
+module.exports = { transcript, ensureSchema, addOurs, upsertThread, listBoard, setClosed, threadMessages, matchPerson, lastChecked };
