@@ -1,10 +1,11 @@
 "use strict";
 // Goes and looks at Rachel's LinkedIn inboxes instead of only waiting to be told about a new message.
-// Every 20 minutes from 7am to 9pm Central, and right away when Grok or the dashboard asks (at most every 2 minutes).
+// Every 20 minutes from 8am to 6pm Central, hourly from 7am and until 9pm, and right away when Grok or the dashboard asks (at most every 2 minutes).
+// Every look asks LinkedIn itself, never a saved copy, and that route allows 100 calls a day: this schedule uses 68.
 // One list call per inbox: a conversation is opened only when its last message is new to us and theirs.
 
 const INBOXES = ["RECRUITER_PRIMARY", "CLASSIC_PRIMARY"];
-const EVERY = 20 * 60000, MIN_GAP = 2 * 60000, FIRST_LOOK = 36 * 3600000;
+const EVERY = 20 * 60000, QUIET = 60 * 60000, MIN_GAP = 2 * 60000, FIRST_LOOK = 36 * 3600000;
 
 /** deps: { list(inbox) -> chats, norm(message), seen: {get(id), set(id, stamp)}, ours(chat, msg), theirs(chat) -> bool, saveTime(iso), now? } */
 function create(deps) {
@@ -49,7 +50,7 @@ function create(deps) {
   }
   function due() {
     const h = Number(new Date(now()).toLocaleString("en-US", { timeZone: "America/Chicago", hour: "numeric", hourCycle: "h23" }));
-    return h >= 7 && h < 21 && now() - last >= EVERY;
+    return h >= 7 && h < 21 && now() - last >= (h >= 8 && h < 18 ? EVERY : QUIET);
   }
   return { run: run, due: due, problem: function () { return problem; } };
 }

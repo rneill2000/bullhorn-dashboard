@@ -44,3 +44,11 @@ test("K59 profile reads wait their turn, and one failure doesn't jam the line", 
   assert.deepEqual(waits, [6500, 6500]);
   assert.deepEqual(done, [1, 3]);
 });
+
+test("K84 a caller can refuse a saved copy", async () => {
+  const seen = []; const c = unipile.create({ base: () => "", account: () => "acc", key: () => "k", fetch: async (u, i) => { seen.push(i.headers["cache-control"]); return res(200, "{}"); } });
+  await c.call("/a"); await c.call("/a", undefined, { maxAge: 0 }); await c.call("/a", undefined, { maxAge: 30 });
+  assert.deepEqual(seen, [undefined, "no-cache", "max-age=30"]);
+  const bot = require("node:fs").readFileSync(require("node:path").join(__dirname, "reply-desk/bot.js"), "utf8");
+  assert.match(bot, /perPage\(inbox\), undefined, 0\)\); \},/, "the inbox look asks fresh");
+});

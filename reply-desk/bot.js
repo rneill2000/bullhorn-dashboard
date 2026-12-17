@@ -224,7 +224,7 @@ const UNI_ACC = function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9
 function uniOn() { return !!process.env.UNIPILE_API_KEY; }
 const unipileApi = require("../unipile");
 const uniClient = unipileApi.create({ base: UNI_BASE, account: UNI_ACC, key: function () { return process.env.UNIPILE_API_KEY; } });
-const uni = function (path, init) { return uniClient.call(path, init); };
+const uni = function (path, init, maxAge) { return uniClient.call(path, init, { maxAge: maxAge }); };
 const perPage = function (inbox) { return /^CLASSIC/.test(inbox) ? 20 : 50; }; // the personal inbox refuses bigger pages
 const blocked = function (e) { return !!(e && (e.rateLimited || e.status === 401)); }; // trying again right away only makes it worse
 function items(j) { return (j && (j.items || j.data || j.messages || j.chats)) || (Array.isArray(j) ? j : []); }
@@ -234,7 +234,7 @@ function normMsg(m) {
   return { id: m.id || m.message_id || m.provider_id, fromUs: fromUs, text: m.text || m.body || m.content || "", when: m.timestamp || m.created_at || m.date };
 }
 async function chatMessages(chatId) {
-  const list = items(await uni("/" + UNI_ACC() + "/chats/" + encodeURIComponent(chatId) + "/messages?limit=30")).map(normMsg);
+  const list = items(await uni("/" + UNI_ACC() + "/chats/" + encodeURIComponent(chatId) + "/messages?limit=30", undefined, 30)).map(normMsg);
   list.sort(function (a, b) { return new Date(a.when || 0) - new Date(b.when || 0); }); // oldest first
   return list;
 }
@@ -537,7 +537,7 @@ module.exports = function registerReplyBot(app, deps) {
   }
 
   pull.current = pull.create({
-    list: async function (inbox) { await ready(); return items(await uni("/" + UNI_ACC() + "/inboxes/" + inbox + "/chats?limit=" + perPage(inbox))); },
+    list: async function (inbox) { await ready(); return items(await uni("/" + UNI_ACC() + "/inboxes/" + inbox + "/chats?limit=" + perPage(inbox), undefined, 0)); },
     norm: normMsg, explain: unipileApi.explain,
     seen: { get: async function (id) { const r = await db.getOne("SELECT stamp FROM reply_desk_seen WHERE chat_id=$1", [id]); return r && r.stamp; },
       set: function (id, s) { return db.query("INSERT INTO reply_desk_seen (chat_id, stamp) VALUES ($1,$2) ON CONFLICT (chat_id) DO UPDATE SET stamp=EXCLUDED.stamp", [id, s]); } },
