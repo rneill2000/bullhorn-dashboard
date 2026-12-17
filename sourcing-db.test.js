@@ -129,6 +129,15 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     assert.deepEqual((await bl2.freeSoon()).map(x => [x.candidateId, x.date, x.said, x.jobId]), [[eveId, soon, "I'm not available until next month", 328]]);
     await q("DELETE FROM sourcing_candidates"); await q("UPDATE jobs SET title=title");
 
+    // K97 an Urgent job that is Accepting Candidates starts by itself however old it is; closed, covered, on hold or only hot does not.
+    const longAgo = Date.now() - 40 * 864e5, urgent = require("./auto-start")({ get() {} }, { db, noTimer: true });
+    await q("DELETE FROM sourcing_requests"); await q("DELETE FROM sourcing_candidates");
+    await q("INSERT INTO jobs (id,title,status,type,is_open,date_added) VALUES (711,'Old urgent architect','Accepting Candidates',1,true,$1),(712,'Urgent but covered','Covered',1,true,$1),(713,'Urgent but closed','Closed',1,false,$1),(714,'Hot one','Accepting Candidates',2,true,$1),(715,'Urgent on hold','On Hold',1,true,$1),(716,'Second urgent','Accepting Candidates',1,true,$2)", [longAgo, longAgo + 864e5]);
+    assert.equal(await urgent.tick(), 711); assert.equal(await urgent.tick(), null, "one at a time");
+    await q("UPDATE sourcing_requests SET status='done', finished_at=NOW()"); assert.equal(await urgent.tick(), 716); await q("UPDATE sourcing_requests SET status='done', finished_at=NOW()"); assert.equal(await urgent.tick(), null);
+    assert.deepEqual((await db.getAll("SELECT job_id FROM sourcing_requests ORDER BY job_id")).map(r => r.job_id), [711, 716]);
+    await q("DELETE FROM sourcing_requests"); await q("DELETE FROM jobs WHERE id BETWEEN 711 AND 716");
+
     // K91 keeps looking for urgent and hot jobs, and stops when they're covered.
     const starter = require("./auto-start"), auto = starter({ get() {} }, { db, noTimer: true }), noon = Date.parse("2026-12-17T18:00:00Z");
     await q("DELETE FROM sourcing_requests"); await q("DELETE FROM sourcing_candidates");

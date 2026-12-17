@@ -12,6 +12,16 @@
 
 const SEAT_COOLDOWN_MS = 5 * 60 * 1000; // never fight a person over the seat in a loop
 
+// Looking someone up (/users/...) is one counter for the whole account: searches reading profiles, and the lookup a
+// message to a 1st-degree connection needs. On Dec 17, 2026 searches used all of it overnight and nine approved messages
+// for an urgent job sat for 12 hours. So searches (opts.low) stop early and leave the rest of the day's lookups for sending.
+const LOOKUPS_A_DAY = Number(process.env.LI_LOOKUPS_DAY) || 100, KEPT_FOR_SENDING = Number(process.env.LI_LOOKUPS_KEPT) || 30;
+const isLookup = function (path) { return /^\/[^/]+\/users\//.test(path.split("?")[0]); };
+const dayOf = function (t) { return new Date(t).toLocaleDateString("en-CA", { timeZone: "America/Chicago" }); };
+let lookups = { day: "", n: 0 };
+function lookupsToday(t) { const d = dayOf(t); if (lookups.day !== d) lookups = { day: d, n: 0 }; return lookups; }
+function saving() { const e = new Error("Saving the rest of today's LinkedIn lookups for sending messages"); e.rateLimited = true; e.saving = true; return e; }
+
 // Rachel's login has two Recruiter accounts: hers (Carex) and the team's (Anura). Only one is active at a time, for every
 // call at once. So while the team check is in the team's account, everything else waits; and if we can't get back, nothing
 // touches Recruiter until we do. A message must never go out from the wrong account.
@@ -60,11 +70,15 @@ function create(o) {
     const pass = opts && opts.pass;
     while (visit && visit.pass !== pass) await visit.done;
     if (stranded && !pass && isRecruiter(path)) throw wrongAccount();
+    const look = isLookup(path) && !(init && init.method && init.method !== "GET") ? lookupsToday(now()) : null;
+    if (look && opts && opts.low && look.n >= LOOKUPS_A_DAY - KEPT_FOR_SENDING) throw saving();
     inFlight += pass ? 0 : 1;
     try {
       if (!pass && guard && isRecruiter(path) && isSend(path) && await guard()) throw wrongAccount();
+      if (look) look.n++;
       return await attempt(path, init, opts);
-    } finally { if (!pass && --inFlight === 0) idle.splice(0).forEach(function (r) { r(); }); }
+    } catch (e) { if (look && e.rateLimited) look.n = Math.max(look.n, LOOKUPS_A_DAY); throw e; } // LinkedIn says we're out: believe it for the rest of the day
+     finally { if (!pass && --inFlight === 0) idle.splice(0).forEach(function (r) { r(); }); }
   }
   async function attempt(path, init, opts) {
     try { return await raw(path, init, opts && opts.maxAge, opts && opts.binary); }
@@ -98,9 +112,10 @@ function explain(e) {
   if (!e) return "";
   if (e.wrongAccount) return "checking the team's Recruiter first";
   if (e.sessionConflict) return "your Recruiter seat is open somewhere else";
+  if (e.saving) return "the rest of today's LinkedIn profile reads are kept for sending messages";
   if (e.rateLimited) return "today's LinkedIn request limit is used up" + (e.retryAfterSec ? "; try again in about " + Math.max(1, Math.round(e.retryAfterSec / 3600)) + " hr" : "");
   if (e.status === 401) return "LinkedIn is disconnected in Unipile";
   return String(e.message || e).slice(0, 120);
 }
 
-module.exports = { alone: alone, strand: function (on) { stranded = !!on; }, guardSends: function (fn) { guard = fn; }, create: create, pacer: pacer, explain: explain };
+module.exports = { lookups: function (t) { const l = lookupsToday(t || Date.now()); return { used: l.n, aDay: LOOKUPS_A_DAY, kept: KEPT_FOR_SENDING }; }, resetLookups: function () { lookups = { day: "", n: 0 }; }, alone: alone, strand: function (on) { stranded = !!on; }, guardSends: function (fn) { guard = fn; }, create: create, pacer: pacer, explain: explain };

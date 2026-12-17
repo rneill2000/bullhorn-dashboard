@@ -38,7 +38,7 @@ function outcome(e) {
 function register(app, deps) {
   const db = deps.db, client = deps.client, acc = deps.account;
   const pause = deps.pause || function () { return 20000 + Math.random() * 25000; };
-  let busy = false, nextAt = 0, waiting = null, ready = null;
+  let busy = false, nextAt = 0, waiting = null, ready = null, lookupAt = 0, lookupWhy = "";
   const ensure = function () { return ready || (ready = db.query("ALTER TABLE sourcing_candidates ADD COLUMN IF NOT EXISTS msg_chat_id TEXT").catch(function (e) { ready = null; throw e; })); };
   const set = function (id, from, to, note) { return db.query("UPDATE sourcing_candidates SET msg_status=$3, msg_note=$4, updated_at=NOW() WHERE id=$1 AND msg_status=$2", [id, from, to, note || ""]); };
 
@@ -54,7 +54,7 @@ function register(app, deps) {
       if (!s) return { fail: "No LinkedIn link on file. Open their record to call or email." };
       let person;
       try { person = await client.call("/" + acc() + "/users/" + encodeURIComponent(s) + "?variant=linkedin_classic"); }
-      catch (e) { const x = outcome(e); return x.wait ? x : { fail: "Couldn't find them on LinkedIn." }; } // only a lookup: nothing was sent
+      catch (e) { const x = outcome(e); return x.wait ? Object.assign(x, { lookup: true }) : { fail: "Couldn't find them on LinkedIn." }; } // only a lookup: nothing was sent
       if (!person || !person.id) return { fail: "Couldn't find them on LinkedIn." };
       return send("CLASSIC_PRIMARY", { users_ids: person.id, text: text });
     }
@@ -74,12 +74,15 @@ function register(app, deps) {
     busy = true;
     try {
       await ensure();
-      const next = await db.getOne("UPDATE sourcing_candidates SET msg_status='sending', updated_at=NOW() WHERE id = (SELECT id FROM sourcing_candidates WHERE msg_status='queued' ORDER BY updated_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, job_id");
-      if (!next) { waiting = null; return null; }
+      // A message to a connection needs a lookup first. When lookups have run out, InMails still go: they don't need one.
+      const held = Date.now() < lookupAt;
+      const next = await db.getOne("UPDATE sourcing_candidates SET msg_status='sending', updated_at=NOW() WHERE id = (SELECT id FROM sourcing_candidates WHERE msg_status='queued'" + (held ? " AND li_degree IS DISTINCT FROM 1" : "") + " ORDER BY updated_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, job_id");
+      if (!next) { waiting = held ? { until: new Date(lookupAt).toISOString(), why: lookupWhy, only: "connections" } : null; return null; }
       const hit = (await inJob(next.job_id)).find(function (x) { return x.c.id === next.id; });
       const stop = hit ? stopReason(hit.c, hit.o) : "Not found.";
       if (stop) { await set(next.id, "sending", "failed", stop); return "stopped"; }
       const r = await deliver(hit.c);
+      if (r.wait && r.lookup) { lookupAt = Date.now() + r.wait; lookupWhy = r.why; waiting = { until: new Date(lookupAt).toISOString(), why: r.why, only: "connections" }; await set(next.id, "sending", "queued", ""); return "waiting"; }
       if (r.wait) { nextAt = Date.now() + r.wait; waiting = { until: new Date(nextAt).toISOString(), why: r.why }; await set(next.id, "sending", "queued", ""); return "waiting"; }
       if (r.fail) await set(next.id, "sending", "failed", r.fail);
       else await db.query("UPDATE sourcing_candidates SET msg_status='sent', msg_note='', msg_sent_at=NOW(), msg_chat_id=$2, stage=CASE WHEN stage='identified' THEN 'reached_out' ELSE stage END, updated_at=NOW() WHERE id=$1", [next.id, r.chatId]);

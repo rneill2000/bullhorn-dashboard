@@ -52,3 +52,18 @@ test("K84 a caller can refuse a saved copy", async () => {
   const bot = require("node:fs").readFileSync(require("node:path").join(__dirname, "reply-desk/bot.js"), "utf8");
   assert.match(bot, /perPage\(inbox\), undefined, 0\)\); \},/, "the inbox look asks fresh");
 });
+
+test("K96 searches stop reading profiles early so messages can still be sent; a real limit is believed for the day", async () => {
+  unipile.resetLookups();
+  const ok = () => res(200, "{}"), s = setup(Array.from({ length: 200 }, ok));
+  for (let i = 0; i < 70; i++) await s.c.call("/acc_1/users/p" + i, undefined, { low: true });
+  await assert.rejects(s.c.call("/acc_1/users/p70", undefined, { low: true }), e => e.rateLimited && e.saving && /kept for sending/.test(unipile.explain(e)));
+  assert.equal(s.calls.length, 70, "the 71st search read never reaches LinkedIn");
+  await s.c.call("/acc_1/users/ann?variant=linkedin_classic"); assert.equal(s.calls.length, 71, "a lookup for a message still goes");
+  await s.c.call("/acc_1/linkedin/recruiter/search/people", { method: "POST", body: "{}" }, { low: true }); assert.equal(s.calls.length, 72, "searching isn't a lookup");
+  s.tick(36 * 3600000); await s.c.call("/acc_1/users/p71", undefined, { low: true }); assert.equal(unipile.lookups(36 * 3600000).used, 1, "a new day starts from zero");
+  unipile.resetLookups();
+  const l = setup([res(429, "{}"), ok()]);
+  await assert.rejects(l.c.call("/acc_1/users/a")); await assert.rejects(l.c.call("/acc_1/users/b", undefined, { low: true }), e => e.saving); assert.equal(l.calls.length, 1);
+  unipile.resetLookups();
+});

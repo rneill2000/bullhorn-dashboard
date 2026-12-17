@@ -32,7 +32,8 @@ const STALE_MS = 90 * 864e5; // a remembered profile older than this is read aga
 const KEEP = 25;           // people put in front of Rachel per run
 
 const client = unipile.create({ base: UNI, account: ACC, key: function () { return process.env.UNIPILE_API_KEY; } });
-const uni = function (path, init) { return client.call(path, init, { takeSeat: true }); };
+// low: a search reading profiles gives way to sending messages (unipile.js).
+const uni = function (path, init) { return client.call(path, init, { takeSeat: true, low: true }); };
 // All jobs share one line for profile reads: Unipile allows 10 a minute on that route.
 const paced = unipile.pacer(6500, 3000);
 const pacedSearch = unipile.pacer(6500, 2000);
