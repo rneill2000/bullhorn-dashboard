@@ -2,6 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const { score, sameApp, pmEvidence } = require("./a-score");
+const a = require("./a-score");
 const HB = { app: "Resolute HB" };
 
 test("ex-Epic implementation, HB certified, consulting, current = A", function () {
@@ -49,4 +50,45 @@ test("K62 PM evidence: titles, current roles and PMP count; account and case man
 });
 test("K62 analyst roles are scored as before", function () {
   assert.strictEqual(score({ roleType: "analyst", certifications: ["Resolute HB"], currentType: "health_system_fte", lastHandsOnBuild: "current", stints: { avgMonths: 60 } }, { role: "analyst", app: "Resolute HB" }).band, "B");
+});
+
+test("a certification without build in the job's app is a maybe to ask, never an A", function () {
+  const job = { app: "MyChart", apps: ["MyChart", "Cadence"], role: "analyst" };
+  const epic = { epicAlumni: true, epicRole: "implementation", currentType: "consultant_w2", certifications: ["MyChart", "Willow"], stints: { avgMonths: 20 } };
+  // Ex-Epic, consults, MyChart certified, but their work is Willow: everything that used to make an A.
+  const certOnly = a.score(Object.assign({ mainApp: "Willow", buildYears: { Willow: 6 } }, epic), job);
+  assert.equal(certOnly.band, "B");
+  assert.ok(certOnly.score <= 69);
+  assert.match(certOnly.why, /no MyChart build on record, so ask/);
+  assert.match(certOnly.ask, /hands-on MyChart build/);
+  // Same person whose main app is MyChart: an A, and ahead of everyone else.
+  const main = a.score(Object.assign({ mainApp: "Epic MyChart", buildYears: { MyChart: 6 } }, epic), job);
+  assert.equal(main.band, "A");
+  assert.match(main.why, /MyChart is their main app/);
+  assert.equal(main.ask, null);
+  // Built in it, though deepest elsewhere: counts, a little less.
+  const some = a.score(Object.assign({ mainApp: "Willow", buildYears: { Willow: 6, MyChart: 2 } }, epic), job);
+  assert.match(some.why, /has built in MyChart/);
+  assert.ok(main.score >= some.score && some.score > certOnly.score);
+  // Main app is another one the job accepts: not capped, but she asks.
+  const alt = a.score(Object.assign({ mainApp: "Cadence", buildYears: { Cadence: 6 } }, epic), job);
+  assert.match(alt.ask, /MyChart build/);
+  assert.ok(main.score > alt.score);
+});
+
+test("a LinkedIn read's build date only counts for the app it was read for", function () {
+  const job = { app: "MyChart", role: "analyst" };
+  const f = { certifications: ["MyChart"], mainApp: "", lastHandsOnBuild: "current", epicAlumni: true, epicRole: "application", currentType: "consultant_w2" };
+  assert.equal(a.handsOn(Object.assign({ forApp: "MyChart" }, f), job), "some");
+  assert.equal(a.handsOn(f, job), "some");
+  assert.equal(a.handsOn(Object.assign({ forApp: "Resolute HB" }, f), job), "none");
+  assert.equal(a.handsOn(Object.assign({ forApp: "?" }, f), job), "none");
+  assert.equal(a.score(Object.assign({ forApp: "Resolute HB" }, f), job).band, "B");
+  assert.doesNotMatch(a.score(Object.assign({ forApp: "Resolute HB" }, f), job).why, /hands-on now/);
+});
+
+test("project manager jobs are not held to build", function () {
+  const sc = a.score({ certifications: ["Resolute HB"], mainApp: "Cadence", roleType: "pm", title: "Epic Project Manager", epicAlumni: true, epicRole: "implementation", currentType: "consultant_w2" }, { app: "Resolute HB", role: "pm" });
+  assert.equal(sc.ask, null);
+  assert.equal(sc.band, "A");
 });

@@ -33,6 +33,22 @@ function jobApps(job) {
 }
 function fitsJob(app, job) { return jobApps(job).some(function (a) { return sameApp(app, a); }); }
 
+/**
+ * Have they built in the job's app, or do they only hold its certification? (Epic's own staff are often certified in apps they never worked in.)
+ * "main" = it is the app they are deepest in; "some" = build there on record; "alt" = their main app is another one the job accepts; "none".
+ */
+function handsOn(f, job) {
+  const app = job && job.app;
+  if (!app) return null;
+  f = f || {};
+  if (sameApp(f.mainApp, app)) return "main";
+  const by = f.buildYears || {};
+  if (Object.keys(by).some(function (k) { return sameApp(k, app) && Number(by[k]) > 0; })) return "some";
+  // A LinkedIn read says when they last built in the app it was read for. Read for another job's app, it says nothing here.
+  if (!f.buildYears && f.lastHandsOnBuild && (!f.forApp || sameApp(f.forApp, app))) return "some";
+  return fitsJob(f.mainApp, job) ? "alt" : "none";
+}
+
 const isPmJob = function (job) { return /\bpm\b|program|project/i.test((job && job.role) || ""); };
 const PM_TITLE = /\b(project|program|portfolio|implementation)\s+(project\s+)?(manager|director|lead)\b|\bPMO\b|\bPM\b(?!\s*&)/i;
 /** "yes" = has run projects as the job; "some" = led teams, or ran Epic installs (Epic's implementation staff are project managers); "no". */
@@ -64,12 +80,22 @@ function score(f, job) {
     else { s += 15; why.push("ex-Epic" + (f.epicRole ? " (" + f.epicRole + ")" : "")); }
   }
   const appCert = job.app && (f.certifications || []).some(function (c) { return fitsJob(c, job); });
-  if (appCert) { s += 25; why.push((f.certifications || []).find(function (c) { return fitsJob(c, job); }) + " certified"); }
+  // An analyst is hired to build. The certification alone never makes an A: ask what they built.
+  const built = pmJob ? null : handsOn(f, job);
+  let ask = null;
+  if (appCert && built === "none") {
+    s += 10; why.push((f.certifications || []).find(function (c) { return fitsJob(c, job); }) + " certified, but no " + job.app + " build on record, so ask");
+    ask = "How much hands-on " + job.app + " build have you done, and where?";
+  }
+  else if (appCert) { s += 25; why.push((f.certifications || []).find(function (c) { return fitsJob(c, job); }) + " certified"); }
   else if (job.app && fitsJob(f.mainApp, job)) { s += 12; why.push(f.mainApp + " main app"); }
+  if (built === "main") { s += 15; why.push(job.app + " is their main app"); }
+  else if (built === "some") { s += 8; why.push("has built in " + job.app); }
+  else if (built === "alt" && appCert) { why.push("main app is " + f.mainApp); ask = "How much of your work has been " + job.app + " build?"; }
   const consults = /consultant|independent|firm/.test(f.currentType || "") || (f.competitorFirms || []).length > 0 || f.roleType === "consultant";
   if (consults) { s += 15; why.push("consults"); }
   else if (f.epicAlumni && monthsSince(f.epicLeftDate) != null && monthsSince(f.epicLeftDate) <= 18) { s += 15; why.push("fresh out of Epic"); }
-  const age = monthsSince(f.lastHandsOnBuild);
+  const age = f.forApp && job.app && !sameApp(f.forApp, job.app) ? null : monthsSince(f.lastHandsOnBuild);
   if (age != null && age <= 24) { s += 15; why.push("hands-on " + (age < 2 ? "now" : Math.round(age) + " mo ago")); }
   else if (age != null && pm !== "yes") { s -= 15; why.push("last hands-on " + Math.round(age / 12) + "+ yrs ago"); }
   const st = f.stints || {};
@@ -82,9 +108,10 @@ function score(f, job) {
     if (typeof f.goLives === "number" && f.goLives >= 3) { s += 5; why.push(f.goLives + " go-lives"); }
   }
 
+  if (ask && built === "none") s = Math.min(s, 69); // certified without build on record: a maybe until they say what they built
   if (pm === "some") s = Math.min(s, 69); // never "looks like an A" for a PM role without PM work on record
   s = Math.max(0, Math.min(100, s));
-  return { score: s, band: s >= 70 ? "A" : s >= 45 ? "B" : "C", why: why.join(", ") };
+  return { score: s, band: s >= 70 ? "A" : s >= 45 ? "B" : "C", why: why.join(", "), ask: ask };
 }
 
-module.exports = { score: score, sameApp: sameApp, fitsJob: fitsJob, pmEvidence: pmEvidence, monthsSince: monthsSince };
+module.exports = { score: score, handsOn: handsOn, sameApp: sameApp, fitsJob: fitsJob, pmEvidence: pmEvidence, monthsSince: monthsSince };

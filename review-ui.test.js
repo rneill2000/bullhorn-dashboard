@@ -109,3 +109,13 @@ test("K103 Email instead shows only for someone in Bullhorn whose message failed
   const f = (o) => RV.canEmail(Object.assign({ msgStatus: "failed", candidateId: 9, msgNote: "No LinkedIn link on file. Open their record to call or email." }, o));
   assert.deepEqual([f({}), f({ candidateId: null }), f({ msgNote: "LinkedIn wouldn't send this one." }), f({ msgNote: "Email to a@b.co is waiting for your OK on Today." }), f({ msgStatus: "sent" })], [true, false, false, false, false]);
 });
+
+test("K105 the job sheet shows what Bella took from the job, and says where it came from", () => {
+  const out = RV.bellaRead({ mustHave: ["MyChart certified", "MyChart build is their main work <b>"], keyPoints: ["System-guided scheduling project"], notesRead: 3 });
+  assert.match(out, /Must-haves Bella is holding people to[\s\S]*MyChart certified[\s\S]*What matters on this job[\s\S]*System-guided scheduling/);
+  assert.match(out, /description and 3 team notes/); assert.match(out, /Tell Bella/);
+  assert.doesNotMatch(out, /<b>/);
+  assert.match(RV.bellaRead({ mustHave: ["x"], notesRead: 0 }), /No team notes are filed/);
+  assert.match(RV.bellaRead({ mustHave: ["x"], notesRead: null }), /couldn't read the team's notes/);
+  assert.match(RV.bellaRead(null), /hasn't read this job yet/);
+});

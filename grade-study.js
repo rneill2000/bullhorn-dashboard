@@ -32,7 +32,7 @@ async function extract(c) {
     const months = p.date_begin && p.date_end ? Math.round((Number(p.date_end) - Number(p.date_begin)) / (30.4 * 864e5)) : null;
     return (p.client_name || "?") + " " + (p.job_title || "") + (months ? " (" + months + " mo)" : "") + " [" + (p.status || "") + "]";
   }).join("; ");
-  const user = "OUR GRADE: " + c.grade + "\nHEADLINE: " + (c.occupation || "") + (c.company_name ? " @ " + c.company_name : "") +
+  const user = "OUR GRADE: " + (c.grade || "not graded yet") + "\nHEADLINE: " + (c.occupation || "") + (c.company_name ? " @ " + c.company_name : "") +
     "\nAVAILABLE: " + (c.date_available ? new Date(Number(c.date_available)).toISOString().slice(0, 10) : "unknown") +
     "\nHISTORY WITH US: " + hist + "\nOUR NOTES (newest first):\n" + (notes || "(none)") + "\nRESUME:\n" + (resume || "(no resume text)");
   let lastErr = null, usage = { input_tokens: 0, output_tokens: 0 };
@@ -54,6 +54,18 @@ async function extract(c) {
   throw new Error(lastErr || "no answer");
 }
 
+/** Each person with what the read needs: resume, our newest notes, submissions and placements. */
+async function loadPeople(db, ids) {
+  const cands = await db.getAll("SELECT id, first_name, last_name, occupation, company_name, custom_text6 AS grade, description, date_available FROM candidates WHERE id = ANY($1)", [ids]);
+  const notes = await db.getAll("SELECT person_id, action, comments_text FROM notes WHERE person_id = ANY($1) AND COALESCE(is_deleted,false) = false ORDER BY date_added DESC", [ids]);
+  const subs = await db.getAll("SELECT candidate_id, COUNT(*)::int n FROM submissions WHERE candidate_id = ANY($1) GROUP BY 1", [ids]);
+  const pls = await db.getAll("SELECT candidate_id, client_name, job_title, status, date_begin, date_end FROM placements WHERE candidate_id = ANY($1)", [ids]);
+  const by = function (rows, k) { const m = {}; rows.forEach(function (r) { (m[r[k]] = m[r[k]] || []).push(r); }); return m; };
+  const nB = by(notes, "person_id"), pB = by(pls, "candidate_id"), sB = {};
+  subs.forEach(function (s) { sB[s.candidate_id] = s.n; });
+  return cands.map(function (c) { return Object.assign(c, { notes: (nB[c.id] || []).slice(0, 12), placements: pB[c.id] || [], subs: sB[c.id] || 0 }); });
+}
+
 module.exports = function registerGradeStudy(app, deps) {
   const db = deps.db;
   let running = false, progress = { done: 0, total: 0, failed: 0, inTok: 0, outTok: 0, startedAt: null, lastError: null };
@@ -64,16 +76,7 @@ module.exports = function registerGradeStudy(app, deps) {
       input_tokens INTEGER, output_tokens INTEGER, error TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`);
   }
 
-  async function load(ids) {
-    const cands = await db.getAll("SELECT id, first_name, last_name, occupation, company_name, custom_text6 AS grade, description, date_available FROM candidates WHERE id = ANY($1)", [ids]);
-    const notes = await db.getAll("SELECT person_id, action, comments_text FROM notes WHERE person_id = ANY($1) AND COALESCE(is_deleted,false) = false ORDER BY date_added DESC", [ids]);
-    const subs = await db.getAll("SELECT candidate_id, COUNT(*)::int n FROM submissions WHERE candidate_id = ANY($1) GROUP BY 1", [ids]);
-    const pls = await db.getAll("SELECT candidate_id, client_name, job_title, status, date_begin, date_end FROM placements WHERE candidate_id = ANY($1)", [ids]);
-    const by = function (rows, k) { const m = {}; rows.forEach(function (r) { (m[r[k]] = m[r[k]] || []).push(r); }); return m; };
-    const nB = by(notes, "person_id"), pB = by(pls, "candidate_id"), sB = {};
-    subs.forEach(function (s) { sB[s.candidate_id] = s.n; });
-    return cands.map(function (c) { return Object.assign(c, { notes: (nB[c.id] || []).slice(0, 12), placements: pB[c.id] || [], subs: sB[c.id] || 0 }); });
-  }
+  const load = function (ids) { return loadPeople(db, ids); };
 
   async function run(contrast) {
     running = true;
@@ -165,3 +168,5 @@ module.exports = function registerGradeStudy(app, deps) {
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
 };
+module.exports.extract = extract;
+module.exports.loadPeople = loadPeople;
