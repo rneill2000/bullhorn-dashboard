@@ -151,6 +151,15 @@
       .replace(/[ \t]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
   }
   /** The full job description, one tap away while reviewing. Says so when the public posting is different. */
+  /** What Bella took from the job: her must-haves and key points, so a miss is easy to spot and fix. */
+  function bellaRead() {
+    var r = S.read;
+    if (!r || (!(r.mustHave || []).length && !(r.keyPoints || []).length)) return '<p class="rv-hint">Bella hasn\'t read this job yet. She reads it when she next searches.</p>';
+    var list = function (t, l) { return (l || []).length ? '<h3 class="rv-lh">' + t + "</h3><ul class=\"rv-read\">" + l.map(function (x) { return "<li>" + h(x) + "</li>"; }).join("") + "</ul>" : ""; };
+    var src = r.notesRead == null ? "She couldn't read the team's notes on this job, only the description." : r.notesRead === 0 ? "From the description. No team notes are filed on this job in Bullhorn." : "From the description and " + r.notesRead + " team note" + (r.notesRead === 1 ? "" : "s") + " on this job.";
+    return list("Must-haves Bella is holding people to", r.mustHave) + list("What matters on this job", r.keyPoints) +
+      '<p class="rv-hint">' + h(src) + ' <button class="rv-btn small" onclick="RV.sheet(\'tell\')">Something missing or wrong? Tell Bella</button></p>';
+  }
   function jobDescription(j) {
     var inside = plain(j.description), pub = plain(j.publicDescription);
     if (!inside && !pub) return "";
@@ -227,7 +236,7 @@
   function sheetHtml(p, j) {
     if (!S.sheet) return "";
     var T = { tell: "What should Bella change?", job: "Job description", msg: "The message they get", all: "Everyone on this list", send: "Read before sending" };
-    var body = S.sheet === "tell" ? tellBella() : S.sheet === "msg" ? jobMessage() : S.sheet === "all" ? everyone(p) : S.sheet === "send" ? outbox(p.ready) : '<div class="rv-jdtext">' + (jobDescription(j) || "No description on file.") + "</div>";
+    var body = S.sheet === "tell" ? tellBella() : S.sheet === "msg" ? jobMessage() : S.sheet === "all" ? everyone(p) : S.sheet === "send" ? outbox(p.ready) : bellaRead() + '<div class="rv-jdtext">' + (jobDescription(j) || "No description on file.") + "</div>";
     return '<div class="rv-shade" onclick="if(event.target===this)RV.sheet(null)"><section class="rv-sheet" role="dialog" aria-modal="true" aria-label="' + T[S.sheet] + '"><header><h2>' + T[S.sheet] + '</h2><button class="rv-btn small" onclick="RV.sheet(null)">Close</button></header><div class="rv-body" id="rv-body">' + body + "</div></section></div>";
   }
 
@@ -267,9 +276,10 @@
   /** While Bella searches: show the step she's on, then bring new people in without a refresh. */
   function follow() {
     var job = S.jobId; clearTimeout(S.timer);
-    return Promise.all([apiFetch("sourcing-requests", { jobId: job }), apiFetch("sourcing-engine/progress").catch(function () { return { jobs: [] }; })]).then(function (r) {
+    return Promise.all([apiFetch("sourcing-requests", { jobId: job }), apiFetch("sourcing-engine/progress").catch(function () { return { jobs: [] }; }), apiFetch("sourcing/" + job + "/read").catch(function () { return {}; })]).then(function (r) {
       if (S.jobId !== job) return;
       var was = working(), mine = (r[1].jobs || []).find(function (b) { return b.jobId === job && b.status === "running"; }), pr = mine && mine.progress;
+      S.read = (r[2] && r[2].read) || null;
       S.req = r[0].data || []; S.step = pr ? pr.step + (pr.total ? " · " + pr.done + " of " + pr.total : "") : "";
       if (working()) S.timer = setTimeout(function () { if (S.jobId === job && S.el && S.el.isConnected) follow(); }, 8000);
       if (was && !working()) return refresh();
@@ -353,7 +363,7 @@
       .catch(function (e) { if (typeof showToast === "function") showToast("Couldn't load the message: " + e.message, "error"); });
   }
   function reset(el, jobId) {
-    if (S.jobId !== jobId) { S.last = null; S.open = {}; S.msgOpen = false; S.msg = null; S.req = null; S.step = ""; S.next = null; S.telling = false; S.sheet = null; S.waiting = null; S.sendTap = false; clearTimeout(S.timer); clearTimeout(S.sendTimer); }
+    if (S.jobId !== jobId) { S.last = null; S.open = {}; S.msgOpen = false; S.msg = null; S.req = null; S.read = null; S.step = ""; S.next = null; S.telling = false; S.sheet = null; S.waiting = null; S.sendTap = false; clearTimeout(S.timer); clearTimeout(S.sendTimer); }
     S.el = el; S.jobId = jobId;
   }
   /** Save a decision. The screen moves on right away and comes back if the save fails. */
@@ -517,6 +527,7 @@
     // Small list of jobs waiting on review, for home screens.
     summary: function () { return apiFetch("sourcing-review").then(function (r) { return r.data || []; }); },
   };
+  RV.bellaRead = function (r) { var was = S.read; S.read = r; try { return bellaRead(); } finally { S.read = was; } };
   window.RV = RV;
 
   var css = ".rv{max-width:760px;margin:0 auto;padding:12px 0 24px;font-size:15px;color:#0f172a}" +
@@ -568,7 +579,7 @@
     ".rv-out{padding:14px 0;border-top:1px solid #eef1f5}.rv-out:first-child{border-top:0;padding-top:4px}.rv-how{margin:10px 0 6px;font-size:13px;font-weight:600;color:#475569}.rv-out .rv-btn.small{margin-top:8px}.rv-sendnow{position:sticky;bottom:8px;margin-top:12px}" +
     ".rv-about{margin:10px 0;padding:10px 12px;border-radius:10px;background:#f1f5f9;font-size:14px;line-height:1.45;color:#334155}.rv-about>b{color:#0f172a;font-size:15px}.rv-about p{margin:8px 0}.rv-about .rv-jobs{margin:8px 0 0}" +
     ".rv-f3{display:flex;flex-direction:column;gap:1px;margin-top:4px;font-size:12px;line-height:1.4;color:#64748b}.rv-f3 .known{color:#166534;font-weight:600}.rv-f3 .warn{color:#92400e;font-weight:600}" +
-    ".rv-hint{font-size:14px;color:#64748b;line-height:1.45;margin:8px 0}.rv-lh{font-size:15px;margin:20px 0 4px}.rv-lh:first-child{margin-top:0}.rv-lh span{color:#64748b}.rv-body .rv-row{padding:10px 0}.rv-jdtext .rv-jd{margin:0;border:0}.rv-jdtext .rv-jd summary{display:none}.rv-jdtext .rv-jd>div{max-height:none;padding:0;font-size:16px}" +
+    ".rv-hint{font-size:14px;color:#64748b;line-height:1.45;margin:8px 0}.rv-lh{font-size:15px;margin:20px 0 4px}.rv-read{margin:4px 0 8px;padding-left:20px;font-size:15px;line-height:1.5;color:#0f172a}.rv-read li{margin:3px 0}.rv-lh:first-child{margin-top:0}.rv-lh span{color:#64748b}.rv-body .rv-row{padding:10px 0}.rv-jdtext .rv-jd{margin:0;border:0}.rv-jdtext .rv-jd summary{display:none}.rv-jdtext .rv-jd>div{max-height:none;padding:0;font-size:16px}" +
     ".rv-skel{height:64px;margin:12px;border-radius:14px;background:#e8eef3;animation:rvsk 1.1s ease-in-out infinite alternate}.rv-skel.big{height:380px}@keyframes rvsk{to{opacity:.5}}@media(prefers-reduced-motion:reduce){.rv-skel{animation:none}}" +
     ".rv-bh{margin-top:8px;font-size:15px;color:#475569}.rv-bh.in{color:#15803d}.rv-bh a{color:#176087;font-weight:600;margin-left:8px;display:inline-block;padding:6px 0}" +
     ".rv-empty{padding:28px 16px;text-align:center;color:#64748b}";

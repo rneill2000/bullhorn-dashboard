@@ -67,3 +67,34 @@ test("K78 names come from LinkedIn, and nobody reaches the list without one", ()
   assert.match(engine.flatten({ display_name: "Karla Ingersoll", headline: "PM" }), /Karla Ingersoll/);
   assert.equal(engine.pickRemembered([{ li_id: "1", fetched_at: "2026-12-10", facts: { who: {}, facts: { mainApp: "HB", certifications: ["HB"] } } }], { app: "HB" }, [], new Set()).length, 0);
 });
+
+test("the rest of Bullhorn: only people certified in the job's own app are read", function () {
+  const job = { app: "MyChart", apps: ["MyChart", "Cadence"] };
+  assert.equal(engine.ungradedFit({ custom_text1: "Cadence, Epic MyChart", custom_text2: "" }, job), true);
+  assert.equal(engine.ungradedFit({ custom_text1: "Cadence", custom_text2: "MyChart" }, job), true);
+  assert.equal(engine.ungradedFit({ custom_text1: "Cadence, Prelude", custom_text2: null }, job), false);
+  assert.equal(engine.ungradedFit({ custom_text1: null, custom_text2: null }, job), false);
+});
+
+test("a remembered profile read for another job's app can't vouch for build in this one", function () {
+  const row = function (facts) { return { li_id: "9", fetched_at: new Date().toISOString(), facts: { who: { firstName: "Ann", lastName: "Lee" }, facts: facts } }; };
+  const base = { certifications: ["MyChart"], mainApp: "Willow", lastHandsOnBuild: "current", epicAlumni: true, epicRole: "implementation", currentType: "consultant_w2" };
+  const job = { app: "MyChart", role: "analyst" };
+  const old = engine.pickRemembered([row(base)], job, [], new Set())[0];
+  assert.equal(old.band, "B");
+  assert.match(old.facts.ask[0], /hands-on MyChart build/);
+  const fresh = engine.pickRemembered([row(Object.assign({ forApp: "MyChart" }, base))], job, [], new Set())[0];
+  assert.equal(fresh.band, "A");
+});
+
+test("K105 Bella reads the job's fields and every team note on the opportunity, not only the description", function () {
+  const txt = engine.jobText({ id: 9, title: "MyChart Analyst", client_name: "Overlake", description: "<p>Build</p>", public_description: "Build", custom_text1: "MyChart", years_required: 3, on_site: "Remote", num_openings: 0,
+    notes: [{ action: "Client Call", comments_text: "Amy wants <b>Pacific hours</b>", date_added: Date.UTC(2026, 11, 17, 18), commenting_person_name: "Peter" }, { action: "Email", comments_text: "x".repeat(2000) }] }, "MyChart must be primary");
+  assert.match(txt, /RACHEL'S MUST-HAVES: MyChart must be primary/);
+  assert.match(txt, /JOB FIELDS:\nRequired Epic certifications: MyChart\nMinimum years: 3\nOnsite or remote: Remote/);
+  assert.doesNotMatch(txt, /Openings|Start:/); // empty fields are left out
+  assert.match(txt, /WHAT OUR TEAM WROTE[\s\S]*- 2026-12-17, Client Call, Peter: Amy wants Pacific hours/);
+  assert.ok(txt.indexOf("x".repeat(701)) < 0); // one long note can't crowd out the rest
+  assert.doesNotMatch(txt, /PUBLIC POSTING/); // same as the description
+  assert.doesNotMatch(engine.jobText({ id: 9, title: "T", description: "d" }), /WHAT OUR TEAM WROTE|JOB FIELDS/);
+});

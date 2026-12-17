@@ -22,6 +22,12 @@ const roleNotes = require("./role-notes");
 const peopleDb = require("./people-db");
 const profileBudget = require("./profile-budget");
 const dnc = require("./do-not-contact");
+const gradeStudy = require("./grade-study");
+
+/** r: a Bullhorn row with its certification fields. True when one of the certifications listed is the job's own app. */
+function ungradedFit(r, job) {
+  return String((r.custom_text1 || "") + "," + (r.custom_text2 || "")).split(/[,;\n]+/).some(function (c) { return aScore.sameApp(c.trim(), job.app); });
+}
 
 const MODEL = process.env.SOURCING_MODEL || "claude-sonnet-5-5";
 const UNI = function () { return (process.env.UNIPILE_BASE || "https://api.unipile.com/v2").replace(/\/+$/, ""); };
@@ -31,6 +37,8 @@ const MAX_HITS = 400;      // blurbs skimmed per job; these don't count as profi
 const MAX_AGAIN = 4;       // search calls for a repeat look: LinkedIn allows about 100 a day for everything
 const ENOUGH = 20;         // stop opening profiles once this many good people are found
 const STALE_MS = 90 * 864e5; // a remembered profile older than this is read again before she suggests them
+const POOL = 20;           // Bullhorn people kept per run, best first
+const MAX_UNGRADED = 30;   // ungraded Bullhorn people read per run (resume and notes); each is read once, then remembered
 const KEEP = 25;           // people put in front of Rachel per run
 
 const client = unipile.create({ base: UNI, account: ACC, key: function () { return process.env.UNIPILE_API_KEY; } });
@@ -54,19 +62,27 @@ async function claude(system, user, maxTokens) {
 }
 const strip = function (s) { return String(s || "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim(); };
 
-const JOB_SYS = "You read an Epic healthcare IT job for a senior Epic recruiter. The title and the internal notes win when the public posting disagrees with them (postings get copied from other jobs). Rachel's must-haves win over everything. Return ONLY JSON: {\"app\":\"the one Epic application this role needs, e.g. Resolute HB\",\"apps\":[\"every Epic application the notes say would fit, e.g. Resolute HB, Resolute PB, Cadence, Prelude, HIM for a revenue cycle PM; just the one when only one fits\"],\"role\":\"analyst|pm|architect|lead|other\",\"titles\":[\"4-6 job titles people who do this job have on LinkedIn, plain titles with no booleans, e.g. Epic Project Manager, Program Manager, Implementation Manager\"],\"searches\":[\"4-5 different LinkedIn Recruiter boolean keyword searches, broad to narrow, each covering people the others miss: other names for the app, each app that fits, other titles for the role, consulting firms. Short, e.g. 'Epic AND (\\\"Resolute HB\\\" OR \\\"Hospital Billing\\\") AND (analyst OR consultant)'. For a pm role every search must include (\\\"project manager\\\" OR \\\"program manager\\\")\"],\"mustHave\":[\"short list\"],\"facts\":\"2-3 lines a recruiter can say to a candidate: work, remote/onsite, start, length. Ignore rate.\"}";
+const JOB_SYS = "You read an Epic healthcare IT job for a senior Epic recruiter: the job's fields, the internal description, every note our team wrote about the opportunity, and the public posting. Read all of it; a must-have is often only in a note. A note about one candidate (a submission, a why-me, client feedback on a person) tells you what the client wants or turned down, not what the job is. The title and the internal notes win when the public posting disagrees with them (postings get copied from other jobs). Rachel's must-haves win over everything. Return ONLY JSON: {\"app\":\"the one Epic application this role needs, e.g. Resolute HB\",\"apps\":[\"every Epic application the notes say would fit, e.g. Resolute HB, Resolute PB, Cadence, Prelude, HIM for a revenue cycle PM; just the one when only one fits\"],\"role\":\"analyst|pm|architect|lead|other\",\"titles\":[\"4-6 job titles people who do this job have on LinkedIn, plain titles with no booleans, e.g. Epic Project Manager, Program Manager, Implementation Manager\"],\"searches\":[\"4-5 different LinkedIn Recruiter boolean keyword searches, broad to narrow, each covering people the others miss: other names for the app, each app that fits, other titles for the role, consulting firms, and one for the build work itself (the app with build OR configuration OR implementation). Short, e.g. 'Epic AND (\\\"Resolute HB\\\" OR \\\"Hospital Billing\\\") AND (analyst OR consultant)'. For a pm role every search must include (\\\"project manager\\\" OR \\\"program manager\\\")\"],\"mustHave\":[\"every requirement a candidate can't be presented without, each in a few plain words: certifications, the hands-on work, years, time zone or onsite days, start date, tax status. Only what the job says; never invent one\"],\"keyPoints\":[\"3-6 things that make this job this job: the project, the specific work, who they work with, what the client turned down or asked for in the notes\"],\"facts\":\"2-3 lines a recruiter can say to a candidate: work, remote/onsite, start, length. Ignore rate.\"}";
 const PERSON_SYS = [
   "You read one LinkedIn profile for Anura Connect, an Epic consulting firm, and extract facts only from the text. Never guess; use null when unknown.",
+  "A certification is not build: Epic's own staff are often certified in applications they never worked in. mainApp is the application their work history shows them building in most, not the first certification listed.",
   "'Credentialed' (e.g. 'Credentialed in Resolute HB') is a TRAINER credential, not certification. Trainer, ATE, go-live support and super user are not analyst roles. Epic alumni = Epic Systems was their employer.",
-  "Return ONLY JSON: {\"firstName\":\"\",\"lastName\":\"\",\"title\":\"current title\",\"company\":\"current employer\",\"location\":\"\",\"mainApp\":\"\",\"certifications\":[\"Epic certs only\"],\"credentialed\":bool,\"trainerHistory\":bool,\"roleType\":\"analyst|consultant|lead|pm|program_manager|architect|trainer|ate_go_live|support|non_epic|other\",\"epicAlumni\":bool,\"epicRole\":\"implementation|application|technical_services|qa|trainer|other|null\",\"epicLeftDate\":\"YYYY-MM or null\",\"currentType\":\"health_system_fte|consultant_w2|independent_1099|firm_fte|epic|other|unknown\",\"competitorFirms\":[],\"lastHandsOnBuild\":\"YYYY-MM or 'current' for the JOB's app\",\"stints\":{\"count\":n,\"avgMonths\":n,\"under6mo\":n},\"currentRoles\":[{\"title\":\"\",\"company\":\"\",\"employmentType\":\"\"}],\"summary\":\"one line a recruiter would say about them\",\"concerns\":[\"...\"],\"ask\":[\"1-2 questions for a screen\"]}",
+  "Return ONLY JSON: {\"firstName\":\"\",\"lastName\":\"\",\"title\":\"current title\",\"company\":\"current employer\",\"location\":\"\",\"mainApp\":\"\",\"certifications\":[\"Epic certs only\"],\"credentialed\":bool,\"trainerHistory\":bool,\"roleType\":\"analyst|consultant|lead|pm|program_manager|architect|trainer|ate_go_live|support|non_epic|other\",\"epicAlumni\":bool,\"epicRole\":\"implementation|application|technical_services|qa|trainer|other|null\",\"epicLeftDate\":\"YYYY-MM or null\",\"currentType\":\"health_system_fte|consultant_w2|independent_1099|firm_fte|epic|other|unknown\",\"competitorFirms\":[],\"lastHandsOnBuild\":\"YYYY-MM or 'current': the last time the profile shows them building or configuring the JOB's app itself; null when it only shows the certification or work in other apps\",\"stints\":{\"count\":n,\"avgMonths\":n,\"under6mo\":n},\"currentRoles\":[{\"title\":\"\",\"company\":\"\",\"employmentType\":\"\"}],\"summary\":\"one line a recruiter would say about them\",\"concerns\":[\"...\"],\"ask\":[\"1-2 questions for a screen\"]}",
 ].join("\n");
 
-/** Everything we know about a job, most trusted first. */
+/** Everything we know about a job, most trusted first. j.notes: what the team wrote about the opportunity in Bullhorn, newest first. */
 function jobText(j, mustHaves) {
   const inside = strip(j.description).slice(0, 5000), pub = strip(j.public_description).slice(0, 3000);
+  const day = function (ms) { const d = ms ? new Date(Number(ms)) : null; return d && !isNaN(d) ? d.toISOString().slice(0, 10) : ""; };
+  const fields = [["Required Epic certifications", j.custom_text1], ["Minimum years", j.years_required], ["Employment type", j.employment_type], ["Onsite or remote", j.on_site],
+    ["Location", [j.address_city, j.address_state].filter(Boolean).join(", ")], ["Start", day(j.start_date)], ["Scheduled end", day(j.date_end)], ["Openings", j.num_openings]]
+    .filter(function (f) { return f[1] != null && String(f[1]).trim() && String(f[1]) !== "0"; }).map(function (f) { return f[0] + ": " + String(f[1]).trim(); }).join("\n");
+  const notes = (j.notes || []).map(function (n) { return "- " + [day(n.date_added), n.action, n.commenting_person_name].filter(Boolean).join(", ") + ": " + strip(n.comments_text).slice(0, 700); }).join("\n").slice(0, 6000);
   return ["JOB #" + j.id + ": " + j.title + " for " + (j.client_name || "?"),
     mustHaves && "RACHEL'S MUST-HAVES: " + String(mustHaves).slice(0, 4000),
+    fields && "JOB FIELDS:\n" + fields,
     inside && "INTERNAL NOTES:\n" + inside,
+    notes && "WHAT OUR TEAM WROTE ABOUT THIS OPPORTUNITY (newest first):\n" + notes,
     pub && pub !== inside && "PUBLIC POSTING:\n" + pub].filter(Boolean).join("\n\n");
 }
 
@@ -118,7 +134,8 @@ function fromBlurb(x) {
 function doneNote(r) {
   const a = r.people.filter(function (c) { return c.band === "A"; }).length;
   const li = (r.stats && r.stats.linkedin) || {};
-  const n = (li.found ? "LinkedIn: " + li.found + " found, " + (li.skipped || 0) + " skipped from the blurb, " + ((li.read || 0) + (li.complete || 0)) + " profiles read" + (li.cached ? " (plus " + li.cached + " read before)" : "") + (li.left ? ", " + li.left + " more worth reading" : "") + ". " : "") + (li.remembered ? li.remembered + " from profiles read for other jobs. " : "") +
+  const ug = (r.stats && r.stats.pool && r.stats.pool.ungraded) || {};
+  const n = (ug.read ? "Read " + ug.read + " more Bullhorn " + (ug.read === 1 ? "person" : "people") + " who had no grade. " : "") + (li.found ? "LinkedIn: " + li.found + " found, " + (li.skipped || 0) + " skipped from the blurb, " + ((li.read || 0) + (li.complete || 0)) + " profiles read" + (li.cached ? " (plus " + li.cached + " read before)" : "") + (li.left ? ", " + li.left + " more worth reading" : "") + ". " : "") + (li.remembered ? li.remembered + " from profiles read for other jobs. " : "") +
     (li.offNotes ? li.offNotes + " left out because of your notes. " : "") + "Kept " + r.people.length + " (" + a + " look like your A's). App: " + (r.job.app || "?") + ".";
   if (!li.problem) return n;
   if (li.found && !li.read && !li.complete) return "No new profiles opened: " + li.problem + "." + (li.thin ? " Showing " + li.thin + " straight from the search results, not fully read." : "") + " " + n;
@@ -141,7 +158,8 @@ function flatten(p) {
 function pickRemembered(rows, job, clients, onList) {
   const out = [];
   (rows || []).forEach(function (r) {
-    const who = (r.facts && r.facts.who) || {}, f = (r.facts && r.facts.facts) || {};
+    const who = (r.facts && r.facts.who) || {}, f = Object.assign({}, (r.facts && r.facts.facts) || {});
+    if (!f.forApp) f.forApp = "?"; // read before she noted which app it was read for: its build date can't be trusted for this job
     if (!who.firstName || !who.lastName) return;
     if (onList && onList.has(blurbs.nameKey((who.firstName || "") + " " + (who.lastName || "")))) return;
     if (!aScore.fitsJob(f.mainApp, job) && !(f.certifications || []).some(function (c) { return aScore.fitsJob(c, job); })) return;
@@ -151,6 +169,7 @@ function pickRemembered(rows, job, clients, onList) {
     if (roles.some(function (x) { return x && blurbs.OURS.test(x.company || ""); })) return;
     const sc = aScore.score(f, job);
     if (sc.out || sc.band === "C") return;
+    if (sc.ask) f.ask = [sc.ask].concat(f.ask || []);
     const on = new Date(r.fetched_at);
     out.push({ source: "linkedin", liId: r.li_id, firstName: who.firstName, lastName: who.lastName, title: f.title || who.headline, company: f.company || "", location: who.location, linkedinUrl: who.linkedinUrl, publicLinkedinUrl: who.publicLinkedinUrl, liDegree: who.liDegree,
       currentRoles: f.currentRoles || [], score: sc.score, band: sc.band, why: sc.why + ". Profile read " + (on.getMonth() + 1) + "/" + on.getDate() + (Date.now() - on > STALE_MS ? "/" + on.getFullYear() + ", so check it's current" : ""), readAt: on.getTime(), facts: f });
@@ -170,17 +189,25 @@ module.exports = function registerSourcingEngine(app, deps) {
   async function enabled() { await ensure(); const r = await db.getOne("SELECT v FROM engine_settings WHERE k='sourcing'"); return r ? r.v === "on" : false; }
 
   async function readJob(jobId, mustHaves) {
-    const j = await db.getOne("SELECT id, title, client_name, type, description, public_description FROM jobs WHERE id = $1", [jobId]);
+    const j = await db.getOne("SELECT id, title, client_name, type, description, public_description, custom_text1, years_required, employment_type, on_site, address_city, address_state, start_date, date_end, num_openings FROM jobs WHERE id = $1", [jobId]);
     if (!j) throw new Error("job " + jobId + " not found");
+    // Every note the team filed against the opportunity. If they can't be read she still reads the job, and says so.
+    j.notes = await db.getAll("SELECT action, comments_text, date_added, commenting_person_name FROM notes WHERE job_order_id = $1 AND COALESCE(is_deleted,false) = false ORDER BY date_added DESC NULLS LAST LIMIT 20", [jobId]).catch(function (e) { console.error("[Sourcing] job notes: " + e.message); return null; });
+    const notesRead = j.notes ? j.notes.length : null;
     const r = await claude(JOB_SYS, jobText(j, mustHaves), 2000);
-    return Object.assign({ id: j.id, title: j.title, client: j.client_name, type: j.type }, r.data);
+    const job = Object.assign({ id: j.id, title: j.title, client: j.client_name, type: j.type }, r.data, { notesRead: notesRead });
+    // Kept so Rachel can see what Bella took from the job, and say so when it's wrong.
+    await ensure();
+    await db.query("INSERT INTO engine_settings (k, v) VALUES ($1, $2) ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v", ["jobread:" + j.id,
+      JSON.stringify({ app: job.app || "", mustHave: job.mustHave || [], keyPoints: job.keyPoints || [], facts: job.facts || "", notesRead: notesRead, at: new Date().toISOString() })]).catch(function (e) { console.error("[Sourcing] job read: " + e.message); });
+    return job;
   }
 
   async function poolCandidates(job, clients) {
     // Our own A/B people whose main app matches, scored with what made Rachel's A's A's.
     const rows = await db.getAll(
       "SELECT c.id, c.first_name, c.last_name, c.occupation, c.company_name, c.date_available, gs.grade, gs.data FROM grade_study gs JOIN candidates c ON c.id = gs.candidate_id " +
-      "WHERE gs.grade IN ('A','B') AND gs.error IS NULL AND gs.data IS NOT NULL");
+      "WHERE (gs.grade IN ('A','B') OR COALESCE(gs.grade,'') = '') AND COALESCE(c.custom_text6,'') NOT IN ('C','D') AND gs.error IS NULL AND gs.data IS NOT NULL AND COALESCE(c.status,'') !~* $1", [dnc.NEVER_SQL]);
     const out = [];
     const st = { graded: rows.length, appMatch: 0, out: {}, laterAvail: 0 };
     for (const r of rows) {
@@ -192,11 +219,46 @@ module.exports = function registerSourcingEngine(app, deps) {
       if (sc.out) { st.out[sc.out] = (st.out[sc.out] || 0) + 1; continue; }
       const avail = r.date_available ? Number(r.date_available) : null;
       if (avail && avail > Date.now() + 120 * 864e5) { st.laterAvail++; continue; } // not free for 4+ months
+      if (sc.ask) f.ask = [sc.ask].concat(f.ask || []);
       out.push({ source: "bullhorn", candidateId: r.id, firstName: r.first_name, lastName: r.last_name, title: r.occupation, company: r.company_name || f.currentEmployer,
         score: sc.score, band: sc.band, why: sc.why, facts: f, availableMs: avail });
     }
     poolCandidates.stats = st;
-    return out.sort(function (a, b) { return b.score - a.score; }).slice(0, 15);
+    return out.sort(function (a, b) { return b.score - a.score; }).slice(0, POOL);
+  }
+
+  /**
+   * Everyone else in Bullhorn certified in the job's app, not only the people with an A or B grade.
+   * Their resume and our notes get the same read the graded people had, once, and it is kept for every later job.
+   */
+  async function readUngraded(job, tell) {
+    const st = readUngraded.stats = { found: 0, read: 0, failed: 0 };
+    if (!job.app || !process.env.ANTHROPIC_API_KEY) return st;
+    const app = String(job.app).replace(/^(epic|resolute)\s+/i, "").trim();
+    if (app.length < 2) return st;
+    const like = "%" + app.replace(/[\\%_]/g, "\\$&") + "%";
+    const rows = await db.getAll(
+      "SELECT c.id, c.custom_text1, c.custom_text2 FROM candidates c LEFT JOIN grade_study gs ON gs.candidate_id = c.id " +
+      "WHERE gs.candidate_id IS NULL AND COALESCE(c.custom_text6,'') NOT IN ('C','D') AND (c.custom_text1 ILIKE $1 OR c.custom_text2 ILIKE $1) AND COALESCE(c.status,'') !~* $2 " +
+      "ORDER BY c.date_last_comment DESC NULLS LAST LIMIT 200", [like, dnc.NEVER_SQL]);
+    const ids = rows.filter(function (r) { return ungradedFit(r, job); }).map(function (r) { return r.id; }).slice(0, MAX_UNGRADED);
+    st.found = ids.length;
+    if (!ids.length) return st;
+    const people = await gradeStudy.loadPeople(db, ids);
+    let k = 0;
+    await Promise.all([0, 1, 2, 3].map(async function () {
+      while (k < people.length) {
+        const c = people[k++];
+        try {
+          const r = await gradeStudy.extract(c);
+          await db.query("INSERT INTO grade_study (candidate_id, grade, data, has_resume, input_tokens, output_tokens, error) VALUES ($1,$2,$3,$4,$5,$6,NULL) ON CONFLICT (candidate_id) DO NOTHING",
+            [c.id, c.grade || null, JSON.stringify(r.data), r.hasResume, r.usage.input_tokens || null, r.usage.output_tokens || null]);
+          st.read++;
+        } catch (e) { st.failed++; console.error("[Sourcing] Bullhorn read " + c.id + ": " + e.message); }
+        if (tell) tell("Reading the rest of Bullhorn", st.read + st.failed, people.length);
+      }
+    }));
+    return st;
   }
 
   const lookups = profileBudget.create(db);
@@ -220,7 +282,7 @@ module.exports = function registerSourcingEngine(app, deps) {
     const bare = await db.getAll("SELECT li_id, data FROM li_profile_cache WHERE facts IS NULL ORDER BY fetched_at DESC LIMIT 60");
     let k = 0;
     await Promise.all([0, 1, 2, 3].map(async function () {
-      while (k < bare.length) { const r = bare[k++]; try { await remember(r.li_id, (await claude(PERSON_SYS, "THE JOB'S APP: " + job.app + "\nPROFILE:\n" + flatten(r.data).slice(0, 9000), 3000)).data, null, r.data); } catch (e) { console.error("[Sourcing] notes: " + e.message); } }
+      while (k < bare.length) { const r = bare[k++]; try { await remember(r.li_id, Object.assign((await claude(PERSON_SYS, "THE JOB'S APP: " + job.app + "\nPROFILE:\n" + flatten(r.data).slice(0, 9000), 3000)).data, { forApp: job.app }), null, r.data); } catch (e) { console.error("[Sourcing] notes: " + e.message); } }
     }));
     const rows = await db.getAll("SELECT li_id, facts, fetched_at FROM li_profile_cache WHERE facts IS NOT NULL");
     const onList = new Set((await db.getSourcingForJob(job.id).catch(function () { return []; })).map(function (c) { return blurbs.nameKey((c.firstName || "") + " " + (c.lastName || "")); }));
@@ -232,7 +294,7 @@ module.exports = function registerSourcingEngine(app, deps) {
         const full = await paced(function () { return uni("/" + ACC() + "/users/" + encodeURIComponent(c.liId) + "?with_sections=linkedin_*"); });
         await lookups.spent("sourcing");
         await db.query("UPDATE li_profile_cache SET data=$2, fetched_at=NOW() WHERE li_id=$1", [c.liId, JSON.stringify(full)]);
-        await remember(c.liId, (await claude(PERSON_SYS, "THE JOB'S APP: " + job.app + "\nPROFILE:\n" + flatten(full).slice(0, 9000), 3000)).data, null, full);
+        await remember(c.liId, Object.assign((await claude(PERSON_SYS, "THE JOB'S APP: " + job.app + "\nPROFILE:\n" + flatten(full).slice(0, 9000), 3000)).data, { forApp: job.app }), null, full);
       } catch (e) { if (e.rateLimited || e.sessionConflict || e.status === 401) break; }
     }
     if (!old.length) return picked;
@@ -320,9 +382,11 @@ module.exports = function registerSourcingEngine(app, deps) {
       if (quick && !(fromSearch && /certification/.test(quick))) { drops.set(blurbs.nameKey(blurbs.name(p)), quick); st.out[quick] = (st.out[quick] || 0) + 1; return; }
       let f;
       try { f = (await claude(PERSON_SYS, "THE JOB'S APP: " + job.app + "\nPROFILE:\n" + text, 3000)).data; } catch (e) { st.aiFail++; return; }
+      f.forApp = job.app; // which app "last hands-on build" is about
       await remember(id, f, p, full).catch(function () {});
       const noCert = fromSearch && !(f.certifications || []).length;
       const sc = aScore.score(noCert ? Object.assign({}, f, { certifications: null }) : f, job);
+      if (sc.ask) f.ask = [sc.ask].concat(f.ask || []);
       if (noCert && !sc.out) { sc.score = Math.min(sc.score, 69); if (sc.band === "A") sc.band = "B"; sc.why += (sc.why ? ", " : "") + "no Epic certification shown, so ask"; f.ask = ["Are you Epic certified? In which applications?"].concat(f.ask || []); }
       if (sc.out) { drops.set(blurbs.nameKey(blurbs.name(p)), sc.out); st.out[sc.out] = (st.out[sc.out] || 0) + 1; return; }
       const employer = f.company || "";
@@ -344,7 +408,9 @@ module.exports = function registerSourcingEngine(app, deps) {
     step(jobId, "Reading the job");
     const said = roleNotes.asText(await roleNotes.forJob(db, jobId).catch(function () { return { notes: [], skips: [] }; })) || mustHaves || "";
     const job = await readJob(jobId, said);
-    step(jobId, "Checking your A/B people for " + (job.app || "this role"));
+    step(jobId, "Reading the rest of Bullhorn for " + (job.app || "this role"));
+    await readUngraded(job, function (text, d, t) { step(jobId, text, d, t); }).catch(function (e) { console.error("[Sourcing] Bullhorn read: " + e.message); });
+    step(jobId, "Checking Bullhorn for " + (job.app || "this role"));
     const pool = await poolCandidates(job, clients);
     step(jobId, "Looking back at profiles I've already read");
     const seenBefore = await rememberedCandidates(job, clients).catch(function (e) { console.error("[Sourcing] memory: " + e.message); return []; });
@@ -379,7 +445,7 @@ module.exports = function registerSourcingEngine(app, deps) {
     const off = await roleNotes.screen(all.slice(0, 60), job, said, claude);
     all = all.filter(function (c) { return !off.has(c); });
     if (linkedinCandidates.stats) linkedinCandidates.stats.offNotes = off.size;
-    return { job: job, people: all.slice(0, KEEP), considered: pool.length + li.length, stats: { pool: poolCandidates.stats, linkedin: linkedinCandidates.stats } };
+    return { job: job, people: all.slice(0, KEEP), considered: pool.length + li.length, stats: { pool: Object.assign({ ungraded: readUngraded.stats }, poolCandidates.stats), linkedin: linkedinCandidates.stats } };
   }
 
   function toRow(c) {
@@ -446,6 +512,11 @@ module.exports = function registerSourcingEngine(app, deps) {
       res.json({ request: r.request, removed: Array.from(off.keys()).map(function (c) { return c.id; }), checked: rows.length });
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
+  // What Bella took from the job the last time she read it: must-haves, key points, how many of the team's notes she read.
+  app.get("/api/sourcing/:jobId(\\d+)/read", async function (req, res) {
+    try { await ensure(); const r = await db.getOne("SELECT v FROM engine_settings WHERE k = $1", ["jobread:" + Number(req.params.jobId)]); res.json({ read: r ? JSON.parse(r.v) : null }); }
+    catch (e) { res.status(500).json({ error: e.message }); }
+  });
   app.delete("/api/sourcing-notes/:id", async function (req, res) {
     try { await db.query("UPDATE sourcing_requests SET must_haves='' WHERE id=$1 AND job_id > 0", [Number(req.params.id) || 0]); res.json({ ok: true }); } catch (e) { res.status(500).json({ error: e.message }); }
   });
@@ -489,3 +560,5 @@ module.exports.workHistory = workHistory;
 module.exports.isFull = isFull;
 module.exports.personName = personName;
 module.exports.doneNote = doneNote;
+module.exports.ungradedFit = ungradedFit;
+module.exports.jobText = jobText;
