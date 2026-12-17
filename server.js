@@ -328,6 +328,9 @@ app.get("/api/version", function (req, res) { res.json({ v: APP_VERSION }); });
 require("./message-sender").register(app, { db: db, getUser: function (r) { return getUser(r); },
   account: function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; },
   client: require("./unipile").create({ base: function () { return (process.env.UNIPILE_BASE || "https://api.unipile.com/v2").replace(/\/+$/, ""); }, account: function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; }, key: function () { return process.env.UNIPILE_API_KEY; } }) });
+require("./team-check").register(app, { db: db,
+  account: function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; },
+  client: require("./unipile").create({ base: function () { return (process.env.UNIPILE_BASE || "https://api.unipile.com/v2").replace(/\/+$/, ""); }, account: function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; }, key: function () { return process.env.UNIPILE_API_KEY; } }) });
 require("./sourcing-engine")(app, { db: db, getClients: function () { return db.getCurrentClients(); }, getUser: function (r) { return getUser(r); } });
 var agentQueue = require("./agent-queue");
 agentQueue(app, { db: db });
