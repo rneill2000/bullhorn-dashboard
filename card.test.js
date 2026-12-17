@@ -18,6 +18,9 @@ const forge = require("./forge");
 
 /* ── pure rules ─────────────────────────────────────────────────── */
 
+/** Wait for a notification to be sent, however slow the machine, instead of a fixed pause. */
+async function arrived(h, subject) { for (let n = 0; n < 200 && !h.sent.some(function (m) { return subject.test(m.subject); }); n++) await new Promise(function (r) { setTimeout(r, 25); }); }
+
 test("K1 tokens: 32 consonants, never a digit or vowel, never trip the Forge leak guard", function () {
   for (let i = 0; i < 2000; i++) {
     const t = card.makeToken();
@@ -1252,7 +1255,7 @@ test("Card routes (Postgres)", { skip: DB_URL ? false : "set CARD_TEST_DATABASE_
       assert.deepEqual(pv.json.roles.map(function (x) { return x.title; }), ["Beaker Analyst"]);
       h.sent.length = 0;
       await req(h.port, "POST", "/api/hs-public/" + T + "/seen", { body: {} });
-      await new Promise(function (res) { setTimeout(res, 50); });
+      await arrived(h, /opened/);
       assert.match(h.sent[0].subject, /^Dana Ruiz \(UNIVERSITY OF WISCONSIN HOSPITALS\) opened/);
     });
 
@@ -1274,7 +1277,7 @@ test("Card routes (Postgres)", { skip: DB_URL ? false : "set CARD_TEST_DATABASE_
       assert.equal(r.status, 200, r.text);
       assert.equal(r.json.feedback.action, "interview");
       assert.equal(r.json.feedback.by, "Dana Ruiz");
-      await new Promise(function (res) { setTimeout(res, 50); });
+      await arrived(h, /^Interview request: Jack Corbell/);
       const mail = h.sent.filter(function (m) { return /^Interview request: Jack Corbell/.test(m.subject); });
       assert.equal(mail.length, 1, JSON.stringify(h.sent.map(function (m) { return m.subject + " -> " + m.to.map(function (x) { return x.email; }).join(","); })));
       assert.deepEqual(mail[0].to.map(function (x) { return x.email; }), ["peter@anuraconnect.com"], "interviews go to the account owner only");
@@ -1296,7 +1299,7 @@ test("Card routes (Postgres)", { skip: DB_URL ? false : "set CARD_TEST_DATABASE_
       assert.equal(r.status, 400);
       r = await req(h.port, "POST", "/api/card-public/" + J + "/feedback/" + pid, { body: { action: "pass", reason: "Rate" } });
       assert.equal(r.status, 200, r.text);
-      await new Promise(function (res) { setTimeout(res, 50); });
+      await arrived(h, /^Passed: Jack/);
       assert.deepEqual(h.sent.filter(function (m) { return /^Passed: Jack/.test(m.subject); })[0].to.map(function (x) { return x.email; }).sort(), ["ben@anuraconnect.com", "peter@anuraconnect.com"], "a pass reaches the recruiter too");
       await h.db.query("UPDATE card_feedback SET created_at = created_at - interval '1 minute'");
       r = await req(h.port, "POST", "/api/card-public/" + J + "/feedback/" + pid, { body: { action: "reopen" } });
