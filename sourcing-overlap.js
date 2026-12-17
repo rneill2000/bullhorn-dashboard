@@ -136,4 +136,4 @@ function bullhornMatch(p, cands) {
   return sure.length === 1 ? { id: sure[0].id } : { maybe: same.length > 0 };
 }
 
-module.exports = { bullhornMatch: bullhornMatch, surname: surname, overlapFor: overlapFor, readyToMessage: readyToMessage, blocked: blocked, normLinkedIn: normLinkedIn, LABELS: LABELS, REVIEW: REVIEW, RANK: RANK };
+module.exports = { bullhornMatch: bullhornMatch, surname: surname, stronger: stronger, overlapFor: overlapFor, readyToMessage: readyToMessage, blocked: blocked, normLinkedIn: normLinkedIn, LABELS: LABELS, REVIEW: REVIEW, RANK: RANK };

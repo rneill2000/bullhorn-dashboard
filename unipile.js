@@ -10,6 +10,22 @@
 
 const SEAT_COOLDOWN_MS = 5 * 60 * 1000; // never fight a person over the seat in a loop
 
+// Rachel's login has two Recruiter accounts: hers (Carex) and the team's (Anura). Only one is active at a time, for every
+// call at once. So while the team check is in the team's account, everything else waits; and if we can't get back, nothing
+// touches Recruiter until we do. A message must never go out from the wrong account.
+let visit = null, inFlight = 0, stranded = false, guard = null, idle = [];
+const isSend = function (path) { return /\/(chats|messages)\/send$/.test(path.split("?")[0]); };
+// A reply's address doesn't say which inbox it's in, so any send that isn't clearly the personal inbox counts.
+const isRecruiter = function (path) { return /\/linkedin\/recruiter\/|\/inboxes\/RECRUITER|variant=linkedin_recruiter/i.test(path) || (isSend(path) && !/\/inboxes\/CLASSIC/.test(path)); };
+function wrongAccount() { const e = new Error("Recruiter is on the team's account for a moment"); e.sessionConflict = true; e.wrongAccount = true; return e; }
+/** Run fn(pass) alone: calls in progress finish first, new ones wait until it's done. Only calls carrying the pass go through. */
+async function alone(fn) {
+  while (visit) await visit.done;
+  const pass = {}; let end; visit = { pass: pass, done: new Promise(function (r) { end = r; }) };
+  try { if (inFlight) await new Promise(function (r) { idle.push(r); }); return await fn(pass); }
+  finally { visit = null; end(); }
+}
+
 function create(o) {
   const doFetch = o.fetch || function (u, i) { return fetch(u, i); };
   const base = o.base, account = o.account, key = o.key;
@@ -32,6 +48,16 @@ function create(o) {
   }
 
   async function call(path, init, opts) {
+    const pass = opts && opts.pass;
+    while (visit && visit.pass !== pass) await visit.done;
+    if (stranded && !pass && isRecruiter(path)) throw wrongAccount();
+    inFlight += pass ? 0 : 1;
+    try {
+      if (!pass && guard && isRecruiter(path) && isSend(path) && await guard()) throw wrongAccount();
+      return await attempt(path, init, opts);
+    } finally { if (!pass && --inFlight === 0) idle.splice(0).forEach(function (r) { r(); }); }
+  }
+  async function attempt(path, init, opts) {
     try { return await raw(path, init); }
     catch (e) {
       if (!e.sessionConflict || !(opts && opts.takeSeat)) throw e;
@@ -61,10 +87,11 @@ function pacer(minMs, jitterMs, sleep) {
 /** What went wrong, in words Rachel can act on. */
 function explain(e) {
   if (!e) return "";
+  if (e.wrongAccount) return "checking the team's Recruiter first";
   if (e.sessionConflict) return "your Recruiter seat is open somewhere else";
   if (e.rateLimited) return "today's LinkedIn request limit is used up" + (e.retryAfterSec ? "; try again in about " + Math.max(1, Math.round(e.retryAfterSec / 3600)) + " hr" : "");
   if (e.status === 401) return "LinkedIn is disconnected in Unipile";
   return String(e.message || e).slice(0, 120);
 }
 
-module.exports = { create: create, pacer: pacer, explain: explain };
+module.exports = { alone: alone, strand: function (on) { stranded = !!on; }, guardSends: function (fn) { guard = fn; }, create: create, pacer: pacer, explain: explain };

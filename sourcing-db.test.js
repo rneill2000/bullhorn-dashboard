@@ -63,6 +63,26 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     const second = (await db.createSourcingRequest(328, "more senior", null, true)).request;
     assert.notEqual(second.id, first.id); assert.equal(second.status, "queued");
     assert.deepEqual((await require("./role-notes").forJob(db, 328)).notes.map(x => x.text), ["more senior", "PMP\nno clinical"]);
+
+    // K82 K83 the team check finds its own work, writes what it learned, keeps the stronger label and doesn't repeat itself.
+    let at = "carex", uses = 0; const calls = [];
+    const li = { call: async (path, init) => {
+      uses++; calls.push(path); if (/contracts$/.test(path)) return { contracts: ["carex", "anura"].map(n => ({ id: n, name: n, product: "recruiter", selected: n === at })) };
+      if (/select$/.test(path)) { at = path.match(/contracts\/(\w+)/)[1]; return {}; }
+      if (/\/users\//.test(path)) return { linkedin_recruiting_activity: [{ event: "MESSAGE", status: "ACCEPTED", last_updated_at: "2026-12-02T18:00:00Z", last_updated_by: { display_name: "Suzie Hall" } }] };
+      const b = JSON.parse(init.body); const cy = { id: "x1", public_identifier: "cy-dee", display_name: "Cy Dee" }, di = { id: "x2", public_identifier: "di-eff", display_name: "Di Eff" };
+      return { data: !b.last_name ? [{}] : b.recruiting_activity ? [cy] : [cy, di] };
+    } };
+    await db.bulkAddSourcing(461, [["Cy", "Dee"], ["Di", "Eff"], ["No", "Body"]].map(n => ({ firstName: n[0], lastName: n[1], source: "linkedin", overlapStatus: "clear", publicLinkedinUrl: "https://www.linkedin.com/in/" + n.join("-").toLowerCase() })), null, "Bella");
+    const check = require("./team-check").register(null, { db, client: li, account: () => "acc", sleep: async () => {}, noTimer: true });
+    assert.equal(await check.recover(), true); assert.equal(await check.tick(), null, "off until it's switched on"); assert.equal(uses, 0);
+    await q("INSERT INTO engine_settings (k,v) VALUES ('team_check','on') ON CONFLICT (k) DO UPDATE SET v='on'");
+    await q("DELETE FROM sourcing_candidates WHERE job_id <> 461");
+    const ran = await check.tick(); assert.deepEqual([ran.people, ran.checked, ran.messaged, ran.unfound, ran.problem], [3, 2, 1, 1, ""]);
+    const got = {}; (await db.getSourcingForJob(461)).forEach(c => { got[c.firstName] = c; });
+    assert.equal(got.Cy.overlapStatus, "team_touched"); assert.match(got.Cy.overlapDetail, /Suzie Hall messaged them 12\/2\/2026, replied/);
+    assert.equal(got.Di.overlapStatus, "clear"); assert.match(got.Di.overlapDetail, /not messaged/); assert.equal(got.No.overlapDetail, "");
+    assert.equal(at, "carex"); const n = uses; assert.equal(await check.tick(), null, "not found is tried again tomorrow, not every minute"); assert.equal(uses, n);
   } finally { // dropping with FORCE also closes db.js's own connections
 
     await admin.query("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)").catch(() => {});
