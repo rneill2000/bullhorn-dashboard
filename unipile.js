@@ -9,18 +9,11 @@
 //   - reads can be answered from a copy up to an hour old. opts.maxAge (seconds) says how old is OK; 0 means ask LinkedIn now.
 //     https://developer.unipile.com/v2.0/docs/caching
 //   - profile reads go through pacer(), under the per-minute limit and at uneven gaps.
+//   - each kind of call has its own counter, so one being used up says nothing about the others. After a 429 that kind
+//     of call is held here, without asking Unipile, and tried again every 15 minutes: the limit is a setting in Unipile
+//     (Configuration > Rate limits) and Rachel may have raised it since.
 
 const SEAT_COOLDOWN_MS = 5 * 60 * 1000; // never fight a person over the seat in a loop
-
-// Looking someone up (/users/...) is one counter for the whole account: searches reading profiles, and the lookup a
-// message to a 1st-degree connection needs. On Dec 17, 2026 searches used all of it overnight and nine approved messages
-// for an urgent job sat for 12 hours. So searches (opts.low) stop early and leave the rest of the day's lookups for sending.
-const LOOKUPS_A_DAY = Number(process.env.LI_LOOKUPS_DAY) || 100, KEPT_FOR_SENDING = Number(process.env.LI_LOOKUPS_KEPT) || 30;
-const isLookup = function (path) { return /^\/[^/]+\/users\//.test(path.split("?")[0]); };
-const dayOf = function (t) { return new Date(t).toLocaleDateString("en-CA", { timeZone: "America/Chicago" }); };
-let lookups = { day: "", n: 0 };
-function lookupsToday(t) { const d = dayOf(t); if (lookups.day !== d) lookups = { day: d, n: 0 }; return lookups; }
-function saving() { const e = new Error("Saving the rest of today's LinkedIn lookups for sending messages"); e.rateLimited = true; e.saving = true; return e; }
 
 // Rachel's login has two Recruiter accounts: hers (Carex) and the team's (Anura). Only one is active at a time, for every
 // call at once. So while the team check is in the team's account, everything else waits; and if we can't get back, nothing
@@ -38,6 +31,35 @@ async function alone(fn) {
   finally { visit = null; end(); }
 }
 
+const RECHECK_MS = 15 * 60 * 1000;
+const held = new Map(); // kind of call -> { until, tryAt }
+const KINDS = [
+  [/^POST chats\/:id\/messages\/send$/, "sending replies"], [/^POST inboxes\/:id\/chats\/send$/, "sending new messages"],
+  [/^GET chats\/:id\/messages/, "reading conversations"], [/^GET chats\/:id/, "opening conversations"], [/^GET inboxes/, "checking the inboxes"],
+  [/^GET (users|linkedin\/recruiter\/profiles)\/:id$/, "profile lookups"], [/search/, "searches"],
+];
+/** Which counter a call falls under: the method and the path with the ids taken out. */
+function routeOf(path, method) {
+  const parts = String(path).split("?")[0].split("/").filter(Boolean);
+  if (/^acc_/.test(parts[0] || "")) parts.shift();
+  const out = parts.map(function (x, i) { const before = parts[i - 1]; return x !== "send" && /^(users|chats|inboxes|profiles|attachments|messages)$/.test(before) ? ":id" : x; });
+  return String(method || "GET").toUpperCase() + " " + out.join("/");
+}
+function kindOf(route) { const k = KINDS.find(function (x) { return x[0].test(route); }); return k ? k[1] : "some LinkedIn requests"; }
+/** What's held right now, in plain words, for the dashboard. */
+function limits(at) {
+  at = at == null ? Date.now() : at;
+  const by = {};
+  held.forEach(function (h, route) { if (h.until > at) by[kindOf(route)] = Math.max(by[kindOf(route)] || 0, h.until); });
+  return Object.keys(by).map(function (k) { return { what: k, until: new Date(by[k]).toISOString() }; });
+}
+function limitsText(at) {
+  at = at == null ? Date.now() : at;
+  return limits(at).map(function (l) {
+    return "LinkedIn's daily limit for " + l.what + " is used up until about " + new Date(l.until).toLocaleString("en-US", { timeZone: "America/Chicago", hour: "numeric", minute: "2-digit" }) + " Central";
+  }).join(". ");
+}
+
 function create(o) {
   const doFetch = o.fetch || function (u, i) { return fetch(u, i); };
   const base = o.base, account = o.account, key = o.key;
@@ -45,10 +67,16 @@ function create(o) {
   let lastTake = null;
 
   async function raw(path, init, maxAge, binary) {
+    const route = routeOf(path, init && init.method), h = held.get(route);
+    if (h && now() < h.until && now() < h.tryAt) { // still used up, as far as we know: don't ask again yet
+      const e = new Error("Unipile " + route + " 429 held"); e.status = 429; e.rateLimited = true; e.held = true; e.kind = kindOf(route);
+      e.retryAfterSec = Math.ceil((h.until - now()) / 1000); throw e;
+    }
     const age = maxAge === undefined ? {} : { "cache-control": maxAge > 0 ? "max-age=" + maxAge : "no-cache" };
     const r = await doFetch(base() + path, Object.assign({}, init, {
       headers: Object.assign({ "X-API-KEY": key(), Authorization: "Bearer " + key(), accept: "application/json", "content-type": "application/json" }, age, (init && init.headers) || {}),
     }));
+    if (r.status !== 429) held.delete(route);
     if (binary && r.ok) {
       const buf = Buffer.from(await r.arrayBuffer());
       if (!/json/i.test((r.headers && r.headers.get && r.headers.get("content-type")) || "")) return buf;
@@ -63,6 +91,7 @@ function create(o) {
     err.sessionConflict = r.status === 409 && /session_conflict/.test(text);
     const after = err.rateLimited && r.headers && r.headers.get ? Number(r.headers.get("retry-after")) : NaN;
     if (after > 0) err.retryAfterSec = after;
+    if (err.rateLimited) { err.kind = kindOf(route); held.set(route, { until: now() + (after > 0 ? after * 1000 : 3600000), tryAt: now() + RECHECK_MS }); }
     throw err;
   }
 
@@ -70,15 +99,11 @@ function create(o) {
     const pass = opts && opts.pass;
     while (visit && visit.pass !== pass) await visit.done;
     if (stranded && !pass && isRecruiter(path)) throw wrongAccount();
-    const look = isLookup(path) && !(init && init.method && init.method !== "GET") ? lookupsToday(now()) : null;
-    if (look && opts && opts.low && look.n >= LOOKUPS_A_DAY - KEPT_FOR_SENDING) throw saving();
     inFlight += pass ? 0 : 1;
     try {
       if (!pass && guard && isRecruiter(path) && isSend(path) && await guard()) throw wrongAccount();
-      if (look) look.n++;
       return await attempt(path, init, opts);
-    } catch (e) { if (look && e.rateLimited) look.n = Math.max(look.n, LOOKUPS_A_DAY); throw e; } // LinkedIn says we're out: believe it for the rest of the day
-     finally { if (!pass && --inFlight === 0) idle.splice(0).forEach(function (r) { r(); }); }
+    } finally { if (!pass && --inFlight === 0) idle.splice(0).forEach(function (r) { r(); }); }
   }
   async function attempt(path, init, opts) {
     try { return await raw(path, init, opts && opts.maxAge, opts && opts.binary); }
@@ -112,10 +137,9 @@ function explain(e) {
   if (!e) return "";
   if (e.wrongAccount) return "checking the team's Recruiter first";
   if (e.sessionConflict) return "your Recruiter seat is open somewhere else";
-  if (e.saving) return "the rest of today's LinkedIn profile reads are kept for sending messages";
-  if (e.rateLimited) return "today's LinkedIn request limit is used up" + (e.retryAfterSec ? "; try again in about " + Math.max(1, Math.round(e.retryAfterSec / 3600)) + " hr" : "");
+  if (e.rateLimited) return "today's LinkedIn " + (e.kind ? "limit for " + e.kind : "request limit") + " is used up" + (e.retryAfterSec ? "; try again in about " + Math.max(1, Math.round(e.retryAfterSec / 3600)) + " hr" : "");
   if (e.status === 401) return "LinkedIn is disconnected in Unipile";
   return String(e.message || e).slice(0, 120);
 }
 
-module.exports = { lookups: function (t) { const l = lookupsToday(t || Date.now()); return { used: l.n, aDay: LOOKUPS_A_DAY, kept: KEPT_FOR_SENDING }; }, resetLookups: function () { lookups = { day: "", n: 0 }; }, alone: alone, strand: function (on) { stranded = !!on; }, guardSends: function (fn) { guard = fn; }, create: create, pacer: pacer, explain: explain };
+module.exports = { alone: alone, strand: function (on) { stranded = !!on; }, guardSends: function (fn) { guard = fn; }, create: create, pacer: pacer, explain: explain, routeOf: routeOf, limits: limits, limitsText: limitsText, RECHECK_MS: RECHECK_MS, forget: function () { held.clear(); } };

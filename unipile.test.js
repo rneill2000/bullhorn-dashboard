@@ -9,7 +9,7 @@ function setup(replies) {
   const calls = []; let t = 0;
   const c = unipile.create({ base: () => "https://u", account: () => "acc_1", key: () => "k", now: () => t,
     fetch: async (u, i) => { calls.push(((i && i.method) || "GET") + " " + u.replace("https://u", "")); return replies.shift(); } });
-  return { c, calls, tick: ms => { t += ms; } };
+  return { c, calls, tick: ms => { t += ms; }, get t() { return t; } };
 }
 
 test("K58 a Recruiter seat conflict signs out the other sessions and retries once", async () => {
@@ -53,17 +53,16 @@ test("K84 a caller can refuse a saved copy", async () => {
   assert.match(bot, /perPage\(inbox\), undefined, 0\)\); \},/, "the inbox look asks fresh");
 });
 
-test("K96 searches stop reading profiles early so messages can still be sent; a real limit is believed for the day", async () => {
-  unipile.resetLookups();
-  const ok = () => res(200, "{}"), s = setup(Array.from({ length: 200 }, ok));
-  for (let i = 0; i < 70; i++) await s.c.call("/acc_1/users/p" + i, undefined, { low: true });
-  await assert.rejects(s.c.call("/acc_1/users/p70", undefined, { low: true }), e => e.rateLimited && e.saving && /kept for sending/.test(unipile.explain(e)));
-  assert.equal(s.calls.length, 70, "the 71st search read never reaches LinkedIn");
-  await s.c.call("/acc_1/users/ann?variant=linkedin_classic"); assert.equal(s.calls.length, 71, "a lookup for a message still goes");
-  await s.c.call("/acc_1/linkedin/recruiter/search/people", { method: "POST", body: "{}" }, { low: true }); assert.equal(s.calls.length, 72, "searching isn't a lookup");
-  s.tick(36 * 3600000); await s.c.call("/acc_1/users/p71", undefined, { low: true }); assert.equal(unipile.lookups(36 * 3600000).used, 1, "a new day starts from zero");
-  unipile.resetLookups();
-  const l = setup([res(429, "{}"), ok()]);
-  await assert.rejects(l.c.call("/acc_1/users/a")); await assert.rejects(l.c.call("/acc_1/users/b", undefined, { low: true }), e => e.saving); assert.equal(l.calls.length, 1);
-  unipile.resetLookups();
+test("K96 each kind of call has its own limit: one used up is held without asking again, the others go on, and it is tried again after 15 minutes", async () => {
+  unipile.forget();
+  const s = setup([res(429, '{"type":"api/too_many_requests"}', { "retry-after": "25200" }), res(200, '{"items":[]}'), res(200, '{"ok":1}')]);
+  await assert.rejects(s.c.call("/acc_1/chats/RECRUITER_2-abc/messages?limit=30"), e => e.rateLimited && /limit for reading conversations is used up; try again in about 7 hr/.test(unipile.explain(e)));
+  await assert.rejects(s.c.call("/acc_1/chats/RECRUITER_9-xyz/messages?limit=30"), e => e.rateLimited && e.held && e.retryAfterSec === 25200); // another conversation, same counter
+  assert.equal(s.calls.length, 1, "the second one never reached Unipile");
+  assert.deepEqual(await s.c.call("/acc_1/inboxes/RECRUITER_PRIMARY/chats?limit=50"), { items: [] }); // a different counter
+  assert.equal(unipile.limits(0).length, 1); assert.equal(unipile.limits(0)[0].what, "reading conversations"); assert.match(unipile.limitsText(0), /reading conversations is used up until about .* Central/);
+  s.tick(16 * 60000); // she may have raised the limit in Unipile
+  assert.deepEqual(await s.c.call("/acc_1/chats/RECRUITER_2-abc/messages?limit=30"), { ok: 1 }); assert.equal(unipile.limits(s.t).length, 0);
+  assert.equal(unipile.routeOf("/acc_1/users/ann?variant=linkedin_classic"), "GET users/:id"); assert.equal(unipile.routeOf("/acc_1/chats/c1/messages/send", "POST"), "POST chats/:id/messages/send");
+  assert.equal(unipile.routeOf("/acc_1/inboxes/CLASSIC_PRIMARY/chats/send", "post"), "POST inboxes/:id/chats/send");
 });

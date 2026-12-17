@@ -325,7 +325,7 @@ var messageWriter = require("./message-writer").register(app, { db: db });
 require("./people-db").register(app, db);
 const APP_VERSION = process.env.RAILWAY_GIT_COMMIT_SHA || String(Date.now());
 app.get("/api/version", function (req, res) { res.json({ v: APP_VERSION }); });
-require("./message-sender").register(app, { db: db, getUser: function (r) { return getUser(r); },
+require("./message-sender").register(app, { db: db, lookups: require("./profile-budget").create(db), getUser: function (r) { return getUser(r); },
   account: function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; },
   client: require("./unipile").create({ base: function () { return (process.env.UNIPILE_BASE || "https://api.unipile.com/v2").replace(/\/+$/, ""); }, account: function () { return process.env.UNIPILE_ACCOUNT_ID || "acc_01m9xn4tm6fq8am028bf3metcm"; }, key: function () { return process.env.UNIPILE_API_KEY; } }) });
 require("./team-check").register(app, { db: db,

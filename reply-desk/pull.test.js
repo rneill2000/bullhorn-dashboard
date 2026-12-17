@@ -39,3 +39,8 @@ test("K77 one inbox refusing doesn't hide the other", async () => {
   const s = setup([], { list: async (i) => { if (i === "RECRUITER_PRIMARY") throw new Error("400"); return [C("p")]; } });
   const r = await s.p.run(); assert.equal(r.fresh, 1); assert.equal(r.problem, "Recruiter inbox: 400"); assert.ok(s.log.includes("time"));
 });
+
+test("K96 the newest message from the inbox list is handed on, so a conversation that can't be opened still shows what they said", async () => {
+  let got = null; const s = setup([C("a", { text: "Yes, I'm interested" })], { theirs: async (c, m) => { got = m; return true; } });
+  await s.p.run(); assert.equal(got.text, "Yes, I'm interested"); assert.equal(got.fromUs, false);
+});
