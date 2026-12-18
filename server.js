@@ -6675,6 +6675,8 @@ app.put("/api/sourcing/:id", async (req, res) => {
     if (body.overlapStatus && sourcingOverlap.RANK[body.overlapStatus] === undefined) return res.status(400).json({ error: "Bad overlapStatus" });
     // Message flow: none -> drafted -> approved (Rachel) -> sent (Claude). 'hold' = waiting on something.
     if (body.msgStatus && ["none", "drafted", "hold", "approved", "sent"].indexOf(body.msgStatus) < 0) return res.status(400).json({ error: "Bad msgStatus" });
+    // How it went out: LinkedIn (the default) or email, so the list and the Bullhorn note say the right thing.
+    if (body.msgChannel != null && ["email", "linkedin"].indexOf(body.msgChannel) < 0) return res.status(400).json({ error: "Bad msgChannel" });
     if (body.msgStatus === "sent" && !body.msgSentAt) body.msgSentAt = new Date().toISOString();
     // Editing an approved message sends it back to Rachel.
     if (body.msgDraft != null && !body.msgStatus) body.msgStatus = "drafted";

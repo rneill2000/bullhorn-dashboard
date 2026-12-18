@@ -222,6 +222,12 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     await q("UPDATE sourcing_candidates SET msg_note='LinkedIn wouldn''t send this one.' WHERE first_name='Has'");
     const ms = require("./message-sender").register(null, { db, noTimer: true, account: () => "acc", client: { call: async () => { throw new Error("LinkedIn must not be called"); } }, agent: () => require("./agent-queue") });
     const rowOf = async (f) => (await db.getSourcingForJob(328)).find(c => c.firstName === f);
+    // K112 a message that went out another way (Rachel's own Outlook) can be marked sent by email, so it leaves "didn't send" and Bullhorn logs an Email.
+    const viaOutlook = await rowOf("Has");
+    await db.updateSourcingCandidate(viaOutlook.id, { msgStatus: "sent", msgChannel: "email", msgSentAt: "2026-12-18T00:15:00Z", msgNote: "Sent by email" });
+    const viaOutlookRow = (await q("SELECT msg_status, msg_channel, msg_note FROM sourcing_candidates WHERE id=$1", [viaOutlook.id])).rows[0];
+    assert.deepEqual([viaOutlookRow.msg_status, viaOutlookRow.msg_channel, viaOutlookRow.msg_note], ["sent", "email", "Sent by email"]);
+    await q("UPDATE sourcing_candidates SET msg_status='failed', msg_channel=NULL, msg_sent_at=NULL, msg_note='LinkedIn wouldn''t send this one.' WHERE id=$1", [viaOutlook.id]);
     assert.match((await ms.emailInstead(328, (await rowOf("No")).id)).error, /do not email/); assert.match((await ms.emailInstead(328, (await rowOf("Blank")).id)).error, /No email on their Bullhorn record/);
     assert.match((await ms.emailInstead(328, (await rowOf("Dee")).id)).error, /Marked DNU in Bullhorn\. Not emailed/); assert.match((await ms.emailInstead(328, (await rowOf("Has")).id)).error, /can still go by LinkedIn/);
     const emailTask = await ms.emailInstead(328, (await rowOf("Marie")).id); assert.deepEqual([emailTask.ok, emailTask.to], [true, "marie@x.co"]);
