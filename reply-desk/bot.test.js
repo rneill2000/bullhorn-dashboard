@@ -229,3 +229,21 @@ test("K99 the scheduling link is the recruiting team's: drafts say the call is w
 });
 
 
+
+test("K110 replies know the Epic applications, the real job facts and the resume", async function () {
+  const p = bot.systemPrompt();
+  assert.match(p, /Resolute HB \(Hospital Billing[^\n]*vs Resolute PB/);
+  assert.match(p, /require MyChart build and configuration as the main work, not the certification/);
+  assert.match(p, /When THEIR RESUME is below, it outranks both/);
+  assert.match(p, /Role IS urgent and we have their email or cell -> do NOT send the link, ever/);
+  assert.match(p, /Never say you don't have something the facts include/);
+  const u = bot.userPrompt({ name: "Dana Lee", job: { id: 9, title: "HB Analyst", type: 1, facts: "Start: 2027-02-01" }, contact: {}, messages: [{ fromUs: false, text: "When does it start?" }], resume: "Epic PB analyst 2019-2023", profileText: "Epic Analyst PB/HB" });
+  assert.ok(u.indexOf("THEIR RESUME") < u.indexOf("LIVE LINKEDIN PROFILE"));
+  assert.match(u, /Start: 2027-02-01/);
+  // Job facts: fields, internal notes and Bella's read; the client's name is never in them.
+  const db = { getAll: async function () { return [{ action: "Client Call", comments_text: "Wants someone who can start Feb 1", date_added: Date.UTC(2026, 11, 17), commenting_person_name: "Peter" }]; },
+    getOne: async function () { return { v: JSON.stringify({ mustHave: ["HB certified"], keyPoints: ["Post-live stabilization"] }) }; } };
+  const f = await bot.jobFacts(db, { job_id: 9, title: "HB Analyst", description: "<p>Internal</p>", public_description: "Copied posting", start_date: Date.UTC(2027, 1, 1, 12), on_site: "Remote", client_name: "ChristianaCare" });
+  assert.match(f, /Start: 2027-02-01/); assert.match(f, /Onsite or remote: Remote/); assert.match(f, /Wants someone who can start Feb 1/);
+  assert.match(f, /Must-haves: HB certified/); assert.doesNotMatch(f, /ChristianaCare/);
+});
