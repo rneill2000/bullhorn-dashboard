@@ -90,6 +90,28 @@ function nameKey(n) {
   return parts[0] + "|" + last;
 }
 
+// Someone who answers "no" has declined. Interest has to come from them, in words.
+const SAID_NO = /\b(no|nope|not interested|no thanks|no thank you|not looking|not at this time|i'?m all set|don'?t know (of )?any ?(one|body)|do not know (of )?any ?(one|body)|no ?one comes to mind|nobody comes to mind|can'?t think of any ?(one|body)|i'?ll pass)\b/i;
+const WANTS_IT = /\binterested\b(?<!not interested)|\bmyself\b|\btell me more\b|\bsend (me|over)\b|\bmore (info|information|details)\b|\bi('?m| am) (open|available)\b|\bwhat('?s| is| are) the\b|\?/i;
+const PURSUES = /\b(email|cell|phone|number|resume|details|calendly|strong match|great match|good match|good fit|great fit|looks like a (strong |good |great )?(match|fit)|chat today|quick call)\b/i;
+/** True when their last message turns us down and nothing in it asks about the role. */
+function declined(messages) {
+  const theirs = (messages || []).filter(function (m) { return !m.fromUs && m.text; }), last = theirs[theirs.length - 1];
+  if (!last) return false;
+  const t = String(last.text).replace(/[\u2018\u2019]/g, "'");
+  return SAID_NO.test(t) && !WANTS_IT.test(t.replace(/not interested/gi, ""));
+}
+/**
+ * The model's draft, unless it chases someone who just said no: then a one-line thank-you and nothing else.
+ * (Lynn S., Dec 18 2026: "no I don't know anyone" got "your background looks like a strong match... best email and cell?")
+ */
+function noMeansNo(ai, ctx) {
+  if (!ai || !ctx || !declined(ctx.messages) || !PURSUES.test(ai.reply || "")) return ai;
+  const first = cleanName(ctx.name).split(" ")[0];
+  return Object.assign(ai, { reply: "Thanks" + (first ? " " + first : "") + ", I appreciate you getting back to me!", category: "close", qualified: false, action: "escalate",
+    why: "They said no and didn't ask about the role, so this is a thank-you only. Bella's first draft pursued them; it was replaced." });
+}
+
 /**
  * Everything a reply may draw on about the job: its fields (start, end, remote), the internal description, the team's
  * notes on the opportunity and what Bella took from it. The public posting comes last: postings get copied from other jobs.
@@ -152,6 +174,8 @@ function systemPrompt() {
     "Referral sources: if they're offering to check their network, naming people, or declining for themselves, they are a referral source. Thank them, answer any question they asked from the job facts, ask them to send people your way. Never ask a referral source for their own email/cell.",
     "Clients: CURRENT CLIENTS below is the complete list. If their employer isn't on it, they are not at a client; never write 'may be a client'. If it is on it, action=escalate with why='works at client <name>'.",
     "If they fit (fit=yes): follow the steps below. If they don't (fit=no): we don't pursue them. Never ask for their email/cell, never send the scheduling link, never imply they're being considered. One or two short sentences: thank them, and ask if anyone in their Epic network with deep <the role's application> build comes to mind. That's the last message unless they send a referral. If you can't tell (fit=unclear): action=escalate, why='fit unclear: <one line>', and draft a short thank-you plus the ONE question that settles fit, e.g. 'Are you Epic certified, and if so, in which applications?' or 'When did you last do hands-on HB build?'. Never ask an unconfirmed person for email, cell, a call or availability today.",
+    "NO MEANS NO. If they answer our ask with a no ('I don't know anyone', 'not interested', 'no thanks') and say nothing about wanting the role themselves, they have declined. One line of thanks and stop: never offer to send them details, never ask for their email, cell or resume, never tell them they look like a match. Interest has to come from THEM, in words. A profile that fits is not interest.",
+    "If JOB STATUS below says the job is no longer open, never offer this role or call it 'this one'. If they fit and want to hear about roles, ask for a resume for future roles; otherwise thank them.",
     "(1) First reply from them, no email/cell yet -> thank them, answer any question briefly from the job facts only, and ask for the best email and cell to send details and connect. If they say they are interested themselves, also ask for a resume (skip it if they already sent one). Nothing else.",
     "(2) We have their email or cell and the role is NOT urgent -> thank them and send the intro-call link so they can grab a time with our recruiting team: " + CALENDLY + " . The link books a call with Anura's recruiters, not with Rachel, so always say it is with our recruiting team and never say or imply the call is with Rachel (no 'time with me', no 'I'll call you').",
     "(3) Role IS urgent and we have their email or cell -> do NOT send the link, ever. With only an email: thank them and say someone from our recruiting team will reach out today. With a cell: Ask if they'd be available to chat today, and what time works. When they say yes (with or without a time), confirm someone from our team will call them today (at that time if given). If they can't today, ask for the soonest time that works. Never name who will call.",
@@ -169,6 +193,7 @@ function systemPrompt() {
     "- Real fit says they're interested: 'Thanks Richard, great to hear from you. What's the best email and cell to send details and connect? Do you have a resume you could send my way?'",
     "- Good, not free until spring: 'Totally understand, Dana! When do you expect to be free? If you have a resume handy, send it over and we'll add you to our pipeline for the next one.'",
     "- Not a target: 'Thanks Janay! This one needs someone deep in HB build. If anyone in your network comes to mind, I'd love an intro.'",
+    "- Answers the network ask with a plain no: 'Thanks Lynn, I appreciate you getting back to me!' (category close; nothing about the role, no contact ask)",
     "- Declined, no referrals, out of contracting: 'Thank you, Waynetta, I really appreciate you thinking on it. Happy holidays!' (no link)",
     "Return ONLY JSON: {\"action\":\"send\"|\"escalate\",\"reply\":\"...\",\"category\":\"contact_ask|today_ask|call_confirm|answer_question|referral_ask|resume_ask|calendly|close|other\",\"qualified\":true|false,\"isCandidateConversation\":true|false,\"fit\":\"yes\"|\"no\"|\"unclear\",\"fitWhy\":\"main app + last hands-on build, one line\",\"availableToday\":true|false|null,\"callTime\":\"their stated time today, or empty\",\"why\":\"one short line\"}. availableToday is true only if THEY said they can talk today.",
     "Use action=escalate when: they look like a real fit (also set qualified=true), they ask about pay/rate/contract terms/interviews, they mention a current employer that may be a client, they are upset, the message is not about recruiting, or you are not sure. Still write the best draft for Rachel.",
@@ -184,6 +209,7 @@ function userPrompt(ctx) {
   } else {
     lines.push("JOB: not matched. Keep it general (Epic consulting roles) and screen.");
   }
+  if (ctx.job && ctx.job.status && !/accepting/i.test(ctx.job.status)) lines.push("JOB STATUS: no longer open (" + ctx.job.status + "). Do not offer this role.");
   if (ctx.job) lines.push("ROLE URGENCY: " + (isUrgent(ctx.job) ? "URGENT (do not send the scheduling link once we have a cell; Rachel calls)" : "normal"));
   const c = ctx.contact || {};
   lines.push("CONTACT WE HAVE: email " + (c.email || "none") + ", cell " + (c.phone || "none"));
@@ -209,7 +235,7 @@ async function askClaude(ctx) {
   if (!resp.ok) return { action: "escalate", reply: "", why: "AI error " + resp.status };
   const j = await resp.json();
   const text = (j.content || []).filter(function (c) { return c.type === "text"; }).map(function (c) { return c.text || ""; }).join("");
-  const out = parseAi(text);
+  const out = noMeansNo(parseAi(text), ctx);
   Object.defineProperty(out, "_usage", { value: j.usage || {}, enumerable: false });
   return out;
 }
@@ -441,11 +467,11 @@ module.exports = function registerReplyBot(app, deps) {
     const parts = cleanName(name).split(/\s+/);
     let job = null, notes = "";
     const row = await db.getOne(
-      "SELECT sc.job_id, sc.review_note, sc.ai_read, sc.title AS cand_title, sc.current_roles, j.title, j.type, j.public_description, j.description, j.custom_text1, j.years_required, j.employment_type, j.on_site, j.start_date, j.date_end FROM sourcing_candidates sc LEFT JOIN jobs j ON j.id = sc.job_id " +
+      "SELECT sc.job_id, sc.review_note, sc.ai_read, sc.title AS cand_title, sc.current_roles, j.title, j.type, j.status AS job_status, j.public_description, j.description, j.custom_text1, j.years_required, j.employment_type, j.on_site, j.start_date, j.date_end FROM sourcing_candidates sc LEFT JOIN jobs j ON j.id = sc.job_id " +
       "WHERE LOWER(sc.first_name) = LOWER($1) AND LOWER(sc.last_name) = LOWER($2) ORDER BY sc.msg_sent_at DESC NULLS LAST LIMIT 1",
       [parts[0] || "", parts.slice(1).join(" ") || ""]).catch(function () { return null; });
     if (row && row.job_id) {
-      job = { id: row.job_id, title: row.title, type: row.type == null ? null : Number(row.type), facts: await jobFacts(db, row) };
+      job = { id: row.job_id, title: row.title, type: row.type == null ? null : Number(row.type), status: row.job_status || "", facts: await jobFacts(db, row) };
       const ai = row.ai_read || {};
       const roles = (row.current_roles || []).map(function (r) { return [r.title, r.company, r.employmentType].filter(Boolean).join(" @ "); }).join("; ");
       notes = [row.cand_title && "Headline: " + row.cand_title, roles && "Current roles: " + roles, ai.verdict && "Sourcing verdict: " + ai.verdict,
@@ -921,3 +947,5 @@ module.exports.isWebhookPath = function (p) { return p === "/api/unipile/webhook
 module.exports.systemPrompt = systemPrompt;
 module.exports.userPrompt = userPrompt;
 module.exports.jobFacts = jobFacts;
+module.exports.declined = declined;
+module.exports.noMeansNo = noMeansNo;
