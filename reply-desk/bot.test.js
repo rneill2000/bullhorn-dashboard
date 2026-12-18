@@ -272,3 +272,23 @@ test("K111 a job that is covered or closed is never offered in a reply", functio
   assert.match(bot.systemPrompt(), /NO MEANS NO/);
   assert.match(bot.systemPrompt(), /'Resolute' alone[^\n]*could be HB or PB/);
 });
+
+test("K115 Bella never asks the certification question in a reply; she asks for a resume", function () {
+  const p = bot.systemPrompt();
+  assert.match(p, /NEVER ask whether they are Epic certified/); assert.doesNotMatch(p, /Quick question: are you Epic certified/);
+  const ctx = { name: "Dana Lee", messages: [{ fromUs: true, text: "Anyone come to mind?" }, { fromUs: false, text: "I might be interested myself" }] };
+  const a = bot.noCertQuiz({ fit: "unclear", category: "other", reply: "Thanks Dana, great to hear from you! Quick question: are you Epic certified in Cadence, Prelude and Referrals, or is Prelude a proficiency?" }, ctx);
+  assert.equal(a.reply, "Thanks Dana, great to hear from you! Do you have a resume you could send my way?"); assert.equal(a.category, "resume_ask");
+  for (const q of ["Quick question first: are you Epic certified in Resolute HB?", "Are you Epic certified, and if so, in which applications?", "Which Epic applications are you certified in?", "Do you hold an active Epic certification in MyChart?", "Is Prelude a certification or a proficiency for you?"])
+    assert.doesNotMatch(bot.noCertQuiz({ fit: "unclear", reply: "Thanks Dana. " + q }, ctx).reply, /certif|proficien/i, q);
+  // Already asking for a resume, or one is in hand: the question just goes.
+  assert.equal(bot.noCertQuiz({ fit: "yes", reply: "Thanks Dana! Are you Epic certified in HB? Do you have a resume you could send my way?" }, ctx).reply, "Thanks Dana! Do you have a resume you could send my way?");
+  assert.equal(bot.noCertQuiz({ fit: "unclear", reply: "Thanks Dana, got it. Are you Epic certified in HB?" }, Object.assign({ resume: "cv text" }, ctx)).reply, "Thanks Dana, got it.");
+  // Not a fit: no resume ask is added. Telling them our rule is not a question and stays.
+  assert.equal(bot.noCertQuiz({ fit: "no", reply: "Thanks Dana. Are you Epic certified?" }, ctx).reply, "Thanks Dana.");
+  const close = "Thanks for letting me know, Dana. Unfortunately we only work with Epic-certified consultants, but I appreciate your time.";
+  assert.equal(bot.noCertQuiz({ fit: "no", reply: close }, ctx).reply, close);
+  // Twice in a row behaves the same (the pattern keeps no state).
+  assert.match(bot.noCertQuiz({ fit: "unclear", reply: "Thanks! Are you Epic certified?" }, ctx).reply, /resume/);
+  assert.match(bot.noCertQuiz({ fit: "unclear", reply: "Thanks! Are you Epic certified?" }, ctx).reply, /resume/);
+});
