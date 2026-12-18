@@ -97,11 +97,23 @@ function create(deps) {
       try {
         const open = Object.keys(seen).filter(function (k) { return seen[k].open; });
         out.flagged = open.length;
-        const got = await search({ keywords: q, spotlights: ["OPEN_TO_WORK"] }, null, null);
+        // Every page of the filtered search, not only the first: Evergreen had 192 matches and the first page holds 100.
+        let got = await search({ keywords: q, spotlights: ["OPEN_TO_WORK"] }, null, null), complete = false;
         out.filter = { total: got.data && got.data.total_count != null ? got.data.total_count : null, plain: plainTotal, worked: got.via === "recruiter" && filterWorked(got.data && got.data.total_count, plainTotal) };
-        if (out.filter.worked) items(got.data).forEach(function (p) { const id = blurbs.id(p); if (id && worksAt(p, firm) && open.indexOf(String(id)) < 0) open.push(String(id)); });
+        for (let page = 0; out.filter.worked && page < PAGES; page++) {
+          if (got.via !== "recruiter") break; // the road changed mid-way: what came back is not filtered
+          const list = items(got.data);
+          list.forEach(function (p) { const id = blurbs.id(p); if (id && worksAt(p, firm) && open.indexOf(String(id)) < 0) open.push(String(id)); });
+          const next = got.data.next_cursor || got.data.cursor || (got.data.paging && (got.data.paging.next_cursor || got.data.paging.cursor)) || null;
+          if (!next || !list.length) { complete = true; break; }
+          got = await search({ keywords: q, spotlights: ["OPEN_TO_WORK"] }, next, "recruiter");
+        }
+        out.filter.complete = complete;
         if (open.length) await db.query("UPDATE firm_people SET open_to_work = TRUE, open_seen = NOW() WHERE firm = $1 AND li_id = ANY($2::text[])", [firm.key, open]);
-        await db.query("UPDATE firm_people SET open_to_work = FALSE WHERE firm = $1 AND open_to_work AND NOT (li_id = ANY($2::text[]))", [firm.key, open]);
+        // Marks are cleared for people this look did see and did not confirm. Someone outside this look's search keeps theirs:
+        // each look asks a different way, so it can't speak for people it never saw.
+        const sawAll = Object.keys(seen);
+        if (!out.filter.worked || complete) await db.query("UPDATE firm_people SET open_to_work = FALSE WHERE firm = $1 AND open_to_work AND li_id = ANY($3::text[]) AND NOT (li_id = ANY($2::text[]))", [firm.key, open, sawAll]);
         out.open = open.length;
       } catch (e) { console.error("[Firm watch] open to work at " + firm.key + ": " + e.message); }
     }

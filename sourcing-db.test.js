@@ -304,9 +304,10 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
       { id: "m2", name: "Dan Ruiz", headline: "Epic HB Analyst at Medix", current_positions: [{ role: "HB Analyst", company: "Medix" }] },
       { id: "m3", name: "Old Hand", headline: "Formerly Medix", current_positions: [{ role: "Analyst", company: "Mayo Clinic" }] },
       { id: "m4", name: "LinkedIn Member", headline: "Epic Consultant at Medix" }];
+    let fwOpenPage2 = []; const fwOpenCalls = [];
     let fwOpen = [fwPage[0]], fwOpenTotal = 12; // who Recruiter's open-to-work filter returns, and how many it says there are
     const fw = require("./firm-watch").create({ db, now: () => fwNow, search: async (body, cursor, road) => {
-      if (body.spotlights) return { via: "recruiter", data: { items: fwOpen, total_count: fwOpenTotal } };
+      if (body.spotlights) { fwOpenCalls.push(cursor); return { via: "recruiter", data: cursor ? { items: fwOpenPage2 } : { items: fwOpen, total_count: fwOpenTotal, next_cursor: fwOpenPage2.length ? "o2" : undefined } }; }
       fwCalls.push([body.keywords, cursor, road]); return { via: "recruiter", data: cursor ? { items: [] } : { items: fwPage, next_cursor: "c2", total_count: 300 } }; } });
     const fwFirst = await fw.sweep(fwMedix);
     assert.deepEqual([fwFirst.found, fwFirst.kept, fwFirst.added, fwFirst.via], [4, 3, 3, "recruiter"]); // the person who left is not kept
@@ -333,6 +334,12 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     // A person's own flag counts whatever the filter does.
     fwPage[1].is_open_to_work = true; const fwFlag = await fw.sweep(fwMedix); delete fwPage[1].is_open_to_work;
     assert.deepEqual([fwFlag.flagged, fwFlag.open], [1, 1]);
+    // K118 every page of the open-to-work results is read, so someone on page two is marked too.
+    fwOpen = [fwPage[0]]; fwOpenTotal = 12; fwOpenPage2 = [fwPage[1]]; fwOpenCalls.length = 0;
+    const fwDeep = await fw.sweep(fwMedix);
+    assert.deepEqual([fwDeep.open, fwDeep.filter.complete, fwOpenCalls], [2, true, [null, "o2"]]);
+    assert.deepEqual((await fw.people("medix")).filter(x => x.open_to_work).map(x => x.name).sort(), ["Dan Ruiz", "Mia Stone"]);
+    fwOpenPage2 = [];
     fwOpen = [fwPage[0]]; fwOpenTotal = 12; await fw.sweep(fwMedix);
     assert.equal(fwBy("").candidate_id, null); // a hidden name is kept but matched to nobody
     const fwSum = await fw.summary(), fwRow = fwSum.firms.find(f => f.key === "medix");
