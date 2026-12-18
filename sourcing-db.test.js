@@ -308,7 +308,10 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     const fwFirst = await fw.sweep(fwMedix);
     assert.deepEqual([fwFirst.found, fwFirst.kept, fwFirst.added, fwFirst.via], [4, 3, 3, "recruiter"]); // the person who left is not kept
     assert.deepEqual(fwCalls, [['"Medix" AND Epic', null, null], ['"Medix" AND Epic', "c2", "recruiter"]]);
-    assert.equal((await fw.sweep(fwMedix)).added, 0); // seen again, not new again
+    const fwSecond = await fw.sweep(fwMedix);
+    assert.equal(fwSecond.added, 0); // seen again, not new again
+    assert.equal(fwSecond.query, '"Medix"'); // each look asks a different way, so a big firm is reached past one search's limit
+    assert.equal((await fw.sweep(fwMedix)).query, '"Medix" AND (analyst OR consultant)');
     const fwPeople = await fw.people("medix"), fwBy = n => fwPeople.find(x => x.name === n);
     assert.equal(fwPeople.length, 3);
     assert.deepEqual([fwBy("Mia Stone").candidate_id, fwBy("Mia Stone").messaged, fwBy("Mia Stone").title, fwBy("Mia Stone").degree, fwBy("Mia Stone").url, fwBy("Mia Stone").dnu], [9301, "#328", "MyChart Consultant", 2, "https://www.linkedin.com/in/mia-stone", false]);
@@ -323,7 +326,10 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     assert.equal(await fw.due(), null);
     fwNow += 25 * 3600000; assert.equal((await fw.due()).key, "medix");
     const fwBad = require("./firm-watch").create({ db, now: () => fwNow, search: async () => { throw new Error("LinkedIn is down"); } });
-    assert.match((await fwBad.sweep(fwMedix)).problem, /LinkedIn is down/);
+    const fwBadLook = await fwBad.sweep(fwMedix);
+    assert.match(fwBadLook.problem, /LinkedIn is down/);
+    assert.equal((await fw.sweep(fwMedix)).query, fwBadLook.query); // a failed look doesn't use up its angle
+    await fwBad.sweep(fwMedix);
     assert.equal((await fwBad.summary()).firms.find(f => f.key === "medix").total, 3); // nobody is lost when a look fails
     for (const f of fwFirms.FIRMS) if (f.key !== "medix") await fw.sweep(f); // the others are fresh, so only the failed one can come due
     fwNow += 30 * 60000; assert.equal(await fwBad.due(), null); fwNow += 40 * 60000; assert.equal((await fwBad.due()).key, "medix");
