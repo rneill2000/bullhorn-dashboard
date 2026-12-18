@@ -18,6 +18,16 @@ const DAY = 864e5, PAGES = 10, NEW_DAYS = 7;
 const ANGLES = [" AND Epic", "", " AND (analyst OR consultant)", " AND (manager OR director OR lead OR architect OR principal)", " AND (certified OR certification)", " NOT Epic"];
 /** The search for a firm's n-th look. */
 function queryFor(firm, n) { return firm.search + ANGLES[(Number(n) || 0) % ANGLES.length]; }
+/**
+ * Did the open-to-work filter really filter? The first live look marked a firm's president and its accountants as open
+ * to work (Dec 18 2026): the filter had been ignored and the plain first page came back. So its results count only when
+ * LinkedIn reports a total for both searches and the filtered total is clearly smaller. Otherwise only a person's own
+ * flag counts.
+ */
+function filterWorked(filteredTotal, plainTotal) {
+  const a = Number(filteredTotal), b = Number(plainTotal);
+  return filteredTotal != null && plainTotal != null && isFinite(a) && isFinite(b) && b > 0 && a <= b * 0.6;
+}
 /** LinkedIn's own "Open to work" flag, when the result carries it. */
 const isOpen = function (p) { return !!p && (p.is_open_to_work === true || p.is_recently_open_to_work === true); };
 const items = function (j) { return (j && (j.items || j.data || j.results)) || (Array.isArray(j) ? j : []); };
@@ -58,11 +68,12 @@ function create(deps) {
     await ensure();
     const before = await last(firm), n = (before && Number(before.n)) || 0, q = queryFor(firm, n);
     const out = { firm: firm.key, query: q, found: 0, kept: 0, added: 0, via: "", problem: "" }, seen = {};
-    let cursor = null, road = null;
+    let cursor = null, road = null, plainTotal = null;
     try {
       for (let page = 0; page < PAGES; page++) {
         const got = await search({ keywords: q }, cursor, road), j = got.data; road = got.via; out.via = road;
         const list = items(j); out.found += list.length;
+        if (page === 0 && j && j.total_count != null) plainTotal = j.total_count;
         list.forEach(function (p) { const id = blurbs.id(p); if (id && !seen[id] && worksAt(p, firm)) seen[id] = rowOf(p, firm); });
         cursor = j.next_cursor || j.cursor || (j.paging && (j.paging.next_cursor || j.paging.cursor)) || null;
         if (!cursor || !list.length) break;
@@ -79,19 +90,19 @@ function create(deps) {
         [JSON.stringify(rows).replace(/\\u0000/g, "")]);
       out.added = r.filter(function (x) { return x.added; }).length;
     }
-    // Who at this firm is open to work: Recruiter's own filter, one extra search. Only Recruiter can ask this, so on the
-    // other road the marks are left as they were. A complete answer also clears people who have closed it since.
+    // Who at this firm is open to work. A person's own flag always counts. Recruiter's open-to-work filter counts only
+    // when it can be shown to have filtered (filterWorked). Anyone not confirmed this look loses the mark: a wrong
+    // "open to work" is worse than a missing one.
     if (!out.problem && out.via === "recruiter") {
       try {
-        const open = [], got = await search({ keywords: firm.search, spotlights: ["OPEN_TO_WORK"] }, null, null);
-        if (got.via === "recruiter") {
-          items(got.data).forEach(function (p) { const id = blurbs.id(p); if (id && worksAt(p, firm)) open.push(String(id)); });
-          Object.keys(seen).forEach(function (k) { if (seen[k].open && open.indexOf(k) < 0) open.push(k); });
-          const more = got.data.next_cursor || got.data.cursor || (got.data.paging && (got.data.paging.next_cursor || got.data.paging.cursor));
-          if (open.length) await db.query("UPDATE firm_people SET open_to_work = TRUE, open_seen = NOW() WHERE firm = $1 AND li_id = ANY($2::text[])", [firm.key, open]);
-          if (!more) await db.query("UPDATE firm_people SET open_to_work = FALSE WHERE firm = $1 AND open_to_work AND NOT (li_id = ANY($2::text[]))", [firm.key, open]);
-          out.open = open.length;
-        }
+        const open = Object.keys(seen).filter(function (k) { return seen[k].open; });
+        out.flagged = open.length;
+        const got = await search({ keywords: q, spotlights: ["OPEN_TO_WORK"] }, null, null);
+        out.filter = { total: got.data && got.data.total_count != null ? got.data.total_count : null, plain: plainTotal, worked: got.via === "recruiter" && filterWorked(got.data && got.data.total_count, plainTotal) };
+        if (out.filter.worked) items(got.data).forEach(function (p) { const id = blurbs.id(p); if (id && worksAt(p, firm) && open.indexOf(String(id)) < 0) open.push(String(id)); });
+        if (open.length) await db.query("UPDATE firm_people SET open_to_work = TRUE, open_seen = NOW() WHERE firm = $1 AND li_id = ANY($2::text[])", [firm.key, open]);
+        await db.query("UPDATE firm_people SET open_to_work = FALSE WHERE firm = $1 AND open_to_work AND NOT (li_id = ANY($2::text[]))", [firm.key, open]);
+        out.open = open.length;
       } catch (e) { console.error("[Firm watch] open to work at " + firm.key + ": " + e.message); }
     }
     // A failed look is tried again in an hour, not tomorrow.
@@ -143,4 +154,4 @@ function register(app, deps) {
   return w;
 }
 
-module.exports = { register: register, create: create, worksAt: worksAt, rowOf: rowOf, queryFor: queryFor, ANGLES: ANGLES };
+module.exports = { register: register, create: create, worksAt: worksAt, rowOf: rowOf, queryFor: queryFor, ANGLES: ANGLES, filterWorked: filterWorked };
