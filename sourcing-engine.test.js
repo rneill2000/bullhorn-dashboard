@@ -100,3 +100,39 @@ test("K105 Bella reads the job's fields and every team note on the opportunity, 
   assert.doesNotMatch(txt, /PUBLIC POSTING/); // same as the description
   assert.doesNotMatch(engine.jobText({ id: 9, title: "T", description: "d" }), /WHAT OUR TEAM WROTE|JOB FIELDS/);
 });
+
+test("K108 a Recruiter search body becomes a regular LinkedIn search: titles fold into the keywords", function () {
+  assert.deepEqual(engine.classicBody({ network_distance: [1], keywords: 'Epic AND ("MyChart")', job_title: [{ name: "MyChart Analyst" }, { name: 'Epic "Consultant"' }] }),
+    { keywords: 'Epic AND ("MyChart") AND ("MyChart Analyst" OR "Epic Consultant")', network_distance: [1] });
+  assert.deepEqual(engine.classicBody({ keywords: "Epic AND MyChart" }), { keywords: "Epic AND MyChart" });
+  assert.deepEqual(engine.classicBody({ recruiting_activity: [{}] }), { keywords: "" });
+});
+
+test("K108 when Recruiter search fails, the same search goes through regular LinkedIn, and Recruiter is left alone for 30 minutes", async function () {
+  let t = 1000; const calls = [], state = { offUntil: 0, why: "" };
+  let recruiterWorks = false;
+  const ask = engine.searchRoad({ state: state, now: function () { return t; }, explain: function (e) { return "why: " + e.message; },
+    recruiter: async function (body, cursor) { calls.push(["recruiter", cursor]); if (!recruiterWorks) throw new Error("500"); return { items: [{ id: "r" }], next_cursor: "rc" }; },
+    classic: async function (body, cursor) { calls.push(["classic", body.keywords, cursor]); return { items: [{ id: "c" }], next_cursor: "cc" }; } });
+  const a1 = await ask({ keywords: "Epic", job_title: [{ name: "Analyst" }] }, null, null);
+  assert.equal(a1.via, "classic"); assert.equal(a1.data.items[0].id, "c");
+  assert.equal(state.why, "why: 500");
+  assert.deepEqual(calls, [["recruiter", null], ["classic", 'Epic AND ("Analyst")', null]]);
+  // Next page, and the next job: no more Recruiter calls while it is closed; the classic cursor carries on.
+  await ask({ keywords: "Epic" }, "cc", "classic");
+  assert.deepEqual(calls[2], ["classic", "Epic", "cc"]); assert.equal(calls.length, 3);
+  // A Recruiter cursor from before the switch is never handed to the other search.
+  await ask({ keywords: "Epic" }, "rc", "recruiter");
+  assert.deepEqual(calls[3], ["classic", "Epic", null]);
+  // After 30 minutes Recruiter is tried again, and used when it works; a classic cursor isn't handed to it.
+  t += 30 * 60 * 1000; recruiterWorks = true;
+  const back = await ask({ keywords: "Epic" }, "cc", "classic");
+  assert.equal(back.via, "recruiter"); assert.deepEqual(calls[4], ["recruiter", null]);
+});
+
+test("K108 a failure on the road it ends on is still an error, and the list says which road was used", async function () {
+  const ask = engine.searchRoad({ state: { offUntil: 0, why: "" }, recruiter: async function () { throw new Error("500"); }, classic: async function () { const e = new Error("429"); e.rateLimited = true; throw e; } });
+  await assert.rejects(ask({ keywords: "x" }), /429/);
+  const note = engine.doneNote({ people: [], job: { app: "MyChart" }, stats: { linkedin: { found: 40, skipped: 30, read: 5, via: "classic", viaWhy: "your Recruiter seat is signed out" } } });
+  assert.match(note, /^Recruiter search isn't working \(your Recruiter seat is signed out\), so these came from regular LinkedIn search\. LinkedIn: 40 found/);
+});

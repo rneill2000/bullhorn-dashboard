@@ -139,6 +139,8 @@ function explain(e) {
   if (e.sessionConflict) return "your Recruiter seat is open somewhere else";
   if (e.rateLimited) return "today's LinkedIn " + (e.kind ? "limit for " + e.kind : "request limit") + " is used up" + (e.retryAfterSec ? "; try again in about " + Math.max(1, Math.round(e.retryAfterSec / 3600)) + " hr" : "");
   if (e.status === 401) return "LinkedIn is disconnected in Unipile";
+  // A dead Recruiter sign-in showed up as a bare "500 internal error" for a day (Dec 17 2026). Say where to look.
+  if (e.status >= 500) return "Unipile returned an error (" + e.status + "). If it keeps happening, check that LinkedIn and Recruiter both show Operational on Unipile's Accounts page";
   return String(e.message || e).slice(0, 120);
 }
 
