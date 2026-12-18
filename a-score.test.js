@@ -105,7 +105,7 @@ test("the best firms count: Medix, Evergreen and Incisive most, Pivot Point next
   assert.match(pivot.why, /was at Pivot Point Consulting/);
   assert.equal(a.firm({ company: "EvergreenHealth" }), null); // a hospital, not the firm
   assert.equal(a.firm({ company: "Evergreen Healthcare Partners" }).tier, 1);
-  assert.equal(a.firm({ company: "Health Data Movers" }).tier, 1);
+  assert.equal(a.firm({ company: "Health Data Movers" }).tier, 2); // with Pivot Point (Rachel, Dec 18 2026)
   assert.equal(a.firm({ company: "Pivot Point Consulting", competitorFirms: ["Medix"] }).name, "Medix"); // the better firm wins
   assert.equal(a.firm({ company: "Nordic", competitorFirms: ["Incisive"] }).now, false);
   assert.equal(a.firm({ company: "Mayo Clinic" }), null);
