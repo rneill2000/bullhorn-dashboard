@@ -120,3 +120,13 @@ test("PB and HB are different skills: both certifications, one main app", functi
   assert.equal(pb.band, "A");
   assert.equal(a.handsOn({ mainApp: "Professional Billing" }, { app: "Resolute HB" }), "none");
 });
+
+test("K120 open to work never excludes anyone; it counts most for a health-system employee", function () {
+  const job = { app: "MyChart", role: "analyst" }, base = { certifications: ["MyChart"], mainApp: "MyChart" };
+  const fte = Object.assign({ currentType: "health_system_fte" }, base), con = Object.assign({ currentType: "consultant_w2" }, base);
+  assert.equal(a.score(Object.assign({ openToWork: true }, fte), job).score, a.score(fte, job).score + 10);
+  assert.match(a.score(Object.assign({ openToWork: true }, fte), job).why, /open to work while employed by a health system/);
+  assert.equal(a.score(Object.assign({ openToWork: true }, con), job).score, a.score(con, job).score + 3);
+  // Not showing it changes nothing: same score, same band, not out.
+  assert.deepEqual([a.score(Object.assign({ openToWork: false }, con), job).score, a.score(Object.assign({ openToWork: false }, con), job).out], [a.score(con, job).score, undefined]);
+});
