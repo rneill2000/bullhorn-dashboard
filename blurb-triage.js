@@ -54,6 +54,7 @@ function rulesOut(p, ctx) {
 }
 
 const SYS = [
+  require("./epic-apps").GUIDE, "",
   "You skim LinkedIn Recruiter search results for a senior Epic recruiter and decide whose full profile is worth opening. Opening is expensive; skipping someone good is worse.",
   "skip = the blurb itself shows a clear no for THIS job: wrong profession, no sign of Epic or health IT at all, only a different Epic application with nothing close to the ones that fit, a trainer, at-the-elbow or go-live support person, outside the US, or (for a project manager job) plainly an analyst, builder or engineer with no project or program management.",
   "Missing information is NOT a reason to skip. No certification shown, a short blurb, or an unclear title = open with a lower score.",

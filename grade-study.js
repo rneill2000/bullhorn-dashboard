@@ -18,6 +18,7 @@ const CONCURRENCY = 4;
 function stripHtml(s) { return String(s || "").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim(); }
 
 const SYSTEM = [
+  require("./epic-apps").GUIDE, "",
   "You are a senior Epic healthcare IT recruiter at Anura Connect (Madison, WI). Read one candidate's resume, our team's notes and their history with us, and extract facts. Facts only, from the text; never guess. Use null when unknown.",
   "Definitions: 'build' = hands-on configuration/build in an Epic application as an analyst or consultant. A certification is not build. 'Credentialed' (e.g. 'Credentialed in Resolute HB', 'Credentialed Trainer') is a TRAINER credential, not analyst work. Trainer, principal trainer, ATE/at-the-elbow, go-live support and super user are not analyst roles. Epic alumni = Epic Systems (Verona, WI) was their EMPLOYER; give their role there (implementation/application/TS = technical services/QA/trainer/other) and when they left.",
   "Competitor firms we recruit from: " + COMPETITORS.join(", ") + ".",

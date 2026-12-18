@@ -24,3 +24,12 @@ test("Epic certified only, judged from a full profile", function () {
   assert.strictEqual(hardExclude({ profileText: "Epic Certified - Resolute HB Administration" + pad }), null);
   assert.strictEqual(hardExclude({ title: "HB Analyst" }), null); // no full profile: can't judge here
 });
+
+test("K110 a word in the profile text isn't a title: analysts and PMs who trained super users or worked with trainers stay in", function () {
+  const text = "Epic certified in Resolute HB. Project manager for a 14-hospital install. Trained 200 super users, worked with the principal trainers on curriculum and ran at-the-elbow support planning for go-live support staff. Train-the-trainer sessions.";
+  assert.strictEqual(hardExclude({ title: "Epic Project Manager, PMP", profileText: text }), null);
+  // Their own title still rules them out, and so does a credential they hold, wherever it is written.
+  assert.ok(hardExclude({ title: "Principal Trainer", profileText: text }));
+  assert.ok(hardExclude({ title: "Epic Analyst", profileText: "Credentialed in Resolute HB." }));
+  assert.ok(hardExclude({ currentRoles: [{ title: "Epic Super User" }], profileText: text }));
+});

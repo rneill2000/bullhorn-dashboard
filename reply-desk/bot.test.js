@@ -229,3 +229,45 @@ test("K99 the scheduling link is the recruiting team's: drafts say the call is w
 });
 
 
+
+test("K110 replies know the Epic applications, the real job facts and the resume", async function () {
+  const p = bot.systemPrompt();
+  assert.match(p, /Resolute HB \(Hospital Billing[^\n]*vs Resolute PB/);
+  assert.match(p, /require MyChart build and configuration as the main work, not the certification/);
+  assert.match(p, /When THEIR RESUME is below, it outranks both/);
+  assert.match(p, /Role IS urgent and we have their email or cell -> do NOT send the link, ever/);
+  assert.match(p, /Never say you don't have something the facts include/);
+  const u = bot.userPrompt({ name: "Dana Lee", job: { id: 9, title: "HB Analyst", type: 1, facts: "Start: 2027-02-01" }, contact: {}, messages: [{ fromUs: false, text: "When does it start?" }], resume: "Epic PB analyst 2019-2023", profileText: "Epic Analyst PB/HB" });
+  assert.ok(u.indexOf("THEIR RESUME") < u.indexOf("LIVE LINKEDIN PROFILE"));
+  assert.match(u, /Start: 2027-02-01/);
+  // Job facts: fields, internal notes and Bella's read; the client's name is never in them.
+  const db = { getAll: async function () { return [{ action: "Client Call", comments_text: "Wants someone who can start Feb 1", date_added: Date.UTC(2026, 11, 17), commenting_person_name: "Peter" }]; },
+    getOne: async function () { return { v: JSON.stringify({ mustHave: ["HB certified"], keyPoints: ["Post-live stabilization"] }) }; } };
+  const f = await bot.jobFacts(db, { job_id: 9, title: "HB Analyst", description: "<p>Internal</p>", public_description: "Copied posting", start_date: Date.UTC(2027, 1, 1, 12), on_site: "Remote", client_name: "ChristianaCare" });
+  assert.match(f, /Start: 2027-02-01/); assert.match(f, /Onsite or remote: Remote/); assert.match(f, /Wants someone who can start Feb 1/);
+  assert.match(f, /Must-haves: HB certified/); assert.doesNotMatch(f, /ChristianaCare/);
+});
+
+test("K111 no means no: someone who answers the ask with a no gets a thank-you, never a pitch", function () {
+  const us = { fromUs: true, text: "Does anyone in your Epic network come to mind?" };
+  const no = function (t) { return bot.declined([us, { fromUs: false, text: t }]); };
+  for (const t of ["Hi Rachel, no I don\u2019t know anyone.", "Not interested, thanks", "No thanks!", "Nobody comes to mind, sorry", "I can't think of anyone", "I'm not looking right now"]) assert.equal(no(t), true, t);
+  for (const t of ["I might be interested myself", "No one comes to mind but what's the rate?", "Not sure, can you send more details?", "Yes, let me ask around", "I don't know anyone, but I'm available in March"]) assert.equal(no(t), false, t);
+  assert.equal(bot.declined([us]), false);
+  const ctx = { name: "Lynn S.", messages: [us, { fromUs: false, text: "Hi Rachel, no I don\u2019t know anyone." }] };
+  const out = bot.noMeansNo({ action: "escalate", qualified: true, fit: "yes", category: "contact_ask", reply: "Thanks Lynn, I appreciate it. Your HB background looks like a strong match for this one, so I'd be happy to send you the details. What's the best email and cell to reach you?" }, ctx);
+  assert.equal(out.reply, "Thanks Lynn, I appreciate you getting back to me!");
+  assert.equal(out.category, "close"); assert.equal(out.qualified, false); assert.match(out.why, /They said no/);
+  // A plain thank-you is left alone, and so is a draft to someone who did show interest.
+  assert.equal(bot.noMeansNo({ reply: "Thank you, Lynn. Happy holidays!" }, ctx).reply, "Thank you, Lynn. Happy holidays!");
+  const keen = { name: "Dana Lee", messages: [us, { fromUs: false, text: "I might be interested myself" }] };
+  assert.match(bot.noMeansNo({ reply: "What's the best email and cell?" }, keen).reply, /email and cell/);
+});
+
+test("K111 a job that is covered or closed is never offered in a reply", function () {
+  const u = bot.userPrompt({ name: "Dana Lee", job: { id: 457, title: "HB Analyst", type: 3, status: "Covered", facts: "x" }, contact: {}, messages: [{ fromUs: false, text: "Tell me more" }] });
+  assert.match(u, /JOB STATUS: no longer open \(Covered\)\. Do not offer this role\./);
+  assert.doesNotMatch(bot.userPrompt({ name: "D", job: { id: 1, title: "t", status: "Accepting Candidates", facts: "x" }, contact: {}, messages: [] }), /JOB STATUS/);
+  assert.match(bot.systemPrompt(), /NO MEANS NO/);
+  assert.match(bot.systemPrompt(), /'Resolute' alone[^\n]*could be HB or PB/);
+});
