@@ -102,7 +102,37 @@ const publicUrl = function (p, full) {
   const x = full || {}, id = (p && p.public_identifier) || x.public_identifier;
   return (p && p.public_profile_url) || x.public_profile_url || (id ? "https://www.linkedin.com/in/" + encodeURIComponent(id) : null);
 };
-const DEGREE = { FIRST_DEGREE: 1, SECOND_DEGREE: 2, THIRD_DEGREE: 3, OUT_OF_NETWORK: 3 };
+const DEGREE = { FIRST_DEGREE: 1, SECOND_DEGREE: 2, THIRD_DEGREE: 3, OUT_OF_NETWORK: 3, DISTANCE_1: 1, DISTANCE_2: 2, DISTANCE_3: 3 };
+
+// Recruiter search is one road to LinkedIn, not the only one. When it fails (signed out, limit used up, Unipile error)
+// the same searches go through regular LinkedIn search on Rachel's personal sign-in, and she is told which road was used.
+// https://developer.unipile.com/v2.0/reference/performclassicpeoplesearch : keywords and connection degree only, pages by cursor.
+const RECRUITER_RETRY_MS = 30 * 60 * 1000;
+const recruiterSearch = { offUntil: 0, why: "" };
+/**
+ * One search call down whichever road works. o.recruiter(body, cursor) and o.classic(body, cursor) make the calls.
+ * Any Recruiter failure closes that road for 30 minutes, for every job, so a broken search isn't hammered.
+ * cursorVia: which road the cursor came from; a cursor from the other road is dropped (the search starts over there).
+ * Returns { via: "recruiter" | "classic", data }. Throws only when the road it ended on fails.
+ */
+function searchRoad(o) {
+  const st = o.state, now = o.now || Date.now;
+  return async function (body, cursor, cursorVia) {
+    if (now() >= st.offUntil) {
+      try { return { via: "recruiter", data: await o.recruiter(body, cursorVia === "classic" ? null : cursor) }; }
+      catch (e) { st.offUntil = now() + RECRUITER_RETRY_MS; st.why = o.explain ? o.explain(e) : String(e.message || e); }
+    }
+    return { via: "classic", data: await o.classic(classicBody(body), cursorVia === "classic" ? cursor : null) };
+  };
+}
+/** A Recruiter search body, as regular LinkedIn search can take it: titles fold into the keywords. */
+function classicBody(body) {
+  const b = body || {}, titles = (b.job_title || []).map(function (t) { return t && t.name; }).filter(Boolean).slice(0, 4);
+  const kw = [b.keywords, titles.length ? "(" + titles.map(function (t) { return '"' + String(t).replace(/"/g, "") + '"'; }).join(" OR ") + ")" : ""].filter(Boolean).join(" AND ");
+  const out = { keywords: kw };
+  if (Array.isArray(b.network_distance) && b.network_distance.length) out.network_distance = b.network_distance;
+  return out;
+}
 
 /** First and last name from LinkedIn itself. The AI's reading of them is only a backup. */
 function personName(p, f) {
@@ -140,7 +170,8 @@ function doneNote(r) {
   const ug = (r.stats && r.stats.pool && r.stats.pool.ungraded) || {};
   const n = (ug.read ? "Read " + ug.read + " more Bullhorn " + (ug.read === 1 ? "person" : "people") + " who had no grade. " : "") + (li.found ? "LinkedIn: " + li.found + " found, " + (li.skipped || 0) + " skipped from the blurb, " + ((li.read || 0) + (li.complete || 0)) + " profiles read" + (li.cached ? " (plus " + li.cached + " read before)" : "") + (li.left ? ", " + li.left + " more worth reading" : "") + ". " : "") + (li.remembered ? li.remembered + " from profiles read for other jobs. " : "") +
     (li.offNotes ? li.offNotes + " left out because of your notes. " : "") + "Kept " + r.people.length + " (" + a + " look like your A's). App: " + (r.job.app || "?") + ".";
-  if (!li.problem) return n;
+  const road = li.via === "classic" ? "Recruiter search isn't working (" + (li.viaWhy || "no reason given") + "), so these came from regular LinkedIn search. " : "";
+  if (!li.problem) return road + n;
   if (li.found && !li.read && !li.complete) return "No new profiles opened: " + li.problem + "." + (li.thin ? " Showing " + li.thin + " straight from the search results, not fully read." : "") + " " + n;
   return (li.read ? "LinkedIn stopped after " + li.read + " profiles: " : "LinkedIn search didn't work, so these are Bullhorn people only: ") + li.problem + ". " + n;
 }
@@ -315,14 +346,20 @@ module.exports = function registerSourcingEngine(app, deps) {
     const done = again ? await peopleDb.decidedFor(db, job.id).catch(function () { return new Set(); }) : new Set();
     let calls = 0; const pages = again ? MAX_AGAIN : 2;
     const searches = again ? searchPlan(job).slice(0, 2).reverse() : searchPlan(job); // everyone by title first, then her connections
+    const classic = function () { return Date.now() < recruiterSearch.offUntil; };
+    const ask = searchRoad({ state: recruiterSearch, explain: unipile.explain,
+      recruiter: function (body, cursor) { return pacedSearch(function () { return uni("/" + ACC() + "/linkedin/recruiter/search/people?limit=100" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""), { method: "POST", body: JSON.stringify(body) }); }); },
+      classic: function (body, cursor) { return pacedSearch(function () { return uni("/" + ACC() + "/linkedin/search/people" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""), { method: "POST", body: JSON.stringify(body) }); }); } });
     for (let i = 0; i < searches.length && hits.length < MAX_HITS; i++) {
       const rec = { q: searches[i].q, hits: 0, fresh: 0 }; st.searches.push(rec);
       say("Searching LinkedIn", i + 1, searches.length);
       try {
-        let cursor = null;
-        for (let page = 0; page < pages && hits.length < MAX_HITS && !(again && calls >= (i === 0 ? MAX_AGAIN - 1 : MAX_AGAIN)); page++) {
+        let cursor = null, road = null;
+        // Regular search gives short pages, so it gets one more of them.
+        for (let page = 0; page < (classic() ? pages + 1 : pages) && hits.length < MAX_HITS && !(again && calls >= (i === 0 ? MAX_AGAIN - 1 : MAX_AGAIN)); page++) {
           calls++;
-          const j = await pacedSearch(function () { return uni("/" + ACC() + "/linkedin/recruiter/search/people?limit=100" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""), { method: "POST", body: JSON.stringify(searches[i].body) }); });
+          const got = await ask(searches[i].body, cursor, road), j = got.data; road = got.via;
+          if (road === "classic") { rec.via = st.via = "classic"; st.viaWhy = recruiterSearch.why; }
           const list = items(j); rec.hits += list.length;
           if (list[0] && !st.keys) st.keys = Object.keys(list[0]).slice(0, 30);
           for (const p of list) { const id = blurbs.id(p); if (id && !seen.has(id)) { seen.add(id); if (done.has(String(id))) { st.old = (st.old || 0) + 1; continue; } hits.push(p); rec.fresh++; } }
@@ -565,3 +602,6 @@ module.exports.personName = personName;
 module.exports.doneNote = doneNote;
 module.exports.ungradedFit = ungradedFit;
 module.exports.jobText = jobText;
+module.exports.classicBody = classicBody;
+module.exports.searchRoad = searchRoad;
+module.exports.recruiterSearch = recruiterSearch;
