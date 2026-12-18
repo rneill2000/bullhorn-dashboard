@@ -30,3 +30,15 @@ test("K106 an email task with nobody's reply still gets its own card", () => {
   const g = people({ replies: [], tasks: [{ id: 9, kind: "email", name: "Marie Bai", to: "m@x.com" }] }, {});
   assert.equal(g.length, 1); assert.equal(g[0].head, undefined);
 });
+
+test("K113 the firm list on Today shows who is new, who is in Bullhorn, who was messaged, and never invites contact with a DNU", () => {
+  ctx.window.esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); // the page's own escaper
+  const html = ctx.window.TD.firmPeople([
+    { name: "Mia Stone", title: "MyChart Consultant", location: "Madison, WI", url: "https://www.linkedin.com/in/mia-stone", fresh: true, candidate_id: 9301, bh_status: "Active", messaged: "#328", degree: 1 },
+    { name: "Dan Ruiz", headline: "HB Analyst <script>", url: "javascript:alert(1)", dnu: true, candidate_id: 9302, bh_status: "DNU" },
+    { name: "", headline: "Epic Consultant at Medix" }]);
+  assert.match(html, /Mia Stone ↗/); assert.match(html, />New</); assert.match(html, /In Bullhorn · Active/); assert.match(html, /Messaged for #328/); assert.match(html, /1st connection/);
+  assert.match(html, /DNU: do not contact/); assert.doesNotMatch(html, /javascript:|<script>/);
+  assert.match(html, /Name hidden by LinkedIn/);
+  assert.match(ctx.window.TD.firmPeople(null), /Loading/);
+});

@@ -1,0 +1,120 @@
+"use strict";
+// The firm watch: everyone on LinkedIn who works at the firms with the best Epic consultants (firms.js), kept for good.
+// Rachel: "We always want to track and get in front of anyone working there." "We need to find consultants at our competitors."
+// One firm is swept a day at most every 24 hours, a few search calls each, so it never crowds out a job search.
+//   GET  /api/firm-watch            each firm: how many people, how many new this week, when it was last looked at
+//   GET  /api/firm-watch/:key       the people, newest first, with whether they're in Bullhorn and whether we've messaged them
+//   POST /api/firm-watch/:key/sweep look now
+//   POST /api/firm-watch/on         {on}
+
+const firms = require("./firms");
+const blurbs = require("./blurb-triage");
+const dnc = require("./do-not-contact");
+
+const DAY = 864e5, PAGES = 3, NEW_DAYS = 7;
+const items = function (j) { return (j && (j.items || j.data || j.results)) || (Array.isArray(j) ? j : []); };
+const DEGREE = { FIRST_DEGREE: 1, SECOND_DEGREE: 2, THIRD_DEGREE: 3, OUT_OF_NETWORK: 3, DISTANCE_1: 1, DISTANCE_2: 2, DISTANCE_3: 3 };
+
+/** Does this search result work at the firm now? Their current roles decide; when none are shown, their headline. */
+function worksAt(p, firm) {
+  const roles = blurbs.currentRoles(p);
+  if (roles.length) return roles.some(function (r) { return firm.re.test(r.company || ""); });
+  return firm.re.test(String((p && (p.headline || p.title)) || ""));
+}
+/** What we keep about them. A name LinkedIn hides ("LinkedIn Member") is kept blank: they can't be matched to Bullhorn. */
+function rowOf(p, firm) {
+  const roles = blurbs.currentRoles(p), here = roles.find(function (r) { return firm.re.test(r.company || ""); }) || {};
+  const full = String(blurbs.name(p) || "").split(",")[0].trim(), hidden = /^linkedin member$/i.test(full) || !full;
+  const parts = hidden ? [] : full.toLowerCase().replace(/[^a-z' -]+/g, " ").split(/\s+/).filter(Boolean);
+  return { li_id: String(blurbs.id(p)), firm: firm.key, name: hidden ? "" : full, first: parts[0] || "", last: parts.length > 1 ? parts.slice(1).join(" ") : "",
+    headline: String(p.headline || "").slice(0, 300), title: String(here.title || "").slice(0, 200), company: String(here.company || "").slice(0, 200), location: typeof p.location === "string" ? p.location.slice(0, 120) : "",
+    url: p.public_profile_url || (p.public_identifier ? "https://www.linkedin.com/in/" + encodeURIComponent(p.public_identifier) : p.profile_url || p.recruiter_profile_url || ""), degree: DEGREE[p.network_distance] || null };
+}
+
+function create(deps) {
+  const db = deps.db, search = deps.search, now = deps.now || Date.now;
+  let busy = false;
+  async function ensure() {
+    await db.query("CREATE TABLE IF NOT EXISTS engine_settings (k TEXT PRIMARY KEY, v TEXT)");
+    await db.query("CREATE TABLE IF NOT EXISTS firm_people (li_id TEXT NOT NULL, firm TEXT NOT NULL, name TEXT, first TEXT, last TEXT, headline TEXT, title TEXT, company TEXT, location TEXT, url TEXT, degree INTEGER, " +
+      "first_seen TIMESTAMPTZ DEFAULT NOW(), last_seen TIMESTAMPTZ DEFAULT NOW(), PRIMARY KEY (li_id, firm))");
+  }
+  const get = async function (k) { const r = await db.getOne("SELECT v FROM engine_settings WHERE k=$1", [k]); return r ? r.v : null; };
+  const put = function (k, v) { return db.query("INSERT INTO engine_settings (k, v) VALUES ($1,$2) ON CONFLICT (k) DO UPDATE SET v=EXCLUDED.v", [k, v]); };
+  const on = async function () { await ensure(); return (await get("firm_watch")) !== "off"; };
+
+  /** Look at one firm: search, keep the people who work there now, remember them. Returns { found, kept, added, via }. */
+  async function sweep(firm) {
+    await ensure();
+    const out = { firm: firm.key, found: 0, kept: 0, added: 0, via: "", problem: "" }, seen = {};
+    let cursor = null, road = null;
+    try {
+      for (let page = 0; page < PAGES; page++) {
+        const got = await search({ keywords: firm.search + " AND Epic" }, cursor, road), j = got.data; road = got.via; out.via = road;
+        const list = items(j); out.found += list.length;
+        list.forEach(function (p) { const id = blurbs.id(p); if (id && !seen[id] && worksAt(p, firm)) seen[id] = rowOf(p, firm); });
+        cursor = j.next_cursor || j.cursor || (j.paging && (j.paging.next_cursor || j.paging.cursor)) || null;
+        if (!cursor || !list.length) break;
+      }
+    } catch (e) { out.problem = String(e.message || e).slice(0, 200); }
+    const rows = Object.keys(seen).map(function (k) { return seen[k]; });
+    out.kept = rows.length;
+    if (rows.length) {
+      const r = await db.getAll("INSERT INTO firm_people (li_id, firm, name, first, last, headline, title, company, location, url, degree) " +
+        "SELECT li_id, firm, name, first, last, headline, title, company, location, url, degree FROM jsonb_to_recordset($1::jsonb) AS x(li_id text, firm text, name text, first text, last text, headline text, title text, company text, location text, url text, degree int) " +
+        "ON CONFLICT (li_id, firm) DO UPDATE SET last_seen=NOW(), name=COALESCE(NULLIF(EXCLUDED.name,''),firm_people.name), first=COALESCE(NULLIF(EXCLUDED.first,''),firm_people.first), last=COALESCE(NULLIF(EXCLUDED.last,''),firm_people.last), " +
+        "headline=COALESCE(NULLIF(EXCLUDED.headline,''),firm_people.headline), title=COALESCE(NULLIF(EXCLUDED.title,''),firm_people.title), company=COALESCE(NULLIF(EXCLUDED.company,''),firm_people.company), " +
+        "location=COALESCE(NULLIF(EXCLUDED.location,''),firm_people.location), url=COALESCE(NULLIF(EXCLUDED.url,''),firm_people.url), degree=COALESCE(EXCLUDED.degree,firm_people.degree) RETURNING (xmax = 0) AS added",
+        [JSON.stringify(rows).replace(/\\u0000/g, "")]);
+      out.added = r.filter(function (x) { return x.added; }).length;
+    }
+    // A failed look is tried again in an hour, not tomorrow.
+    await put("firmwatch:" + firm.key, JSON.stringify({ at: new Date(out.problem ? now() - DAY + 3600000 : now()).toISOString(), found: out.found, kept: out.kept, added: out.added, via: out.via, problem: out.problem }));
+    return out;
+  }
+  const last = async function (firm) { try { return JSON.parse((await get("firmwatch:" + firm.key)) || "null"); } catch (e) { return null; } };
+  /** The firm that has waited longest, if it has been a day. */
+  async function due() {
+    let pick = null, oldest = Infinity;
+    for (const f of firms.FIRMS) { const l = await last(f), t = l && l.at ? Date.parse(l.at) : 0; if (now() - t >= DAY && t < oldest) { oldest = t; pick = f; } }
+    return pick;
+  }
+  async function tick() {
+    if (busy || !db.ready || !process.env.UNIPILE_API_KEY || !(await on())) return null;
+    const f = await due(); if (!f) return null;
+    busy = true;
+    try { return await sweep(f); } finally { busy = false; }
+  }
+  async function summary() {
+    await ensure();
+    const counts = await db.getAll("SELECT firm, COUNT(*)::int AS total, COUNT(*) FILTER (WHERE first_seen > NOW() - ($1 || ' days')::interval)::int AS fresh FROM firm_people GROUP BY firm", [String(NEW_DAYS)]);
+    const out = [];
+    for (const f of firms.FIRMS) { const c = counts.find(function (x) { return x.firm === f.key; }) || {}, l = await last(f); out.push({ key: f.key, name: f.name, tier: f.tier, total: c.total || 0, fresh: c.fresh || 0, lookedAt: l && !l.problem ? l.at : null, problem: (l && l.problem) || "" }); }
+    return { on: await on(), busy: busy, firms: out };
+  }
+  /** The people at one firm, newest first, with what we already know about each. */
+  async function people(key) {
+    await ensure();
+    const rows = await db.getAll(
+      "SELECT fp.li_id, fp.name, fp.headline, fp.title, fp.company, fp.location, fp.url, fp.degree, fp.first_seen, fp.last_seen, (fp.first_seen > NOW() - ($2 || ' days')::interval) AS fresh, " +
+      "c.id AS candidate_id, c.status AS bh_status, " +
+      "(SELECT string_agg(DISTINCT '#' || sc.job_id, ' ') FROM sourcing_candidates sc WHERE fp.first <> '' AND LOWER(TRIM(sc.first_name)) = fp.first AND LOWER(TRIM(SPLIT_PART(sc.last_name, ',', 1))) = fp.last AND sc.msg_status = 'sent') AS messaged " +
+      "FROM firm_people fp LEFT JOIN LATERAL (SELECT id, status FROM candidates c WHERE fp.first <> '' AND fp.last <> '' AND LOWER(TRIM(c.first_name)) = fp.first AND LOWER(TRIM(c.last_name)) = fp.last ORDER BY c.id LIMIT 1) c ON TRUE " +
+      "WHERE fp.firm = $1 ORDER BY fp.first_seen DESC, fp.name LIMIT 500", [key, String(NEW_DAYS)]);
+    return rows.map(function (r) { return Object.assign(r, { dnu: dnc.neverContact(r.bh_status) }); });
+  }
+  return { ensure: ensure, sweep: sweep, due: due, tick: tick, summary: summary, people: people, on: on, put: put };
+}
+
+function register(app, deps) {
+  const w = create(deps), ok = function (res, p) { p.then(function (v) { res.json(v); }).catch(function (e) { res.status(500).json({ error: e.message }); }); };
+  const firm = function (req) { return firms.FIRMS.find(function (f) { return f.key === req.params.key; }); };
+  app.get("/api/firm-watch", function (req, res) { ok(res, w.summary()); });
+  app.get("/api/firm-watch/:key", function (req, res) { const f = firm(req); if (!f) return res.status(404).json({ error: "No such firm" }); ok(res, w.people(f.key).then(function (rows) { return { firm: { key: f.key, name: f.name }, people: rows }; })); });
+  app.post("/api/firm-watch/:key/sweep", function (req, res) { const f = firm(req); if (!f) return res.status(404).json({ error: "No such firm" }); ok(res, w.sweep(f)); });
+  app.post("/api/firm-watch/on", function (req, res) { ok(res, w.put("firm_watch", req.body && req.body.on === false ? "off" : "on").then(function () { return w.summary(); })); });
+  if (!deps.noTimer) setInterval(function () { w.tick().catch(function (e) { console.error("[Firm watch] " + e.message); }); }, 20 * 60 * 1000).unref();
+  return w;
+}
+
+module.exports = { register: register, create: create, worksAt: worksAt, rowOf: rowOf };

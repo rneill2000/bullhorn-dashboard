@@ -292,6 +292,41 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     assert.equal(got.Cy.overlapStatus, "team_touched"); assert.match(got.Cy.overlapDetail, /Suzie Hall messaged them 12\/2\/2026, replied/);
     assert.equal(got.Di.overlapStatus, "clear"); assert.match(got.Di.overlapDetail, /not messaged/); assert.equal(got.No.overlapDetail, "");
     assert.equal(at, "carex"); const n = uses; assert.equal(await check.tick(), null, "not found is tried again tomorrow, not every minute"); assert.equal(uses, n);
+    // K113 the firm watch: people who work at the best firms now are kept, new ones are counted, and each shows what we already know.
+    await q("DELETE FROM sourcing_candidates"); await q("DELETE FROM candidates WHERE id IN (9301, 9302)");
+    await q("INSERT INTO candidates (id,first_name,last_name,status) VALUES (9301,'Mia','Stone','Active'),(9302,'Dan','Ruiz','DNU')");
+    await db.bulkAddSourcing(328, [{ firstName: "Mia", lastName: "Stone, PMP", source: "linkedin", overlapStatus: "clear" }], null, "Bella");
+    await q("UPDATE sourcing_candidates SET msg_status='sent', msg_sent_at=NOW() WHERE first_name='Mia'");
+    const fwFirms = require("./firms"), fwMedix = fwFirms.FIRMS.find(f => f.key === "medix"), fwCalls = [];
+    let fwNow = Date.parse("2026-12-18T12:00:00Z");
+    const fwPage = [
+      { id: "m1", name: "Mia Stone", headline: "Epic MyChart Consultant", location: "Madison, WI", network_distance: "SECOND_DEGREE", public_identifier: "mia-stone", current_positions: [{ role: "MyChart Consultant", company: "Medix Technology" }] },
+      { id: "m2", name: "Dan Ruiz", headline: "Epic HB Analyst at Medix", current_positions: [{ role: "HB Analyst", company: "Medix" }] },
+      { id: "m3", name: "Old Hand", headline: "Formerly Medix", current_positions: [{ role: "Analyst", company: "Mayo Clinic" }] },
+      { id: "m4", name: "LinkedIn Member", headline: "Epic Consultant at Medix" }];
+    const fw = require("./firm-watch").create({ db, now: () => fwNow, search: async (body, cursor, road) => { fwCalls.push([body.keywords, cursor, road]); return { via: "recruiter", data: cursor ? { items: [] } : { items: fwPage, next_cursor: "c2" } }; } });
+    const fwFirst = await fw.sweep(fwMedix);
+    assert.deepEqual([fwFirst.found, fwFirst.kept, fwFirst.added, fwFirst.via], [4, 3, 3, "recruiter"]); // the person who left is not kept
+    assert.deepEqual(fwCalls, [['"Medix" AND Epic', null, null], ['"Medix" AND Epic', "c2", "recruiter"]]);
+    assert.equal((await fw.sweep(fwMedix)).added, 0); // seen again, not new again
+    const fwPeople = await fw.people("medix"), fwBy = n => fwPeople.find(x => x.name === n);
+    assert.equal(fwPeople.length, 3);
+    assert.deepEqual([fwBy("Mia Stone").candidate_id, fwBy("Mia Stone").messaged, fwBy("Mia Stone").title, fwBy("Mia Stone").degree, fwBy("Mia Stone").url, fwBy("Mia Stone").dnu], [9301, "#328", "MyChart Consultant", 2, "https://www.linkedin.com/in/mia-stone", false]);
+    assert.equal(fwBy("Dan Ruiz").dnu, true);
+    assert.equal(fwBy("").candidate_id, null); // a hidden name is kept but matched to nobody
+    const fwSum = await fw.summary(), fwRow = fwSum.firms.find(f => f.key === "medix");
+    assert.deepEqual([fwRow.total, fwRow.fresh, fwSum.on], [3, 3, true]);
+    assert.equal(fwSum.firms.length, fwFirms.FIRMS.length);
+    // One firm at a time, each at most once a day; a failed look comes round again in an hour.
+    assert.notEqual((await fw.due()).key, "medix");
+    for (const f of fwFirms.FIRMS) if (f.key !== "medix") await fw.sweep(f);
+    assert.equal(await fw.due(), null);
+    fwNow += 25 * 3600000; assert.equal((await fw.due()).key, "medix");
+    const fwBad = require("./firm-watch").create({ db, now: () => fwNow, search: async () => { throw new Error("LinkedIn is down"); } });
+    assert.match((await fwBad.sweep(fwMedix)).problem, /LinkedIn is down/);
+    assert.equal((await fwBad.summary()).firms.find(f => f.key === "medix").total, 3); // nobody is lost when a look fails
+    for (const f of fwFirms.FIRMS) if (f.key !== "medix") await fw.sweep(f); // the others are fresh, so only the failed one can come due
+    fwNow += 30 * 60000; assert.equal(await fwBad.due(), null); fwNow += 40 * 60000; assert.equal((await fwBad.due()).key, "medix");
   } finally { // dropping with FORCE also closes db.js's own connections
 
     await admin.query("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)").catch(() => {});

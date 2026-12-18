@@ -351,6 +351,7 @@ require("./resumes").register(app, { db: db, ask: require("./resumes").ask, pers
     await require("./bh-file").attach(await authenticate(), "Candidate", id, buf, { name: name, type: "Resume" });
   } });
 require("./sourcing-engine")(app, { db: db, getClients: function () { return db.getCurrentClients(); }, getUser: function (r) { return getUser(r); } });
+require("./firm-watch").register(app, { db: db, search: require("./sourcing-engine").liSearch });
 var agentQueue = require("./agent-queue");
 agentQueue(app, { db: db });
 replyBot(app, { db: db, agent: agentQueue, getUser: getUser, getClients: function () { return db.getCurrentClients(); } });
