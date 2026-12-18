@@ -126,3 +126,11 @@ test("K114 the job sheet says when Bella read the job and when it has changed si
   assert.doesNotMatch(RV.bellaRead(read), /changed after she read it/);
   assert.match(RV.bellaRead(read, true), /The job or its notes changed after she read it\. She reads it again at the start of her next search\./);
 });
+
+test("K117 a card says when someone is open to work on LinkedIn, after the three facts that are always there", () => {
+  const base = { liDegree: 2, candidateId: 7, overlap: { status: "clear" } };
+  const f = RV.facts(Object.assign({ aiRead: { openToWork: true } }, base));
+  assert.equal(f.length, 4); assert.equal(f[0].text, "2nd connection"); assert.match(f[1].text, /In Bullhorn/); assert.equal(f[3].text, "Open to work on LinkedIn");
+  assert.equal(RV.facts(Object.assign({ aiRead: {} }, base)).length, 3);
+  assert.match(RV.factLine(Object.assign({ aiRead: { openToWork: true } }, base)), /class="known">Open to work on LinkedIn/);
+});

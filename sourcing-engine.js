@@ -84,7 +84,9 @@ function searchPlan(job) {
   const byTitle = titles.length ? { keywords: world, job_title: titles.map(function (t) { return { name: t, priority: "CAN_HAVE", preferences: "CURRENT" }; }) } : null;
   // The firms with the best consultants: everyone there who works in this app, whatever their title says.
   const firms = apps.length ? [{ q: "At the best firms: " + aScore.FIRM_NAMES.join(", "), body: { keywords: "(" + aScore.FIRM_NAMES.map(function (n) { return '"' + n + '"'; }).join(" OR ") + ") AND Epic AND (" + apps.slice(0, 3).map(function (a) { return '"' + a + '"'; }).join(" OR ") + ")" } }] : [];
-  return (byTitle ? [{ q: "Your connections, by title", body: Object.assign({ network_distance: [1] }, byTitle) }, { q: "By title: " + titles.join(", "), body: byTitle }] : [])
+  // People who told LinkedIn they're open to work answer fastest. Recruiter's own filter finds them; everyone it returns is marked.
+  return (byTitle ? [{ q: "Your connections, by title", body: Object.assign({ network_distance: [1] }, byTitle) }, { q: "By title: " + titles.join(", "), body: byTitle },
+    { q: "Open to work, by title", open: true, body: Object.assign({ spotlights: ["OPEN_TO_WORK"] }, byTitle) }] : [])
     .concat(firms)
     .concat((job.searches || []).slice(0, byTitle ? 4 : 6).map(function (q) { return { q: q, body: { keywords: q } }; }));
 }
@@ -127,6 +129,16 @@ function classicBody(body) {
   if (Array.isArray(b.network_distance) && b.network_distance.length) out.network_distance = b.network_distance;
   return out;
 }
+
+/**
+ * LinkedIn's "Open to work" flag, when Recruiter shows it (full profiles only; regular search never does).
+ * Rachel, Dec 18 2026: "Can you indicate if any of the candidates are 'open to work' on LI?"
+ */
+function isOpen() {
+  for (let i = 0; i < arguments.length; i++) { const p = arguments[i]; if (p && (p.is_open_to_work === true || p.is_recently_open_to_work === true)) return true; }
+  return false;
+}
+const OPEN_FRESH_MS = 30 * 864e5; // an "open to work" seen longer ago than this is not repeated: they may have closed it
 
 /** First and last name from LinkedIn itself. The AI's reading of them is only a backup. */
 function personName(p, f) {
@@ -181,7 +193,7 @@ function doneNote(r) {
   const li = (r.stats && r.stats.linkedin) || {};
   const ug = (r.stats && r.stats.pool && r.stats.pool.ungraded) || {};
   const n = (ug.read ? "Read " + ug.read + " more Bullhorn " + (ug.read === 1 ? "person" : "people") + " who had no grade. " : "") + (li.found ? "LinkedIn: " + li.found + " found, " + (li.skipped || 0) + " skipped from the blurb, " + ((li.read || 0) + (li.complete || 0)) + " profiles read" + (li.cached ? " (plus " + li.cached + " read before)" : "") + (li.left ? ", " + li.left + " more worth reading" : "") + ". " : "") + (li.remembered ? li.remembered + " from profiles read for other jobs. " : "") +
-    (li.offNotes ? li.offNotes + " left out because of your notes. " : "") + (li.mustMiss ? li.mustMiss + " flagged against the job's must-haves. " : "") + "Kept " + r.people.length + " (" + a + " look like your A's). App: " + (r.job.app || "?") + ".";
+    (li.openToWork ? li.openToWork + " open to work. " : "") + (li.offNotes ? li.offNotes + " left out because of your notes. " : "") + (li.mustMiss ? li.mustMiss + " flagged against the job's must-haves. " : "") + "Kept " + r.people.length + " (" + a + " look like your A's). App: " + (r.job.app || "?") + ".";
   const road = li.via === "classic" ? "Recruiter search isn't working (" + (li.viaWhy || "no reason given") + "), so these came from regular LinkedIn search. " : "";
   if (!li.problem) return road + n;
   if (li.found && !li.read && !li.complete) return "No new profiles opened: " + li.problem + "." + (li.thin ? " Showing " + li.thin + " straight from the search results, not fully read." : "") + " " + n;
@@ -218,7 +230,8 @@ function pickRemembered(rows, job, clients, onList) {
     if (sc.ask) f.ask = [sc.ask].concat(f.ask || []);
     const on = new Date(r.fetched_at);
     out.push({ source: "linkedin", liId: r.li_id, firstName: who.firstName, lastName: who.lastName, title: f.title || who.headline, company: f.company || "", location: who.location, linkedinUrl: who.linkedinUrl, publicLinkedinUrl: who.publicLinkedinUrl, liDegree: who.liDegree,
-      currentRoles: f.currentRoles || [], score: sc.score, band: sc.band, why: sc.why + ". Profile read " + (on.getMonth() + 1) + "/" + on.getDate() + (Date.now() - on > STALE_MS ? "/" + on.getFullYear() + ", so check it's current" : ""), readAt: on.getTime(), facts: f });
+      currentRoles: f.currentRoles || [], score: sc.score, band: sc.band, why: sc.why + ". Profile read " + (on.getMonth() + 1) + "/" + on.getDate() + (Date.now() - on > STALE_MS ? "/" + on.getFullYear() + ", so check it's current" : ""), readAt: on.getTime(), facts: f,
+      openToWork: !!who.openToWork && Date.now() - on < OPEN_FRESH_MS });
   });
   return out.sort(function (a, b) { return b.score - a.score; }).slice(0, 15);
 }
@@ -316,6 +329,7 @@ module.exports = function registerSourcingEngine(app, deps) {
     const x = Object.assign({}, full || {}, p || {});
     const nm = personName(x, facts), who = { firstName: nm.firstName, lastName: nm.lastName, headline: x.headline || x.title || "", location: facts.location || x.location || "", liDegree: DEGREE[x.network_distance] || null,
       linkedinUrl: x.recruiter_profile_url || x.profile_url || null, publicLinkedinUrl: publicUrl(p, full) };
+    if (isOpen(p, full) || (linkedinCandidates.open && linkedinCandidates.open.has(String(id)))) who.openToWork = true;
     await db.query("UPDATE li_profile_cache SET facts=$2 WHERE li_id=$1", [id, JSON.stringify({ who: who, facts: facts })]);
   }
   /** People Bella has already read, for any job, who fit this one. Costs no LinkedIn reads. */
@@ -353,6 +367,7 @@ module.exports = function registerSourcingEngine(app, deps) {
     const drops = linkedinCandidates.drops = new Map(); // who turned out not to fit, and why
     const say = function (text, d, t) { if (tell) tell(text, d, t); };
     const done = again ? await peopleDb.decidedFor(db, job.id).catch(function () { return new Set(); }) : new Set();
+    const openIds = linkedinCandidates.open = new Set(); // who is open to work, by LinkedIn id
     let calls = 0; const pages = again ? MAX_AGAIN : 2;
     const searches = again ? searchPlan(job).slice(0, 2).reverse() : searchPlan(job); // everyone by title first, then her connections
     const classic = function () { return Date.now() < recruiterSearch.offUntil; };
@@ -362,6 +377,7 @@ module.exports = function registerSourcingEngine(app, deps) {
       say("Searching LinkedIn", i + 1, searches.length);
       try {
         let cursor = null, road = null;
+        if (searches[i].open && classic()) { rec.error = "Skipped: only Recruiter search can filter on open to work"; continue; }
         // Regular search gives short pages, so it gets one more of them.
         for (let page = 0; page < (classic() ? pages + 1 : pages) && hits.length < MAX_HITS && !(again && calls >= (i === 0 ? MAX_AGAIN - 1 : MAX_AGAIN)); page++) {
           calls++;
@@ -369,6 +385,7 @@ module.exports = function registerSourcingEngine(app, deps) {
           if (road === "classic") { rec.via = st.via = "classic"; st.viaWhy = recruiterSearch.why; }
           const list = items(j); rec.hits += list.length;
           if (list[0] && !st.keys) st.keys = Object.keys(list[0]).slice(0, 30);
+          list.forEach(function (p) { const id = blurbs.id(p); if (id && (isOpen(p) || (searches[i].open && road === "recruiter"))) openIds.add(String(id)); });
           for (const p of list) { const id = blurbs.id(p); if (id && !seen.has(id)) { seen.add(id); if (done.has(String(id))) { st.old = (st.old || 0) + 1; continue; } hits.push(p); rec.fresh++; } }
           cursor = j.next_cursor || j.cursor || (j.paging && (j.paging.next_cursor || j.paging.cursor)) || null;
           if (!cursor || !list.length) break;
@@ -391,6 +408,8 @@ module.exports = function registerSourcingEngine(app, deps) {
     st.unjudged = t.unjudged;
     // People already connected to Rachel answer more often: open them a little sooner.
     t.open.forEach(function (x) { if (DEGREE[x.p.network_distance] === 1) x.score += 10; });
+    // So do people who are open to work.
+    t.open.forEach(function (x) { if (openIds.has(String(blurbs.id(x.p)))) x.score += 10; });
     t.open.sort(function (a, b) { return b.score - a.score; });
     const queue = t.open.map(function (x) { return x.p; });
     st.worth = queue.length; st.topBlurbs = t.open.slice(0, 5).map(function (x) { return x.score + " " + x.why; });
@@ -408,6 +427,8 @@ module.exports = function registerSourcingEngine(app, deps) {
     if (!stop) await peopleDb.decide(db, hits.map(function (p) { return blurbs.id(p); }).filter(function (i) { return !unread.has(i); }), job.id).catch(function (e) { console.error("[People] " + e.message); });
     // Out of profile reads for today: show the strongest search results anyway, marked as not fully read.
     if (stop) { const thin = t.open.slice(Math.max(0, k - 4)).filter(function (x) { const i = blurbs.id(x.p); return !out.some(function (c) { return c.liId === i; }); }).map(fromBlurb).filter(Boolean).slice(0, MAX_THIN); st.thin = thin.length; out.push.apply(out, thin); }
+    out.forEach(function (c) { if (openIds.has(String(c.liId))) c.openToWork = true; });
+    st.openToWork = out.filter(function (c) { return c.openToWork; }).length;
     return out;
     async function one(p) {
       const id = blurbs.id(p);
@@ -423,6 +444,7 @@ module.exports = function registerSourcingEngine(app, deps) {
       }
       if (fromCache) st.cached++;
       else { if (fromSearch) st.complete++; else { st.read++; await lookups.spent("sourcing"); } await db.query("INSERT INTO li_profile_cache (li_id, data) VALUES ($1,$2) ON CONFLICT (li_id) DO UPDATE SET data=EXCLUDED.data, fetched_at=NOW()", [id, JSON.stringify(full)]).catch(function () {}); }
+      if (isOpen(p, full)) openIds.add(String(id));
       const text = flatten(full || p).slice(0, 9000);
       const quick = rules.hardExclude({ profileText: text, headline: p.headline || p.title });
       // A search result may leave certifications off, so there a missing one is a question to ask, not a no.
@@ -507,7 +529,7 @@ module.exports = function registerSourcingEngine(app, deps) {
       overlapStatus: c.overlap.status, overlapDetail: (c.overlap.reasons || []).join(" "),
       certs: (f.certifications || []).join(", "),
       aiRead: { verdict: c.band === "A" ? "strong" : c.band === "B" ? "maybe" : "no", score: c.score, why: c.why, summary: f.summary || f.whyThisGrade || c.why,
-        history: c.history || [], lastInApp: f.lastHandsOnBuild || null, concerns: f.concerns || f.redFlags || [], ask: f.ask || [] } };
+        history: c.history || [], lastInApp: f.lastHandsOnBuild || null, concerns: f.concerns || f.redFlags || [], ask: f.ask || [], openToWork: !!c.openToWork } };
   }
 
   async function runOne() {
@@ -620,3 +642,4 @@ module.exports.recruiterSearch = recruiterSearch;
 module.exports.liSearch = liSearch;
 module.exports.mustHaveText = mustHaveText;
 module.exports.flagMustHaves = flagMustHaves;
+module.exports.isOpen = isOpen;

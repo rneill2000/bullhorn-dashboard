@@ -18,6 +18,8 @@ const DAY = 864e5, PAGES = 10, NEW_DAYS = 7;
 const ANGLES = [" AND Epic", "", " AND (analyst OR consultant)", " AND (manager OR director OR lead OR architect OR principal)", " AND (certified OR certification)", " NOT Epic"];
 /** The search for a firm's n-th look. */
 function queryFor(firm, n) { return firm.search + ANGLES[(Number(n) || 0) % ANGLES.length]; }
+/** LinkedIn's own "Open to work" flag, when the result carries it. */
+const isOpen = function (p) { return !!p && (p.is_open_to_work === true || p.is_recently_open_to_work === true); };
 const items = function (j) { return (j && (j.items || j.data || j.results)) || (Array.isArray(j) ? j : []); };
 const DEGREE = { FIRST_DEGREE: 1, SECOND_DEGREE: 2, THIRD_DEGREE: 3, OUT_OF_NETWORK: 3, DISTANCE_1: 1, DISTANCE_2: 2, DISTANCE_3: 3 };
 
@@ -34,7 +36,7 @@ function rowOf(p, firm) {
   const parts = hidden ? [] : full.toLowerCase().replace(/[^a-z' -]+/g, " ").split(/\s+/).filter(Boolean);
   return { li_id: String(blurbs.id(p)), firm: firm.key, name: hidden ? "" : full, first: parts[0] || "", last: parts.length > 1 ? parts.slice(1).join(" ") : "",
     headline: String(p.headline || "").slice(0, 300), title: String(here.title || "").slice(0, 200), company: String(here.company || "").slice(0, 200), location: typeof p.location === "string" ? p.location.slice(0, 120) : "",
-    url: p.public_profile_url || (p.public_identifier ? "https://www.linkedin.com/in/" + encodeURIComponent(p.public_identifier) : p.profile_url || p.recruiter_profile_url || ""), degree: DEGREE[p.network_distance] || null };
+    open: isOpen(p), url: p.public_profile_url || (p.public_identifier ? "https://www.linkedin.com/in/" + encodeURIComponent(p.public_identifier) : p.profile_url || p.recruiter_profile_url || ""), degree: DEGREE[p.network_distance] || null };
 }
 
 function create(deps) {
@@ -44,6 +46,7 @@ function create(deps) {
     await db.query("CREATE TABLE IF NOT EXISTS engine_settings (k TEXT PRIMARY KEY, v TEXT)");
     await db.query("CREATE TABLE IF NOT EXISTS firm_people (li_id TEXT NOT NULL, firm TEXT NOT NULL, name TEXT, first TEXT, last TEXT, headline TEXT, title TEXT, company TEXT, location TEXT, url TEXT, degree INTEGER, " +
       "first_seen TIMESTAMPTZ DEFAULT NOW(), last_seen TIMESTAMPTZ DEFAULT NOW(), PRIMARY KEY (li_id, firm))");
+    await db.query("ALTER TABLE firm_people ADD COLUMN IF NOT EXISTS open_to_work BOOLEAN DEFAULT FALSE, ADD COLUMN IF NOT EXISTS open_seen TIMESTAMPTZ");
   }
   const get = async function (k) { const r = await db.getOne("SELECT v FROM engine_settings WHERE k=$1", [k]); return r ? r.v : null; };
   const put = function (k, v) { return db.query("INSERT INTO engine_settings (k, v) VALUES ($1,$2) ON CONFLICT (k) DO UPDATE SET v=EXCLUDED.v", [k, v]); };
@@ -76,6 +79,21 @@ function create(deps) {
         [JSON.stringify(rows).replace(/\\u0000/g, "")]);
       out.added = r.filter(function (x) { return x.added; }).length;
     }
+    // Who at this firm is open to work: Recruiter's own filter, one extra search. Only Recruiter can ask this, so on the
+    // other road the marks are left as they were. A complete answer also clears people who have closed it since.
+    if (!out.problem && out.via === "recruiter") {
+      try {
+        const open = [], got = await search({ keywords: firm.search, spotlights: ["OPEN_TO_WORK"] }, null, null);
+        if (got.via === "recruiter") {
+          items(got.data).forEach(function (p) { const id = blurbs.id(p); if (id && worksAt(p, firm)) open.push(String(id)); });
+          Object.keys(seen).forEach(function (k) { if (seen[k].open && open.indexOf(k) < 0) open.push(k); });
+          const more = got.data.next_cursor || got.data.cursor || (got.data.paging && (got.data.paging.next_cursor || got.data.paging.cursor));
+          if (open.length) await db.query("UPDATE firm_people SET open_to_work = TRUE, open_seen = NOW() WHERE firm = $1 AND li_id = ANY($2::text[])", [firm.key, open]);
+          if (!more) await db.query("UPDATE firm_people SET open_to_work = FALSE WHERE firm = $1 AND open_to_work AND NOT (li_id = ANY($2::text[]))", [firm.key, open]);
+          out.open = open.length;
+        }
+      } catch (e) { console.error("[Firm watch] open to work at " + firm.key + ": " + e.message); }
+    }
     // A failed look is tried again in an hour, not tomorrow.
     // The next look takes the next angle, unless this one failed before finding anyone.
     await put("firmwatch:" + firm.key, JSON.stringify({ at: new Date(out.problem ? now() - DAY + 3600000 : now()).toISOString(), n: out.problem && !out.found ? n : n + 1, found: out.found, kept: out.kept, added: out.added, via: out.via, problem: out.problem }));
@@ -95,20 +113,20 @@ function create(deps) {
   }
   async function summary() {
     await ensure();
-    const counts = await db.getAll("SELECT firm, COUNT(*)::int AS total, COUNT(*) FILTER (WHERE first_seen > NOW() - ($1 || ' days')::interval)::int AS fresh FROM firm_people GROUP BY firm", [String(NEW_DAYS)]);
+    const counts = await db.getAll("SELECT firm, COUNT(*)::int AS total, COUNT(*) FILTER (WHERE first_seen > NOW() - ($1 || ' days')::interval)::int AS fresh, COUNT(*) FILTER (WHERE open_to_work)::int AS open FROM firm_people GROUP BY firm", [String(NEW_DAYS)]);
     const out = [];
-    for (const f of firms.FIRMS) { const c = counts.find(function (x) { return x.firm === f.key; }) || {}, l = await last(f); out.push({ key: f.key, name: f.name, tier: f.tier, total: c.total || 0, fresh: c.fresh || 0, lookedAt: l && !l.problem ? l.at : null, problem: (l && l.problem) || "" }); }
+    for (const f of firms.FIRMS) { const c = counts.find(function (x) { return x.firm === f.key; }) || {}, l = await last(f); out.push({ key: f.key, name: f.name, tier: f.tier, total: c.total || 0, fresh: c.fresh || 0, open: c.open || 0, lookedAt: l && !l.problem ? l.at : null, problem: (l && l.problem) || "" }); }
     return { on: await on(), busy: busy, firms: out };
   }
   /** The people at one firm, newest first, with what we already know about each. */
   async function people(key) {
     await ensure();
     const rows = await db.getAll(
-      "SELECT fp.li_id, fp.name, fp.headline, fp.title, fp.company, fp.location, fp.url, fp.degree, fp.first_seen, fp.last_seen, (fp.first_seen > NOW() - ($2 || ' days')::interval) AS fresh, " +
+      "SELECT fp.li_id, fp.name, fp.headline, fp.title, fp.company, fp.location, fp.url, fp.degree, fp.first_seen, fp.last_seen, COALESCE(fp.open_to_work, FALSE) AS open_to_work, (fp.first_seen > NOW() - ($2 || ' days')::interval) AS fresh, " +
       "c.id AS candidate_id, c.status AS bh_status, " +
       "(SELECT string_agg(DISTINCT '#' || sc.job_id, ' ') FROM sourcing_candidates sc WHERE fp.first <> '' AND LOWER(TRIM(sc.first_name)) = fp.first AND LOWER(TRIM(SPLIT_PART(sc.last_name, ',', 1))) = fp.last AND sc.msg_status = 'sent') AS messaged " +
       "FROM firm_people fp LEFT JOIN LATERAL (SELECT id, status FROM candidates c WHERE fp.first <> '' AND fp.last <> '' AND LOWER(TRIM(c.first_name)) = fp.first AND LOWER(TRIM(c.last_name)) = fp.last ORDER BY c.id LIMIT 1) c ON TRUE " +
-      "WHERE fp.firm = $1 ORDER BY fp.first_seen DESC, fp.name LIMIT 500", [key, String(NEW_DAYS)]);
+      "WHERE fp.firm = $1 ORDER BY COALESCE(fp.open_to_work, FALSE) DESC, fp.first_seen DESC, fp.name LIMIT 600", [key, String(NEW_DAYS)]);
     return rows.map(function (r) { return Object.assign(r, { dnu: dnc.neverContact(r.bh_status) }); });
   }
   return { ensure: ensure, sweep: sweep, due: due, tick: tick, summary: summary, people: people, on: on, put: put };
