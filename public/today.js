@@ -132,9 +132,10 @@
   /** The firms with the best consultants: how many of their people Bella knows, who is new, and the list one tap away. */
   function firmWatch(d) {
     if (!d.firms || !d.firms.length) return "";
-    var h = '<div class="td-card"><div class="td-k">Consultants at the best firms · Bella checks each firm once a day</div>';
+    var h = '<div class="td-card"><div class="td-k">Consultants at the best firms · Bella checks each firm once a day</div>' +
+      '<div class="td-meta" style="margin-bottom:6px">Open to work is a hint for a consultant, not a promise: many leave it on. Nobody is left off for not showing it.</div>';
     d.firms.forEach(function (f) {
-      var line = f.total ? f.total + (f.total === 1 ? " person" : " people") + (f.open ? ' · <b style="color:#0b6b3a">' + f.open + " open to work</b>" : "") + (f.fresh ? ' · <b style="color:#15803d">' + f.fresh + " new this week</b>" : "") : f.problem ? "Couldn't look yet: " + e(f.problem.slice(0, 80)) : "Not looked at yet";
+      var line = f.total ? f.total + (f.total === 1 ? " person" : " people") + (f.open ? ' · <b style="color:#0b6b3a">' + f.open + " open to work</b>" : "") + (f.soon ? ' · <b style="color:#92400e">' + f.soon + " near 6 months in</b>" : "") + (f.fresh ? ' · <b style="color:#15803d">' + f.fresh + " new this week</b>" : "") : f.problem ? "Couldn't look yet: " + e(f.problem.slice(0, 80)) : "Not looked at yet";
       var open = S.firm === f.key;
       h += '<div style="padding:11px 0;border-top:1px solid #eef1f5"><div style="display:flex;align-items:center;gap:10px"><div style="flex:1"><div class="td-name" style="font-size:15px">' + e(f.name) + '</div><div class="td-meta">' + line + '</div></div>' +
         (f.total ? '<button class="td-mini" onclick="TD.firm(\'' + e(f.key) + '\')">' + (open ? "Hide" : "See them") + "</button>" : "") + "</div>";
@@ -148,6 +149,7 @@
     return list.slice(0, 60).map(function (p) {
       var tags = [];
       if (p.open_to_work && !p.dnu) tags.push('<b style="color:#0b6b3a">Open to work</b>');
+      if (p.roll && !p.dnu) tags.push((p.roll.soon ? '<b style="color:#92400e">' : "<span>") + (p.roll.months < 1 ? "Just started this role" : p.roll.months + (p.roll.months === 1 ? " month" : " months") + " in this role") + " · six months is " + e(new Date(p.roll.freeAround + "T12:00:00Z").toLocaleDateString("en-US", { timeZone: "UTC", month: "short", year: "numeric" })) + (p.roll.soon ? "</b>" : "</span>"));
       if (p.fresh) tags.push('<b style="color:#15803d">New</b>');
       if (p.dnu) tags.push('<b style="color:#8a1c1c">DNU: do not contact</b>');
       else if (p.candidate_id) tags.push("In Bullhorn" + (p.bh_status ? " · " + e(p.bh_status) : ""));

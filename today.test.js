@@ -41,5 +41,8 @@ test("K113 the firm list on Today shows who is new, who is in Bullhorn, who was 
   assert.equal((html.match(/Open to work/g) || []).length, 1); // shown for Mia, never as an invitation to contact a DNU
   assert.match(html, /DNU: do not contact/); assert.doesNotMatch(html, /javascript:|<script>/);
   assert.match(html, /Name hidden by LinkedIn/);
+  const roll = ctx.window.TD.firmPeople([{ name: "Ann Lee", title: "Epic Consultant", roll: { months: 5, freeAround: "2027-01-01", soon: true } }, { name: "Bo Diaz", roll: { months: 0, freeAround: "2027-06-01", soon: false } }, { name: "Cy Fox", dnu: true, roll: { months: 5, freeAround: "2027-01-01", soon: true } }]);
+  assert.match(roll, /5 months in this role · six months is Jan 2027/); assert.match(roll, /Just started this role · six months is Jun 2027/);
+  assert.equal((roll.match(/six months is/g) || []).length, 2); // never on a DNU
   assert.match(ctx.window.TD.firmPeople(null), /Loading/);
 });

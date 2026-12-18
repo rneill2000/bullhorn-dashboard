@@ -130,7 +130,8 @@ test("K114 the job sheet says when Bella read the job and when it has changed si
 test("K117 a card says when someone is open to work on LinkedIn, after the three facts that are always there", () => {
   const base = { liDegree: 2, candidateId: 7, overlap: { status: "clear" } };
   const f = RV.facts(Object.assign({ aiRead: { openToWork: true } }, base));
-  assert.equal(f.length, 4); assert.equal(f[0].text, "2nd connection"); assert.match(f[1].text, /In Bullhorn/); assert.equal(f[3].text, "Open to work on LinkedIn");
+  assert.equal(f.length, 4); assert.equal(f[0].text, "2nd connection"); assert.match(f[1].text, /In Bullhorn/); assert.equal(f[3].text, "Open to work on LinkedIn · a hint, not a promise");
+  assert.equal(RV.facts(Object.assign({ aiRead: { openToWork: true, openStrong: true } }, base))[3].text, "Open to work · employed by a health system, so a real sign");
   assert.equal(RV.facts(Object.assign({ aiRead: {} }, base)).length, 3);
-  assert.match(RV.factLine(Object.assign({ aiRead: { openToWork: true } }, base)), /class="known">Open to work on LinkedIn/);
+  assert.match(RV.factLine(Object.assign({ aiRead: { openToWork: true } }, base)), /class="known">Open to work on LinkedIn · a hint/);
 });

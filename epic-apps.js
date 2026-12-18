@@ -20,6 +20,8 @@ const GUIDE = [
   "- Reporting is not application build: Clarity (SQL reporting database), Caboodle (data warehouse), Reporting Workbench, SlicerDicer, Radar. Cogito is the family name.",
   "- Technical is not application build either: Bridges (HL7 interfaces), ECSA and ODBA (system and database administration), Security Coordinator, Data Courier, Care Everywhere and EpicCare Link (interoperability, outside-provider portal).",
   "Roles: an application analyst or consultant builds and configures. A principal or credentialed trainer, at-the-elbow or go-live support person, or super user does not, and is never presented as an analyst. A project manager runs the work and is not held to build. At Epic itself, implementation (IS) and technical services (TS) staff worked closest to customer build; QA and software developers rarely built.",
+  "Consultants usually move engagements about every six months (Rachel, Dec 18 2026). Someone on a contract now is likely free within months, so 'not available' is a date to ask for and note, never a reason to drop them; and a consultant four to eight months into an engagement is worth reaching before it ends.",
+  "LinkedIn's 'open to work' is never a requirement and nobody is passed over for not showing it. From someone employed directly by a health system it is a real sign they are ready to move. From a consultant it is only a hint: many leave it on between engagements. (Rachel, Dec 18 2026)",
   "When a job names one application, people from a neighbor application are a question to ask, never an automatic fit. When a profile is unclear about which application the work was in, ask.",
 ].join("\n");
 

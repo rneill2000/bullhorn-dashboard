@@ -203,3 +203,18 @@ test("K117 the open-to-work filter counts only when LinkedIn's totals show it fi
   assert.equal(ok(830, 830), false); assert.equal(ok(700, 830), false); // ignored: the plain results came back
   assert.equal(ok(undefined, 830), false); assert.equal(ok(60, null), false); assert.equal(ok(null, null), false); assert.equal(ok(0, 0), false);
 });
+
+test("K119 consultants move about every six months: the start of their current role says when to be in front of them", function () {
+  const fw = require("./firm-watch"), now = Date.parse("2026-12-18T12:00:00Z");
+  for (const [v, want] of [["2026-08-01", "2026-08-01"], ["2026-08", "2026-08-01"], ["Aug 2026", "2026-08-01"], ["August 2026", "2026-08-01"], ["8/2026", "2026-08-01"], ["8/15/2026", "2026-08-01"], [{ year: 2026, month: 8 }, "2026-08-01"], ["2026", "2026-01-01"], ["Present", null], ["", null], [null, null], ["13/2026", null]])
+    assert.equal(fw.startOf(v), want, JSON.stringify(v));
+  // The newest role without an end date is the one they're on now.
+  assert.equal(fw.currentStart({ work_experience: [{ company: "Evergreen", started_on: "2019-03" }, { company: "Evergreen - client", start: "2026-07" }, { company: "Old", start: "2026-09", end: "2026-10" }] }), "2026-07-01");
+  assert.equal(fw.currentStart({ headline: "x" }), null);
+  // Four and a half months in: six months is January, which is soon.
+  assert.deepEqual(fw.rollOff("2026-07-01", now), { months: 5, freeAround: "2027-01-01", soon: true });
+  assert.deepEqual(fw.rollOff("2026-11-01", now), { months: 1, freeAround: "2027-05-01", soon: false });
+  // A start years back is tenure at the firm, not an engagement: nothing is claimed.
+  assert.equal(fw.rollOff("2019-03-01", now), null); assert.equal(fw.rollOff(null, now), null); assert.equal(fw.rollOff("2027-03-01", now), null);
+  assert.match(require("./epic-apps").GUIDE, /move engagements about every six months/);
+});

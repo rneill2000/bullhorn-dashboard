@@ -342,7 +342,15 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     fwOpenPage2 = [];
     fwOpen = [fwPage[0]]; fwOpenTotal = 12; await fw.sweep(fwMedix);
     assert.equal(fwBy("").candidate_id, null); // a hidden name is kept but matched to nobody
+    // K119 the start of their current role is kept, the firm counts who is near six months in, and those people are listed ahead of the rest.
+    fwPage[1].current_positions[0].started_on = new Date(fwNow - 150 * day).toISOString().slice(0, 7); // five months in
+    fwPage[0].current_positions[0].started_on = "2019-03";
+    await fw.sweep(fwMedix);
+    const fwRoll = await fw.people("medix");
+    assert.deepEqual([fwRoll.find(x => x.name === "Dan Ruiz").roll.soon, fwRoll.find(x => x.name === "Mia Stone").roll, fwRoll.find(x => x.name === "Mia Stone").current_start], [true, null, "2019-03-01"]);
+    assert.ok(fwRoll.findIndex(x => x.name === "Dan Ruiz") < fwRoll.findIndex(x => x.name === ""), "near six months comes before the rest");
     const fwSum = await fw.summary(), fwRow = fwSum.firms.find(f => f.key === "medix");
+    assert.equal(fwRow.soon, 1);
     assert.deepEqual([fwRow.total, fwRow.fresh, fwSum.on], [3, 3, true]);
     assert.equal(fwSum.firms.length, fwFirms.FIRMS.length);
     // One firm at a time, each at most once a day; a failed look comes round again in an hour.

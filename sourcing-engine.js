@@ -461,7 +461,8 @@ module.exports = function registerSourcingEngine(app, deps) {
       f.forApp = job.app; // which app "last hands-on build" is about
       await remember(id, f, p, full).catch(function () {});
       const noCert = fromSearch && !(f.certifications || []).length;
-      const sc = aScore.score(noCert ? Object.assign({}, f, { certifications: null }) : f, job);
+      const openNow = openIds.has(String(id)); // for this ranking only: the saved facts don't carry it, since it changes
+      const sc = aScore.score(Object.assign({}, f, noCert ? { certifications: null } : {}, { openToWork: openNow }), job);
       if (sc.ask) f.ask = [sc.ask].concat(f.ask || []);
       if (noCert && !sc.out) { sc.score = Math.min(sc.score, 69); if (sc.band === "A") sc.band = "B"; sc.why += (sc.why ? ", " : "") + "no Epic certification shown, so ask"; f.ask = ["Are you Epic certified? In which applications?"].concat(f.ask || []); }
       if (sc.out) { drops.set(blurbs.nameKey(blurbs.name(p)), sc.out); st.out[sc.out] = (st.out[sc.out] || 0) + 1; return; }
@@ -536,7 +537,7 @@ module.exports = function registerSourcingEngine(app, deps) {
       overlapStatus: c.overlap.status, overlapDetail: (c.overlap.reasons || []).join(" "),
       certs: (f.certifications || []).join(", "),
       aiRead: { verdict: c.band === "A" ? "strong" : c.band === "B" ? "maybe" : "no", score: c.score, why: c.why, summary: f.summary || f.whyThisGrade || c.why,
-        history: c.history || [], lastInApp: f.lastHandsOnBuild || null, concerns: f.concerns || f.redFlags || [], ask: f.ask || [], openToWork: !!c.openToWork } };
+        history: c.history || [], lastInApp: f.lastHandsOnBuild || null, concerns: f.concerns || f.redFlags || [], ask: f.ask || [], openToWork: !!c.openToWork, openStrong: !!c.openToWork && f.currentType === "health_system_fte" } };
   }
 
   async function runOne() {

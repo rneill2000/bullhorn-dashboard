@@ -110,6 +110,13 @@ function score(f, job) {
   const consults = /consultant|independent|firm/.test(f.currentType || "") || (f.competitorFirms || []).length > 0 || f.roleType === "consultant";
   if (consults) { s += 15; why.push("consults"); }
   else if (f.epicAlumni && monthsSince(f.epicLeftDate) != null && monthsSince(f.epicLeftDate) <= 18) { s += 15; why.push("fresh out of Epic"); }
+  // Open to work on LinkedIn is never a requirement: nobody is left out for not showing it. It counts most for someone
+  // employed by a health system, where it means they're ready to leave; for a consultant it is a hint, since many leave
+  // it on between engagements. (Rachel, Dec 18 2026)
+  if (f.openToWork) {
+    if (f.currentType === "health_system_fte") { s += 10; why.push("open to work while employed by a health system"); }
+    else { s += 3; why.push("open to work"); }
+  }
   const fm = firm(f);
   if (fm) { s += fm.tier === 1 ? 12 : 6; why.push((fm.now ? "at " : "was at ") + fm.name + (fm.tier === 1 ? ", one of the best firms" : "")); }
   const age = f.forApp && job.app && !sameApp(f.forApp, job.app) ? null : monthsSince(f.lastHandsOnBuild);
