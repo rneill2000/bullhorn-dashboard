@@ -17,10 +17,8 @@ const RULES = [
 // profile text: "trained 200 super users" or "worked with the principal trainers" is what an analyst or PM writes, and
 // it was ruling out good people (Aileen Libengood, a PM, Dec 18 2026). The profile read judges the full text.
 function textOf(c) {
-  const a = c.aiRead || c.ai_read || {};
-  return [c.title, c.cand_title, c.headline,
-    JSON.stringify(c.currentRoles || c.current_roles || []),
-    a.summary, (a.concerns || []).join(" "), (a.strengths || []).join(" ")].filter(Boolean).join("\n");
+  // Not our own read of them either: a concern Bella wrote ("some trainer history years ago") is not their title.
+  return [c.title, c.cand_title, c.headline, JSON.stringify(c.currentRoles || c.current_roles || [])].filter(Boolean).join("\n");
 }
 
 /** Anura only works with Epic-certified consultants. Only judged when we have their full profile text. */
