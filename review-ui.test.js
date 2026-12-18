@@ -119,3 +119,10 @@ test("K105 the job sheet shows what Bella took from the job, and says where it c
   assert.match(RV.bellaRead({ mustHave: ["x"], notesRead: null }), /couldn't read the team's notes/);
   assert.match(RV.bellaRead(null), /hasn't read this job yet/);
 });
+
+test("K114 the job sheet says when Bella read the job and when it has changed since", () => {
+  const read = { mustHave: ["x"], notesRead: 2, at: "2026-12-18T15:00:00Z" };
+  assert.match(RV.bellaRead(read), /Read Dec 18\. From the description and 2 team notes/);
+  assert.doesNotMatch(RV.bellaRead(read), /changed after she read it/);
+  assert.match(RV.bellaRead(read, true), /The job or its notes changed after she read it\. She reads it again at the start of her next search\./);
+});

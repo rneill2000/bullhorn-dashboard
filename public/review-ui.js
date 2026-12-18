@@ -156,9 +156,11 @@
     var r = S.read;
     if (!r || (!(r.mustHave || []).length && !(r.keyPoints || []).length)) return '<p class="rv-hint">Bella hasn\'t read this job yet. She reads it when she next searches.</p>';
     var list = function (t, l) { return (l || []).length ? '<h3 class="rv-lh">' + t + "</h3><ul class=\"rv-read\">" + l.map(function (x) { return "<li>" + h(x) + "</li>"; }).join("") + "</ul>" : ""; };
-    var src = r.notesRead == null ? "She couldn't read the team's notes on this job, only the description." : r.notesRead === 0 ? "From the description. No team notes are filed on this job in Bullhorn." : "From the description and " + r.notesRead + " team note" + (r.notesRead === 1 ? "" : "s") + " on this job.";
+    var when = r.at && !isNaN(Date.parse(r.at)) ? "Read " + new Date(r.at).toLocaleDateString("en-US", { month: "short", day: "numeric" }) + ". " : "";
+    var changed = S.readStale ? '<p class="rv-hint" style="color:#92400e;font-weight:600">The job or its notes changed after she read it. She reads it again at the start of her next search.</p>' : "";
+    var src = when + (r.notesRead == null ? "She couldn't read the team's notes on this job, only the description." : r.notesRead === 0 ? "From the description. No team notes are filed on this job in Bullhorn." : "From the description and " + r.notesRead + " team note" + (r.notesRead === 1 ? "" : "s") + " on this job.");
     return list("Must-haves Bella is holding people to", r.mustHave) + list("What matters on this job", r.keyPoints) +
-      '<p class="rv-hint">' + h(src) + ' <button class="rv-btn small" onclick="RV.sheet(\'tell\')">Something missing or wrong? Tell Bella</button></p>';
+      changed + '<p class="rv-hint">' + h(src) + ' <button class="rv-btn small" onclick="RV.sheet(\'tell\')">Something missing or wrong? Tell Bella</button></p>';
   }
   function jobDescription(j) {
     var inside = plain(j.description), pub = plain(j.publicDescription);
@@ -279,7 +281,7 @@
     return Promise.all([apiFetch("sourcing-requests", { jobId: job }), apiFetch("sourcing-engine/progress").catch(function () { return { jobs: [] }; }), apiFetch("sourcing/" + job + "/read").catch(function () { return {}; })]).then(function (r) {
       if (S.jobId !== job) return;
       var was = working(), mine = (r[1].jobs || []).find(function (b) { return b.jobId === job && b.status === "running"; }), pr = mine && mine.progress;
-      S.read = (r[2] && r[2].read) || null;
+      S.read = (r[2] && r[2].read) || null; S.readStale = !!(r[2] && r[2].stale);
       S.req = r[0].data || []; S.step = pr ? pr.step + (pr.total ? " · " + pr.done + " of " + pr.total : "") : "";
       if (working()) S.timer = setTimeout(function () { if (S.jobId === job && S.el && S.el.isConnected) follow(); }, 8000);
       if (was && !working()) return refresh();
@@ -527,7 +529,7 @@
     // Small list of jobs waiting on review, for home screens.
     summary: function () { return apiFetch("sourcing-review").then(function (r) { return r.data || []; }); },
   };
-  RV.bellaRead = function (r) { var was = S.read; S.read = r; try { return bellaRead(); } finally { S.read = was; } };
+  RV.bellaRead = function (r, stale) { var was = S.read, ws = S.readStale; S.read = r; S.readStale = !!stale; try { return bellaRead(); } finally { S.read = was; S.readStale = ws; } };
   window.RV = RV;
 
   var css = ".rv{max-width:760px;margin:0 auto;padding:12px 0 24px;font-size:15px;color:#0f172a}" +

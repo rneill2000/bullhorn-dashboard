@@ -118,11 +118,8 @@ function noMeansNo(ai, ctx) {
  * The client's name is left off the first line so it is never there to repeat.
  */
 async function jobFacts(db, row) {
-  const engine = require("../sourcing-engine");
-  const notes = await db.getAll("SELECT action, comments_text, date_added, commenting_person_name FROM notes WHERE job_order_id = $1 AND COALESCE(is_deleted,false) = false ORDER BY date_added DESC NULLS LAST LIMIT 12", [row.job_id]).catch(function () { return []; });
-  const read = await db.getOne("SELECT v FROM engine_settings WHERE k = $1", ["jobread:" + row.job_id]).catch(function () { return null; });
-  let mine = ""; try { const r = read && JSON.parse(read.v); if (r) mine = [(r.mustHave || []).length && "Must-haves: " + r.mustHave.join("; "), (r.keyPoints || []).length && "Key points: " + r.keyPoints.join("; ")].filter(Boolean).join("\n"); } catch (e) { mine = ""; }
-  return [engine.jobText(Object.assign({}, row, { id: row.job_id, client_name: "a client", notes: notes })), mine && "WHAT BELLA TOOK FROM THE JOB:\n" + mine].filter(Boolean).join("\n\n");
+  const b = await require("../job-brief").forMessage(db, row.job_id);
+  return b ? b.text : "";
 }
 
 /** Bullhorn job priority 1 = Urgent, 2 = Hot: don't wait on self-scheduling. */

@@ -24,6 +24,7 @@ const profileBudget = require("./profile-budget");
 const dnc = require("./do-not-contact");
 const gradeStudy = require("./grade-study");
 const epicApps = require("./epic-apps");
+const jobBrief = require("./job-brief");
 
 /** r: a Bullhorn row with its certification fields. True when one of the certifications listed is the job's own app. */
 function ungradedFit(r, job) {
@@ -72,21 +73,8 @@ const PERSON_SYS = [
   "Return ONLY JSON: {\"firstName\":\"\",\"lastName\":\"\",\"title\":\"current title\",\"company\":\"current employer\",\"location\":\"\",\"mainApp\":\"\",\"certifications\":[\"Epic certs only\"],\"credentialed\":bool,\"trainerHistory\":bool,\"roleType\":\"analyst|consultant|lead|pm|program_manager|architect|trainer|ate_go_live|support|non_epic|other\",\"epicAlumni\":bool,\"epicRole\":\"implementation|application|technical_services|qa|trainer|other|null\",\"epicLeftDate\":\"YYYY-MM or null\",\"currentType\":\"health_system_fte|consultant_w2|independent_1099|firm_fte|epic|other|unknown\",\"competitorFirms\":[\"Epic consulting firms they work or worked for, by name, e.g. Medix, Evergreen Healthcare Partners, Incisive, Health Data Movers, Pivot Point, Nordic, Tegria\"],\"lastHandsOnBuild\":\"YYYY-MM or 'current': the last time the profile shows them building or configuring the JOB's app itself; null when it only shows the certification or work in other apps\",\"stints\":{\"count\":n,\"avgMonths\":n,\"under6mo\":n},\"currentRoles\":[{\"title\":\"\",\"company\":\"\",\"employmentType\":\"\"}],\"summary\":\"one line a recruiter would say about them\",\"concerns\":[\"...\"],\"ask\":[\"1-2 questions for a screen\"]}",
 ].join("\n");
 
-/** Everything we know about a job, most trusted first. j.notes: what the team wrote about the opportunity in Bullhorn, newest first. */
-function jobText(j, mustHaves) {
-  const inside = strip(j.description).slice(0, 5000), pub = strip(j.public_description).slice(0, 3000);
-  const day = function (ms) { const d = ms ? new Date(Number(ms)) : null; return d && !isNaN(d) ? d.toISOString().slice(0, 10) : ""; };
-  const fields = [["Required Epic certifications", j.custom_text1], ["Minimum years", j.years_required], ["Employment type", j.employment_type], ["Onsite or remote", j.on_site],
-    ["Location", [j.address_city, j.address_state].filter(Boolean).join(", ")], ["Start", day(j.start_date)], ["Scheduled end", day(j.date_end)], ["Openings", j.num_openings]]
-    .filter(function (f) { return f[1] != null && String(f[1]).trim() && String(f[1]) !== "0"; }).map(function (f) { return f[0] + ": " + String(f[1]).trim(); }).join("\n");
-  const notes = (j.notes || []).map(function (n) { return "- " + [day(n.date_added), n.action, n.commenting_person_name].filter(Boolean).join(", ") + ": " + strip(n.comments_text).slice(0, 700); }).join("\n").slice(0, 6000);
-  return ["JOB #" + j.id + ": " + j.title + " for " + (j.client_name || "?"),
-    mustHaves && "RACHEL'S MUST-HAVES: " + String(mustHaves).slice(0, 4000),
-    fields && "JOB FIELDS:\n" + fields,
-    inside && "INTERNAL NOTES:\n" + inside,
-    notes && "WHAT OUR TEAM WROTE ABOUT THIS OPPORTUNITY (newest first):\n" + notes,
-    pub && pub !== inside && "PUBLIC POSTING:\n" + pub].filter(Boolean).join("\n\n");
-}
+/** Everything we know about a job, most trusted first (job-brief.js: the one place that builds it). */
+const jobText = jobBrief.text;
 
 /** Job titles first: that search found the best people. Her 1st connections, then everyone, then keyword searches. */
 function searchPlan(job) {
@@ -169,13 +157,31 @@ function fromBlurb(x) {
     score: Math.min(60, Math.round(x.score * 0.6)), band: "B", why: x.why, facts: { summary: "Not fully read yet, so check their LinkedIn first. " + (p.headline || x.why || ""), ask: ["Epic certified? In which applications?"] } };
 }
 
+/** The job's must-haves as the checker reads them, or "" when the job read found none. */
+function mustHaveText(job) {
+  const m = ((job && job.mustHave) || []).map(function (x) { return String(x || "").trim(); }).filter(Boolean).slice(0, 12);
+  return m.length ? "THE JOB'S MUST-HAVES (from its description and the team's notes). Remove only someone whose facts clearly go against one; a must-have nobody could tell from a profile (start date, hours, tax status) is never a reason:\n" + m.map(function (x) { return "- " + x; }).join("\n") : "";
+}
+/** miss: Map(person -> why). Each one keeps their place on the list with the miss as their first concern, and can't look like an A. Returns how many. */
+function flagMustHaves(people, miss) {
+  let n = 0;
+  people.forEach(function (c) {
+    const why = miss.get(c); if (!why) return;
+    n++;
+    const f = c.facts || {};
+    c.facts = Object.assign({}, f, { concerns: ["Job must-have: " + why].concat(f.concerns || f.redFlags || []) });
+    c.score = Math.max(0, (c.score || 0) - 15); if (c.band === "A") c.band = "B";
+  });
+  return n;
+}
+
 /** The one line Rachel sees when a search finishes. LinkedIn trouble is said out loud, never hidden. */
 function doneNote(r) {
   const a = r.people.filter(function (c) { return c.band === "A"; }).length;
   const li = (r.stats && r.stats.linkedin) || {};
   const ug = (r.stats && r.stats.pool && r.stats.pool.ungraded) || {};
   const n = (ug.read ? "Read " + ug.read + " more Bullhorn " + (ug.read === 1 ? "person" : "people") + " who had no grade. " : "") + (li.found ? "LinkedIn: " + li.found + " found, " + (li.skipped || 0) + " skipped from the blurb, " + ((li.read || 0) + (li.complete || 0)) + " profiles read" + (li.cached ? " (plus " + li.cached + " read before)" : "") + (li.left ? ", " + li.left + " more worth reading" : "") + ". " : "") + (li.remembered ? li.remembered + " from profiles read for other jobs. " : "") +
-    (li.offNotes ? li.offNotes + " left out because of your notes. " : "") + "Kept " + r.people.length + " (" + a + " look like your A's). App: " + (r.job.app || "?") + ".";
+    (li.offNotes ? li.offNotes + " left out because of your notes. " : "") + (li.mustMiss ? li.mustMiss + " flagged against the job's must-haves. " : "") + "Kept " + r.people.length + " (" + a + " look like your A's). App: " + (r.job.app || "?") + ".";
   const road = li.via === "classic" ? "Recruiter search isn't working (" + (li.viaWhy || "no reason given") + "), so these came from regular LinkedIn search. " : "";
   if (!li.problem) return road + n;
   if (li.found && !li.read && !li.complete) return "No new profiles opened: " + li.problem + "." + (li.thin ? " Showing " + li.thin + " straight from the search results, not fully read." : "") + " " + n;
@@ -229,17 +235,14 @@ module.exports = function registerSourcingEngine(app, deps) {
   async function enabled() { await ensure(); const r = await db.getOne("SELECT v FROM engine_settings WHERE k='sourcing'"); return r ? r.v === "on" : false; }
 
   async function readJob(jobId, mustHaves) {
-    const j = await db.getOne("SELECT id, title, client_name, type, description, public_description, custom_text1, years_required, employment_type, on_site, address_city, address_state, start_date, date_end, num_openings FROM jobs WHERE id = $1", [jobId]);
+    const j = await jobBrief.load(db, jobId);
     if (!j) throw new Error("job " + jobId + " not found");
-    // Every note the team filed against the opportunity. If they can't be read she still reads the job, and says so.
-    j.notes = await db.getAll("SELECT action, comments_text, date_added, commenting_person_name FROM notes WHERE job_order_id = $1 AND COALESCE(is_deleted,false) = false ORDER BY date_added DESC NULLS LAST LIMIT 20", [jobId]).catch(function (e) { console.error("[Sourcing] job notes: " + e.message); return null; });
     const notesRead = j.notes ? j.notes.length : null;
     const r = await claude(JOB_SYS, jobText(j, mustHaves), 2000);
     const job = Object.assign({ id: j.id, title: j.title, client: j.client_name, type: j.type }, r.data, { notesRead: notesRead });
-    // Kept so Rachel can see what Bella took from the job, and say so when it's wrong.
-    await ensure();
-    await db.query("INSERT INTO engine_settings (k, v) VALUES ($1, $2) ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v", ["jobread:" + j.id,
-      JSON.stringify({ app: job.app || "", mustHave: job.mustHave || [], keyPoints: job.keyPoints || [], facts: job.facts || "", notesRead: notesRead, at: new Date().toISOString() })]).catch(function (e) { console.error("[Sourcing] job read: " + e.message); });
+    // Kept so Rachel can see what Bella took from the job, and so every message and reply works from the same read.
+    await jobBrief.save(db, j.id, { app: job.app || "", mustHave: job.mustHave || [], keyPoints: job.keyPoints || [], facts: job.facts || "", notesRead: notesRead, at: new Date().toISOString() })
+      .catch(function (e) { console.error("[Sourcing] job read: " + e.message); });
     return job;
   }
 
@@ -489,6 +492,11 @@ module.exports = function registerSourcingEngine(app, deps) {
     const off = await roleNotes.screen(all.slice(0, 60), job, said, claude);
     all = all.filter(function (c) { return !off.has(c); });
     if (linkedinCandidates.stats) linkedinCandidates.stats.offNotes = off.size;
+    // Then everyone left is checked against the job's own must-haves (from its description and the team's notes).
+    // A clear miss goes on the card for Rachel to see; it never hides someone, because the read of the job can be wrong.
+    const flagged = flagMustHaves(all.slice(0, KEEP), await roleNotes.screen(all.slice(0, KEEP), job, mustHaveText(job), claude));
+    all.sort(function (a, b) { return b.score - a.score; });
+    if (linkedinCandidates.stats) linkedinCandidates.stats.mustMiss = flagged;
     return { job: job, people: all.slice(0, KEEP), considered: pool.length + li.length, stats: { pool: Object.assign({ ungraded: readUngraded.stats }, poolCandidates.stats), linkedin: linkedinCandidates.stats } };
   }
 
@@ -558,7 +566,7 @@ module.exports = function registerSourcingEngine(app, deps) {
   });
   // What Bella took from the job the last time she read it: must-haves, key points, how many of the team's notes she read.
   app.get("/api/sourcing/:jobId(\\d+)/read", async function (req, res) {
-    try { await ensure(); const r = await db.getOne("SELECT v FROM engine_settings WHERE k = $1", ["jobread:" + Number(req.params.jobId)]); res.json({ read: r ? JSON.parse(r.v) : null }); }
+    try { await ensure(); const read = await jobBrief.saved(db, Number(req.params.jobId)), j = await jobBrief.load(db, Number(req.params.jobId)); res.json({ read: read, stale: !!(read && j && jobBrief.stale(read, j)) }); }
     catch (e) { res.status(500).json({ error: e.message }); }
   });
   app.delete("/api/sourcing-notes/:id", async function (req, res) {
@@ -610,3 +618,5 @@ module.exports.classicBody = classicBody;
 module.exports.searchRoad = searchRoad;
 module.exports.recruiterSearch = recruiterSearch;
 module.exports.liSearch = liSearch;
+module.exports.mustHaveText = mustHaveText;
+module.exports.flagMustHaves = flagMustHaves;

@@ -327,6 +327,15 @@ test("K66 K69 sourcing SQL: Bullhorn match, team contact, 1st-degree saved, one 
     assert.equal((await fwBad.summary()).firms.find(f => f.key === "medix").total, 3); // nobody is lost when a look fails
     for (const f of fwFirms.FIRMS) if (f.key !== "medix") await fw.sweep(f); // the others are fresh, so only the failed one can come due
     fwNow += 30 * 60000; assert.equal(await fwBad.due(), null); fwNow += 40 * 60000; assert.equal((await fwBad.due()).key, "medix");
+    // K114 the job brief reads the job and the notes filed on it from the real tables.
+    await q("INSERT INTO notes (id,job_order_id,action,comments_text,commenting_person_name,date_added,is_deleted) VALUES (9401,328,'Client Call','Wants Pacific hours','Peter',$1,false),(9402,328,'Email','Deleted note','Peter',$1,true),(9403,460,'Email','Other job','Peter',$1,false)", [Date.parse("2026-12-18T10:00:00Z")]);
+    const jbLib = require("./job-brief"), jbJob = await jbLib.load(db, 328);
+    assert.equal(jbJob.title, "PM Rev Cycle"); assert.deepEqual(jbJob.notes.map(n => n.comments_text), ["Wants Pacific hours"]);
+    assert.equal(await jbLib.load(db, 999999), null);
+    await jbLib.save(db, 328, { mustHave: ["PMP"], keyPoints: [], at: "2026-12-18T09:00:00Z" });
+    assert.equal(jbLib.stale(await jbLib.saved(db, 328), jbJob), true); // the note is newer than her read
+    const jbMsg = await jbLib.forMessage(db, 328);
+    assert.match(jbMsg.text, /for a client/); assert.match(jbMsg.text, /Wants Pacific hours/); assert.match(jbMsg.text, /Must-haves: PMP/); assert.doesNotMatch(jbMsg.text, /Maine Health/);
   } finally { // dropping with FORCE also closes db.js's own connections
 
     await admin.query("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)").catch(() => {});

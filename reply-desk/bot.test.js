@@ -242,8 +242,9 @@ test("K110 replies know the Epic applications, the real job facts and the resume
   assert.match(u, /Start: 2027-02-01/);
   // Job facts: fields, internal notes and Bella's read; the client's name is never in them.
   const db = { getAll: async function () { return [{ action: "Client Call", comments_text: "Wants someone who can start Feb 1", date_added: Date.UTC(2026, 11, 17), commenting_person_name: "Peter" }]; },
-    getOne: async function () { return { v: JSON.stringify({ mustHave: ["HB certified"], keyPoints: ["Post-live stabilization"] }) }; } };
-  const f = await bot.jobFacts(db, { job_id: 9, title: "HB Analyst", description: "<p>Internal</p>", public_description: "Copied posting", start_date: Date.UTC(2027, 1, 1, 12), on_site: "Remote", client_name: "ChristianaCare" });
+    getOne: async function (q) { return /engine_settings/.test(q) ? { v: JSON.stringify({ mustHave: ["HB certified"], keyPoints: ["Post-live stabilization"] }) }
+      : { id: 9, title: "HB Analyst", description: "<p>Internal</p>", public_description: "Copied posting", start_date: Date.UTC(2027, 1, 1, 12), on_site: "Remote", client_name: "ChristianaCare" }; } };
+  const f = await bot.jobFacts(db, { job_id: 9 });
   assert.match(f, /Start: 2027-02-01/); assert.match(f, /Onsite or remote: Remote/); assert.match(f, /Wants someone who can start Feb 1/);
   assert.match(f, /Must-haves: HB certified/); assert.doesNotMatch(f, /ChristianaCare/);
 });
