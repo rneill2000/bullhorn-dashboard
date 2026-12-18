@@ -33,3 +33,10 @@ test("K110 a word in the profile text isn't a title: analysts and PMs who traine
   assert.ok(hardExclude({ title: "Epic Analyst", profileText: "Credentialed in Resolute HB." }));
   assert.ok(hardExclude({ currentRoles: [{ title: "Epic Super User" }], profileText: text }));
 });
+
+test("K110 Bella's own notes about someone are not their title", function () {
+  const pm = { cand_title: "Epic Revenue Cycle Project Manager, PMP", current_roles: [{ title: "Senior Project Manager", company: "Self-employed" }],
+    ai_read: { summary: "Rev cycle PM, 12 go-lives. Was a principal trainer early in her career.", concerns: ["trainer history 2009-2011", "ran super user training"] } };
+  assert.strictEqual(hardExclude(pm), null);
+  assert.ok(hardExclude(Object.assign({}, pm, { current_roles: [{ title: "Epic Principal Trainer" }] })));
+});
