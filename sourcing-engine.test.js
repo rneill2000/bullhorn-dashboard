@@ -171,3 +171,11 @@ test("K114 everyone kept is checked against the job's must-haves: a clear miss i
   assert.deepEqual([c.score, c.band], [80, "A"]);
   assert.match(engine.doneNote({ people: [], job: { app: "MyChart" }, stats: { linkedin: { found: 10, mustMiss: 2 } } }), /2 flagged against the job's must-haves\. Kept 0/);
 });
+
+test("K116 the firm watch asks a different way each look, in turn", function () {
+  const fw = require("./firm-watch"), f = { search: '"Evergreen Healthcare Partners"' };
+  assert.equal(fw.queryFor(f, 0), '"Evergreen Healthcare Partners" AND Epic');
+  assert.equal(fw.queryFor(f, 1), '"Evergreen Healthcare Partners"');
+  assert.equal(fw.queryFor(f, fw.ANGLES.length), fw.queryFor(f, 0));
+  assert.equal(new Set(fw.ANGLES).size, fw.ANGLES.length);
+});

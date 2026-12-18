@@ -11,7 +11,13 @@ const firms = require("./firms");
 const blurbs = require("./blurb-triage");
 const dnc = require("./do-not-contact");
 
-const DAY = 864e5, PAGES = 3, NEW_DAYS = 7;
+const DAY = 864e5, PAGES = 10, NEW_DAYS = 7;
+// LinkedIn shows at most about 1,000 people for one search, and a big firm has more than one search can reach
+// (Evergreen has about 500 consultants, Rachel, Dec 18 2026). So each look asks a different way, in turn, and the
+// list is everyone any of them found.
+const ANGLES = [" AND Epic", "", " AND (analyst OR consultant)", " AND (manager OR director OR lead OR architect OR principal)", " AND (certified OR certification)", " NOT Epic"];
+/** The search for a firm's n-th look. */
+function queryFor(firm, n) { return firm.search + ANGLES[(Number(n) || 0) % ANGLES.length]; }
 const items = function (j) { return (j && (j.items || j.data || j.results)) || (Array.isArray(j) ? j : []); };
 const DEGREE = { FIRST_DEGREE: 1, SECOND_DEGREE: 2, THIRD_DEGREE: 3, OUT_OF_NETWORK: 3, DISTANCE_1: 1, DISTANCE_2: 2, DISTANCE_3: 3 };
 
@@ -43,14 +49,16 @@ function create(deps) {
   const put = function (k, v) { return db.query("INSERT INTO engine_settings (k, v) VALUES ($1,$2) ON CONFLICT (k) DO UPDATE SET v=EXCLUDED.v", [k, v]); };
   const on = async function () { await ensure(); return (await get("firm_watch")) !== "off"; };
 
+  const last = async function (firm) { try { return JSON.parse((await get("firmwatch:" + firm.key)) || "null"); } catch (e) { return null; } };
   /** Look at one firm: search, keep the people who work there now, remember them. Returns { found, kept, added, via }. */
   async function sweep(firm) {
     await ensure();
-    const out = { firm: firm.key, found: 0, kept: 0, added: 0, via: "", problem: "" }, seen = {};
+    const before = await last(firm), n = (before && Number(before.n)) || 0, q = queryFor(firm, n);
+    const out = { firm: firm.key, query: q, found: 0, kept: 0, added: 0, via: "", problem: "" }, seen = {};
     let cursor = null, road = null;
     try {
       for (let page = 0; page < PAGES; page++) {
-        const got = await search({ keywords: firm.search + " AND Epic" }, cursor, road), j = got.data; road = got.via; out.via = road;
+        const got = await search({ keywords: q }, cursor, road), j = got.data; road = got.via; out.via = road;
         const list = items(j); out.found += list.length;
         list.forEach(function (p) { const id = blurbs.id(p); if (id && !seen[id] && worksAt(p, firm)) seen[id] = rowOf(p, firm); });
         cursor = j.next_cursor || j.cursor || (j.paging && (j.paging.next_cursor || j.paging.cursor)) || null;
@@ -69,10 +77,10 @@ function create(deps) {
       out.added = r.filter(function (x) { return x.added; }).length;
     }
     // A failed look is tried again in an hour, not tomorrow.
-    await put("firmwatch:" + firm.key, JSON.stringify({ at: new Date(out.problem ? now() - DAY + 3600000 : now()).toISOString(), found: out.found, kept: out.kept, added: out.added, via: out.via, problem: out.problem }));
+    // The next look takes the next angle, unless this one failed before finding anyone.
+    await put("firmwatch:" + firm.key, JSON.stringify({ at: new Date(out.problem ? now() - DAY + 3600000 : now()).toISOString(), n: out.problem && !out.found ? n : n + 1, found: out.found, kept: out.kept, added: out.added, via: out.via, problem: out.problem }));
     return out;
   }
-  const last = async function (firm) { try { return JSON.parse((await get("firmwatch:" + firm.key)) || "null"); } catch (e) { return null; } };
   /** The firm that has waited longest, if it has been a day. */
   async function due() {
     let pick = null, oldest = Infinity;
@@ -117,4 +125,4 @@ function register(app, deps) {
   return w;
 }
 
-module.exports = { register: register, create: create, worksAt: worksAt, rowOf: rowOf };
+module.exports = { register: register, create: create, worksAt: worksAt, rowOf: rowOf, queryFor: queryFor, ANGLES: ANGLES };
