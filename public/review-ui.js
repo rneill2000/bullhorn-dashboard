@@ -111,7 +111,7 @@
       { known: !!c.candidateId, text: c.candidateId ? "In Bullhorn" + (c.bhStatus ? " · " + c.bhStatus : "") : c.maybeBullhorn ? "Maybe in Bullhorn (same name)" : "Not in Bullhorn" },
       c.msgSentAt || c.msgStatus === "sent" ? { known: true, text: "Messaged for this job" + (c.msgSentAt ? " " + day(+new Date(c.msgSentAt)) : "") } :
       { warn: st === "team_touched" || st === "on_job" || (st === "clear" && !teamChecked(c)), text: st === "team_touched" || st === "on_job" ? "Reached out before" + (why[0] ? " · " + why[0] : "") : !st || st === "unchecked" ? "Outreach not checked yet" : c.maybeBullhorn ? "Reached out before: not sure" : teamChecked(c) ? why.filter(function (t) { return /Anura Recruiter/i.test(t); })[0] : "Anura Recruiter not checked yet" }
-    ];
+    ].concat(c.aiRead && c.aiRead.openToWork ? [{ known: true, text: "Open to work on LinkedIn" }] : []); // last: the first three are read by position
   }
   /** The team works in its own Recruiter account. Until someone has looked there, nobody can say "no one reached out". */
   function teamChecked(c) { return /Anura Recruiter/i.test(((c.overlap || {}).reasons || []).join(" ")); }

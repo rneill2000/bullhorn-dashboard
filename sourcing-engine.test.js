@@ -30,9 +30,11 @@ test("K67 job titles are searched first, her connections before everyone", () =>
   assert.deepEqual(plan[0].body.network_distance, [1]);
   assert.deepEqual(plan[1].body.job_title[0], { name: "Epic Project Manager", priority: "CAN_HAVE", preferences: "CURRENT" });
   assert.equal(plan[1].body.keywords, 'Epic AND ("HB" OR "PB" OR "Cadence" OR "revenue cycle")');
-  assert.equal(plan.length, 7); assert.deepEqual(plan[3].body, { keywords: "a" });
+  assert.equal(plan.length, 8); assert.deepEqual(plan[4].body, { keywords: "a" });
+  // K117 open to work: Recruiter's own filter, right after the title search.
+  assert.deepEqual([plan[2].q, plan[2].open, plan[2].body.spotlights, plan[2].body.job_title.length], ["Open to work, by title", true, ["OPEN_TO_WORK"], 2]);
   // The best firms get their own search: everyone there who works in the job's apps.
-  assert.equal(plan[2].body.keywords, '("Medix" OR "Evergreen Healthcare Partners" OR "Incisive" OR "Health Data Movers" OR "Pivot Point Consulting") AND Epic AND ("HB" OR "PB" OR "Cadence")');
+  assert.equal(plan[3].body.keywords, '("Medix" OR "Evergreen Healthcare Partners" OR "Incisive" OR "Health Data Movers" OR "Pivot Point Consulting") AND Epic AND ("HB" OR "PB" OR "Cadence")');
   assert.equal(engine.searchPlan({ title: "HB", searches: ["a"] }).length, 1);
 });
 
@@ -178,4 +180,19 @@ test("K116 the firm watch asks a different way each look, in turn", function () 
   assert.equal(fw.queryFor(f, 1), '"Evergreen Healthcare Partners"');
   assert.equal(fw.queryFor(f, fw.ANGLES.length), fw.queryFor(f, 0));
   assert.equal(new Set(fw.ANGLES).size, fw.ANGLES.length);
+});
+
+test("K117 open to work is read from LinkedIn's own flag and kept only while it is fresh", function () {
+  assert.equal(engine.isOpen({ is_open_to_work: true }), true);
+  assert.equal(engine.isOpen({}, { is_recently_open_to_work: true }), true);
+  assert.equal(engine.isOpen({ is_open_to_work: false }, null, { is_open_to_work: "yes" }), false);
+  assert.equal(engine.isOpen(), false);
+  const row = function (when, open) { return { li_id: "9", fetched_at: when, facts: { who: { firstName: "Ann", lastName: "Lee", openToWork: open }, facts: { forApp: "MyChart", certifications: ["MyChart"], mainApp: "MyChart", epicAlumni: true, epicRole: "implementation", currentType: "consultant_w2" } } }; };
+  const job = { app: "MyChart", role: "analyst" }, pick = function (r) { return engine.pickRemembered([r], job, [], new Set())[0]; };
+  assert.equal(pick(row(new Date().toISOString(), true)).openToWork, true);
+  assert.equal(pick(row(new Date(Date.now() - 45 * 864e5).toISOString(), true)).openToWork, false); // seen six weeks ago: not repeated
+  assert.equal(pick(row(new Date().toISOString(), undefined)).openToWork, false);
+  assert.match(engine.doneNote({ people: [], job: { app: "MyChart" }, stats: { linkedin: { found: 10, openToWork: 3 } } }), /3 open to work\. Kept 0/);
+  // A regular-search body can't carry the filter, so that search is skipped there, not run unfiltered.
+  assert.deepEqual(engine.classicBody({ spotlights: ["OPEN_TO_WORK"], keywords: "Epic" }), { keywords: "Epic" });
 });
