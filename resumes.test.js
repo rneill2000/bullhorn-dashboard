@@ -20,3 +20,20 @@ test("K93 the recruiter's email says who, which job and how to reach them, and a
   const m = r.mail({ name: "Jennifer Hemming" }, { email: "d@x.co", phone: "1", certifications: ["PMP"], summary: "<img src=x>" }, { name: "Dana Lee", person: 9, url: "javascript:alert(1)", job: { id: 328, title: "Rev Cycle PM", client: "Maine Health", urgent: true } });
   assert.equal(m.subject, "Resume: Dana Lee, Rev Cycle PM (#328)"); assert.match(m.body.content, /Hi Jennifer,[\s\S]*Maine Health[\s\S]*urgent[\s\S]*d@x\.co[\s\S]*PMP/); assert.doesNotMatch(m.body.content, /<img|javascript:/);
 });
+
+test("K109 a resume only goes to the recruiter when it shows the job's application", () => {
+  const hugo = { title: "Epic PB Application Analyst", certifications: ["Epic Professional Billing (PB) Administration"], summary: "Currently an Epic PB Application Analyst supporting PB security, charge review workqueues.", history: [{ title: "Epic PB Application Analyst" }] };
+  assert.equal(r.showsApp(hugo, "Resolute HB"), false);
+  assert.equal(r.showsApp(hugo, "Resolute PB (Professional Billing)"), true);
+  assert.equal(r.showsApp({ title: "Epic Analyst, PB/HB" }, "Resolute HB"), true); // unclear goes to the recruiter
+  assert.equal(r.showsApp({ summary: "Built dashboards" }, "HB"), false); // "hb" inside a word doesn't count
+  assert.equal(r.showsApp({ certifications: ["Epic MyChart"] }, "MyChart"), true);
+  assert.equal(r.showsApp({ summary: "My Chart build" }, "MyChart"), true);
+  assert.equal(r.showsApp({ summary: "Willow inpatient pharmacy build" }, "MyChart"), false);
+  assert.equal(r.showsApp(hugo, ""), null);
+});
+
+test("K109 the note to the recruiter says how the resume came in", () => {
+  const m = r.mail({ name: "Suzie Hall" }, {}, { name: "Dana Lee", person: 9, replied: true, job: { id: 457, title: "HB Analyst", client: "ChristianaCare" } });
+  assert.match(m.body.content, /Dana replied to our LinkedIn message and sent a resume for HB Analyst at ChristianaCare \(#457\)/);
+});

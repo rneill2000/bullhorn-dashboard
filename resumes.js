@@ -53,10 +53,24 @@ function blanks(have, f, text) {
   return up;
 }
 
+/**
+ * Does the resume show the job's application at all? true, false, or null when the job names no application.
+ * A PB analyst's resume doesn't go to the recruiter as a candidate for an HB job (Hugo Moran, #457, Dec 17 2026).
+ */
+function showsApp(f, app) {
+  const a = String(app || "").replace(/\b(epic|resolute)\b/gi, "").replace(/\(.*?\)/g, "").trim().toLowerCase();
+  if (a.length < 2) return null;
+  const billing = /^(hb|hospital billing)$/.test(a) ? /\bhb\b|hospital billing/i : /^(pb|professional billing)$/.test(a) ? /\bpb\b|professional billing/i : null;
+  f = f || {};
+  const text = [(f.certifications || []).join(" | "), f.title, f.summary, (f.history || []).map(function (h) { return h && h.title; }).join(" | ")].filter(Boolean).join(" | ");
+  // Spacing varies ("My Chart", "Grand Central"), so names are compared with the spaces taken out.
+  return billing ? billing.test(text) : text.toLowerCase().replace(/\s+/g, "").indexOf(a.replace(/\s+/g, "")) >= 0;
+}
+
 /** The note to the recruiter, from Rachel. */
 function mail(to, f, o) {
   const name = esc(o.name), first = esc(String(o.name).split(" ")[0]), line = function (k, v) { return v ? "<li><b>" + k + ":</b> " + v + "</li>" : ""; };
-  return { subject: "Resume: " + o.name + (o.job ? ", " + o.job.title + " (#" + o.job.id + ")" : ""), body: { contentType: "HTML", content: "<p>Hi " + esc(String(to.name).split(" ")[0]) + ",</p><p>" + first + " just sent a resume" + (o.job ? " for " + esc(o.job.title) + (o.job.client ? " at " + esc(o.job.client) : "") + " (#" + o.job.id + ")" : "") + ". It's attached and saved in Bullhorn." +
+  return { subject: "Resume: " + o.name + (o.job ? ", " + o.job.title + " (#" + o.job.id + ")" : ""), body: { contentType: "HTML", content: "<p>Hi " + esc(String(to.name).split(" ")[0]) + ",</p><p>" + first + (o.replied ? " replied to our LinkedIn message and sent a resume" : " just sent a resume") + (o.job ? " for " + esc(o.job.title) + (o.job.client ? " at " + esc(o.job.client) : "") + " (#" + o.job.id + ")" : "") + ". It's attached and saved in Bullhorn." +
     (o.job && o.job.urgent ? " This job is urgent, so could you reach out today?" : " Could you take a look when you can?") + "</p><ul>" +
     line("Email", esc(f.email || o.email)) + line("Cell", esc(f.phone || o.phone)) + line("LinkedIn", /^https:\/\/www\.linkedin\.com\/in\//.test(o.url || "") ? '<a href="' + esc(o.url) + '">' + esc(o.url) + "</a>" : "") + line("Bullhorn", "#" + o.person) + line("Now", esc([f.title, f.company].filter(Boolean).join(", "))) + line("Certifications", esc((f.certifications || []).join(", "))) +
     "</ul>" + (f.summary ? "<p>" + esc(f.summary) + "</p>" : "") + "<p>Thank you!<br>Rachel</p>" } };
@@ -159,11 +173,19 @@ function register(app, deps) {
     }
     // 4. The recruiter on the job. The same file never goes out twice.
     if (jobId && !r.sent_to && !(await db.getOne("SELECT 1 FROM resume_files WHERE sha=$1 AND person_id=$2 AND sent_to IS NOT NULL AND id<>$3", [r.sha, person.id, r.id]))) {
-      const to = await recruiter(jobId), j = await db.getOne("SELECT id, title, client_name AS client, type FROM jobs WHERE id=$1", [jobId]);
+      const to = await recruiter(jobId), j = await db.getOne("SELECT id, title, client_name AS client, type, custom_text1 FROM jobs WHERE id=$1", [jobId]);
+      // Only a resume that could fit the job goes to the recruiter. Someone Rachel marked not a target, or whose resume
+      // doesn't show the job's application, is saved in Bullhorn and stops there, with the reason on Today.
+      const read = await db.getOne("SELECT v FROM engine_settings WHERE k=$1", ["jobread:" + jobId]).catch(function () { return null; });
+      let app = ""; try { app = (read && JSON.parse(read.v).app) || ""; } catch (e) { app = ""; }
+      if (!app) app = String((j && j.custom_text1) || "").split(/[,;]/)[0];
+      const marked = thread && r.ref && r.ref.chat ? await db.getOne("SELECT reason FROM bot_not_targets WHERE chat_id=$1", [r.ref.chat]).catch(function () { return null; }) : null;
+      const hold = marked ? "you marked them not a target" + (marked.reason ? " (" + String(marked.reason).slice(0, 80) + ")" : "") : r.text && showsApp(f, app) === false ? "the resume doesn't show " + app.trim() : "";
+      if (hold) return set(r.id, { state: "saved", why: "Not sent to the recruiter for #" + jobId + ": " + hold });
       if (to) {
         await set(r.id, { sent_to: to.email });
         const nm = [p.first_name, String(p.last_name || "").split(",")[0]].filter(Boolean).join(" ");
-        const msg = mail(to, f, { name: nm, person: person.id, url: p.url, email: p.email, phone: p.phone, job: j && { id: j.id, title: j.title, client: j.client, urgent: j.type === 1 || j.type === 2 } });
+        const msg = mail(to, f, { name: nm, person: person.id, url: p.url, email: p.email, phone: p.phone, replied: !!thread, job: j && { id: j.id, title: j.title, client: j.client, urgent: j.type === 1 || j.type === 2 } });
         msg.toRecipients = [{ emailAddress: { address: to.email } }];
         msg.attachments = [{ "@odata.type": "#microsoft.graph.fileAttachment", name: r.name, contentBytes: r.data.toString("base64") }];
         try { await deps.graph(deps.mailbox, "/me/sendMail", { method: "POST", body: JSON.stringify({ message: msg, saveToSentItems: true }) }); }
@@ -199,4 +221,4 @@ function register(app, deps) {
   const api = { fromChat: fromChat, fromMail: fromMail, tick: tick, recruiter: recruiter };
   module.exports.current = api; return api;
 }
-module.exports = { register: register, ask: ask, filesOf: filesOf, likely: likely, blanks: blanks, mail: mail, current: null };
+module.exports = { showsApp: showsApp, register: register, ask: ask, filesOf: filesOf, likely: likely, blanks: blanks, mail: mail, current: null };
