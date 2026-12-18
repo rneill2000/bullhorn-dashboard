@@ -25,6 +25,7 @@ const dnc = require("./do-not-contact");
 const gradeStudy = require("./grade-study");
 const epicApps = require("./epic-apps");
 const jobBrief = require("./job-brief");
+const firmWatchLib = require("./firm-watch");
 
 /** r: a Bullhorn row with its certification fields. True when one of the certifications listed is the job's own app. */
 function ungradedFit(r, job) {
@@ -368,6 +369,7 @@ module.exports = function registerSourcingEngine(app, deps) {
     const say = function (text, d, t) { if (tell) tell(text, d, t); };
     const done = again ? await peopleDb.decidedFor(db, job.id).catch(function () { return new Set(); }) : new Set();
     const openIds = linkedinCandidates.open = new Set(); // who is open to work, by LinkedIn id
+    const spotIds = new Set(); // who the open-to-work filter returned: counted only if the filter is shown to have worked
     let calls = 0; const pages = again ? MAX_AGAIN : 2;
     const searches = again ? searchPlan(job).slice(0, 2).reverse() : searchPlan(job); // everyone by title first, then her connections
     const classic = function () { return Date.now() < recruiterSearch.offUntil; };
@@ -385,13 +387,18 @@ module.exports = function registerSourcingEngine(app, deps) {
           if (road === "classic") { rec.via = st.via = "classic"; st.viaWhy = recruiterSearch.why; }
           const list = items(j); rec.hits += list.length;
           if (list[0] && !st.keys) st.keys = Object.keys(list[0]).slice(0, 30);
-          list.forEach(function (p) { const id = blurbs.id(p); if (id && (isOpen(p) || (searches[i].open && road === "recruiter"))) openIds.add(String(id)); });
+          if (page === 0 && j && j.total_count != null) rec.total = j.total_count;
+          list.forEach(function (p) { const id = blurbs.id(p); if (!id) return; if (isOpen(p)) openIds.add(String(id)); if (searches[i].open && road === "recruiter") spotIds.add(String(id)); });
           for (const p of list) { const id = blurbs.id(p); if (id && !seen.has(id)) { seen.add(id); if (done.has(String(id))) { st.old = (st.old || 0) + 1; continue; } hits.push(p); rec.fresh++; } }
           cursor = j.next_cursor || j.cursor || (j.paging && (j.paging.next_cursor || j.paging.cursor)) || null;
           if (!cursor || !list.length) break;
         }
       } catch (e) { rec.error = e.message.slice(0, 300); st.lastError = unipile.explain(e); if (e.rateLimited || e.status === 401) break; }
     }
+    // The open-to-work filter's results count only when LinkedIn's totals show it filtered (see firm-watch.filterWorked).
+    const openRec = st.searches.find(function (r, i) { return searches[i] && searches[i].open; }), titleRec = st.searches.find(function (r) { return /^By title/.test(r.q); });
+    st.openFilter = openRec ? { total: openRec.total == null ? null : openRec.total, plain: titleRec && titleRec.total != null ? titleRec.total : null } : null;
+    if (st.openFilter) { st.openFilter.worked = firmWatchLib.filterWorked(st.openFilter.total, st.openFilter.plain); if (st.openFilter.worked) spotIds.forEach(function (id) { openIds.add(id); }); }
     hits = hits.slice(0, MAX_HITS); st.found = hits.length;
     await peopleDb.seen(db, hits, job.id).catch(function (e) { console.error("[People] " + e.message); }); // everyone, kept for good
     if (!hits.length && st.lastError) st.problem = st.lastError;

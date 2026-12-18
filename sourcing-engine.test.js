@@ -196,3 +196,10 @@ test("K117 open to work is read from LinkedIn's own flag and kept only while it 
   // A regular-search body can't carry the filter, so that search is skipped there, not run unfiltered.
   assert.deepEqual(engine.classicBody({ spotlights: ["OPEN_TO_WORK"], keywords: "Epic" }), { keywords: "Epic" });
 });
+
+test("K117 the open-to-work filter counts only when LinkedIn's totals show it filtered", function () {
+  const ok = require("./firm-watch").filterWorked;
+  assert.equal(ok(60, 830), true); assert.equal(ok(0, 830), true);
+  assert.equal(ok(830, 830), false); assert.equal(ok(700, 830), false); // ignored: the plain results came back
+  assert.equal(ok(undefined, 830), false); assert.equal(ok(60, null), false); assert.equal(ok(null, null), false); assert.equal(ok(0, 0), false);
+});
