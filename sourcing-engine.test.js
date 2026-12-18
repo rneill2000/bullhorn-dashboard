@@ -32,7 +32,7 @@ test("K67 job titles are searched first, her connections before everyone", () =>
   assert.equal(plan[1].body.keywords, 'Epic AND ("HB" OR "PB" OR "Cadence" OR "revenue cycle")');
   assert.equal(plan.length, 7); assert.deepEqual(plan[3].body, { keywords: "a" });
   // The best firms get their own search: everyone there who works in the job's apps.
-  assert.equal(plan[2].body.keywords, '("Medix" OR "Evergreen Healthcare Partners" OR "Incisive" OR "Pivot Point") AND Epic AND ("HB" OR "PB" OR "Cadence")');
+  assert.equal(plan[2].body.keywords, '("Medix" OR "Evergreen Healthcare Partners" OR "Incisive" OR "Health Data Movers" OR "Pivot Point Consulting") AND Epic AND ("HB" OR "PB" OR "Cadence")');
   assert.equal(engine.searchPlan({ title: "HB", searches: ["a"] }).length, 1);
 });
 
@@ -135,4 +135,15 @@ test("K108 a failure on the road it ends on is still an error, and the list says
   await assert.rejects(ask({ keywords: "x" }), /429/);
   const note = engine.doneNote({ people: [], job: { app: "MyChart" }, stats: { linkedin: { found: 40, skipped: 30, read: 5, via: "classic", viaWhy: "your Recruiter seat is signed out" } } });
   assert.match(note, /^Recruiter search isn't working \(your Recruiter seat is signed out\), so these came from regular LinkedIn search\. LinkedIn: 40 found/);
+});
+
+test("K113 the firm watch keeps people who work at the firm now, by their current role or, failing that, their headline", function () {
+  const fw = require("./firm-watch"), firms = require("./firms"), ever = firms.FIRMS.find(function (f) { return f.key === "evergreen"; });
+  assert.equal(fw.worksAt({ current_positions: [{ role: "Consultant", company: "Evergreen Healthcare Partners" }] }, ever), true);
+  assert.equal(fw.worksAt({ headline: "Epic Consultant at Evergreen Healthcare Partners", current_positions: [{ role: "Analyst", company: "EvergreenHealth" }] }, ever), false);
+  assert.equal(fw.worksAt({ headline: "Principal Consultant | Evergreen Healthcare Partners" }, ever), true);
+  assert.equal(fw.worksAt({ headline: "Analyst at EvergreenHealth" }, ever), false);
+  assert.equal(firms.firmOf("Health Data Movers").key, "hdm"); assert.equal(firms.firmOf("Pivot Point Consulting, a Vaco company").tier, 2); assert.equal(firms.firmOf("Mayo Clinic"), null);
+  const r = fw.rowOf({ id: 7, name: "Ann Lee, PMP", headline: "x", public_identifier: "ann lee", network_distance: "DISTANCE_1", current_positions: [{ role: "PM", company: "Evergreen Healthcare Partners" }] }, ever);
+  assert.deepEqual([r.li_id, r.name, r.first, r.last, r.title, r.url, r.degree], ["7", "Ann Lee", "ann", "lee", "PM", "https://www.linkedin.com/in/ann%20lee", 1]);
 });

@@ -69,7 +69,7 @@ const PERSON_SYS = [
   "You read one LinkedIn profile for Anura Connect, an Epic consulting firm, and extract facts only from the text. Never guess; use null when unknown.",
   "A certification is not build: Epic's own staff are often certified in applications they never worked in. mainApp is the application their work history shows them building in most, not the first certification listed.",
   "'Credentialed' (e.g. 'Credentialed in Resolute HB') is a TRAINER credential, not certification. Trainer, ATE, go-live support and super user are not analyst roles. Epic alumni = Epic Systems was their employer.",
-  "Return ONLY JSON: {\"firstName\":\"\",\"lastName\":\"\",\"title\":\"current title\",\"company\":\"current employer\",\"location\":\"\",\"mainApp\":\"\",\"certifications\":[\"Epic certs only\"],\"credentialed\":bool,\"trainerHistory\":bool,\"roleType\":\"analyst|consultant|lead|pm|program_manager|architect|trainer|ate_go_live|support|non_epic|other\",\"epicAlumni\":bool,\"epicRole\":\"implementation|application|technical_services|qa|trainer|other|null\",\"epicLeftDate\":\"YYYY-MM or null\",\"currentType\":\"health_system_fte|consultant_w2|independent_1099|firm_fte|epic|other|unknown\",\"competitorFirms\":[\"Epic consulting firms they work or worked for, by name, e.g. Medix, Evergreen Healthcare Partners, Incisive, Pivot Point, Nordic, Tegria\"],\"lastHandsOnBuild\":\"YYYY-MM or 'current': the last time the profile shows them building or configuring the JOB's app itself; null when it only shows the certification or work in other apps\",\"stints\":{\"count\":n,\"avgMonths\":n,\"under6mo\":n},\"currentRoles\":[{\"title\":\"\",\"company\":\"\",\"employmentType\":\"\"}],\"summary\":\"one line a recruiter would say about them\",\"concerns\":[\"...\"],\"ask\":[\"1-2 questions for a screen\"]}",
+  "Return ONLY JSON: {\"firstName\":\"\",\"lastName\":\"\",\"title\":\"current title\",\"company\":\"current employer\",\"location\":\"\",\"mainApp\":\"\",\"certifications\":[\"Epic certs only\"],\"credentialed\":bool,\"trainerHistory\":bool,\"roleType\":\"analyst|consultant|lead|pm|program_manager|architect|trainer|ate_go_live|support|non_epic|other\",\"epicAlumni\":bool,\"epicRole\":\"implementation|application|technical_services|qa|trainer|other|null\",\"epicLeftDate\":\"YYYY-MM or null\",\"currentType\":\"health_system_fte|consultant_w2|independent_1099|firm_fte|epic|other|unknown\",\"competitorFirms\":[\"Epic consulting firms they work or worked for, by name, e.g. Medix, Evergreen Healthcare Partners, Incisive, Health Data Movers, Pivot Point, Nordic, Tegria\"],\"lastHandsOnBuild\":\"YYYY-MM or 'current': the last time the profile shows them building or configuring the JOB's app itself; null when it only shows the certification or work in other apps\",\"stints\":{\"count\":n,\"avgMonths\":n,\"under6mo\":n},\"currentRoles\":[{\"title\":\"\",\"company\":\"\",\"employmentType\":\"\"}],\"summary\":\"one line a recruiter would say about them\",\"concerns\":[\"...\"],\"ask\":[\"1-2 questions for a screen\"]}",
 ].join("\n");
 
 /** Everything we know about a job, most trusted first. j.notes: what the team wrote about the opportunity in Bullhorn, newest first. */
@@ -127,6 +127,10 @@ function searchRoad(o) {
     return { via: "classic", data: await o.classic(classicBody(body), cursorVia === "classic" ? cursor : null) };
   };
 }
+/** One LinkedIn people search, shared by the job searches and the firm watch: Recruiter, or regular search when that is down. */
+const liSearch = searchRoad({ state: recruiterSearch, explain: unipile.explain,
+  recruiter: function (body, cursor) { return pacedSearch(function () { return uni("/" + ACC() + "/linkedin/recruiter/search/people?limit=100" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""), { method: "POST", body: JSON.stringify(body) }); }); },
+  classic: function (body, cursor) { return pacedSearch(function () { return uni("/" + ACC() + "/linkedin/search/people" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""), { method: "POST", body: JSON.stringify(body) }); }); } });
 /** A Recruiter search body, as regular LinkedIn search can take it: titles fold into the keywords. */
 function classicBody(body) {
   const b = body || {}, titles = (b.job_title || []).map(function (t) { return t && t.name; }).filter(Boolean).slice(0, 4);
@@ -349,9 +353,7 @@ module.exports = function registerSourcingEngine(app, deps) {
     let calls = 0; const pages = again ? MAX_AGAIN : 2;
     const searches = again ? searchPlan(job).slice(0, 2).reverse() : searchPlan(job); // everyone by title first, then her connections
     const classic = function () { return Date.now() < recruiterSearch.offUntil; };
-    const ask = searchRoad({ state: recruiterSearch, explain: unipile.explain,
-      recruiter: function (body, cursor) { return pacedSearch(function () { return uni("/" + ACC() + "/linkedin/recruiter/search/people?limit=100" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""), { method: "POST", body: JSON.stringify(body) }); }); },
-      classic: function (body, cursor) { return pacedSearch(function () { return uni("/" + ACC() + "/linkedin/search/people" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""), { method: "POST", body: JSON.stringify(body) }); }); } });
+    const ask = liSearch;
     for (let i = 0; i < searches.length && hits.length < MAX_HITS; i++) {
       const rec = { q: searches[i].q, hits: 0, fresh: 0 }; st.searches.push(rec);
       say("Searching LinkedIn", i + 1, searches.length);
@@ -607,3 +609,4 @@ module.exports.jobText = jobText;
 module.exports.classicBody = classicBody;
 module.exports.searchRoad = searchRoad;
 module.exports.recruiterSearch = recruiterSearch;
+module.exports.liSearch = liSearch;

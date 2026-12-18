@@ -49,20 +49,19 @@ function handsOn(f, job) {
   return fitsJob(f.mainApp, job) ? "alt" : "none";
 }
 
-// Rachel: Medix, Evergreen and Incisive have the best consultants; Pivot Point is second. Anyone working there is worth getting in front of.
-const BEST_FIRMS = [/\bmedix\b/i, /\bevergreen\b/i, /\bincisive\b/i], NEXT_FIRMS = [/\bpivot\s*point\b/i];
-const FIRM_NAMES = ["Medix", "Evergreen Healthcare Partners", "Incisive", "Pivot Point"];
+// The firms with the best consultants (firms.js). Anyone working there is worth getting in front of.
+const firms = require("./firms");
+const FIRM_NAMES = firms.NAMES;
 /** {tier: 1|2, name, now: bool} for the best firm on their record, or null. */
 function firm(f) {
   f = f || {};
-  const now = [f.company, f.currentEmployer].concat((f.currentRoles || []).map(function (r) { return r && r.company; })).filter(Boolean);
-  const all = now.concat(f.competitorFirms || []);
-  const find = function (list, res) { for (const re of res) { const m = list.find(function (x) { return re.test(String(x)); }); if (m) return String(m); } return null; };
-  for (const t of [[1, BEST_FIRMS], [2, NEXT_FIRMS]]) {
-    const cur = find(now, t[1]), any = cur || find(all, t[1]);
-    if (any) return { tier: t[0], name: any.slice(0, 40), now: !!cur };
-  }
-  return null;
+  const now = [f.company, f.currentEmployer].concat((f.currentRoles || []).map(function (r) { return r && r.company; })).filter(Boolean).map(String);
+  const all = now.concat((f.competitorFirms || []).map(String));
+  const best = function (list) { return list.map(function (x) { return { hit: firms.firmOf(x), text: x }; }).filter(function (x) { return x.hit; }).sort(function (a, b) { return a.hit.tier - b.hit.tier; })[0]; };
+  const cur = best(now), any = best(all);
+  if (!any) return null;
+  const use = cur && cur.hit.tier <= any.hit.tier ? cur : any;
+  return { tier: use.hit.tier, name: use.text.slice(0, 40), now: use === cur };
 }
 
 const isPmJob = function (job) { return /\bpm\b|program|project/i.test((job && job.role) || ""); };

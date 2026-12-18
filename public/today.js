@@ -19,6 +19,7 @@
     ".td-ask input{flex:1;font:16px -apple-system,system-ui,sans-serif;padding:12px;border:1.5px solid #cfd8e3;border-radius:11px}" +
     ".td-ask button{font:600 16px -apple-system,system-ui,sans-serif;padding:0 16px;border-radius:11px;border:0;background:#0b3a5b;color:#fff}" +
     ".td-sent{color:#0b6b3a;font-weight:700;padding:6px 0}" +
+    ".td-mini{font:600 14px -apple-system,system-ui,sans-serif;padding:9px 12px;border-radius:10px;border:1px solid #d5dce4;background:#fff;color:#1f2d3a;flex-shrink:0}" +
     ".td-alt{display:flex;align-items:center;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid #eef1f5;font-size:14px;color:#5b6b7a}.td-alt span{flex:1;min-width:0;overflow-wrap:anywhere}.td-alt button{font:600 14px -apple-system,system-ui,sans-serif;padding:9px 12px;border-radius:10px;border:1px solid #d5dce4;background:#fff;color:#1f2d3a;flex-shrink:0}";
 
   function css() { if (!document.getElementById("td-css")) { var s = document.createElement("style"); s.id = "td-css"; s.textContent = CSS; document.head.appendChild(s); } }
@@ -41,6 +42,7 @@
       apiFetch("resumes").catch(function () { return { resumes: [] }; }),
       apiFetch("free-soon").catch(function () { return { people: [] }; }),
       apiFetch("network-signups").catch(function () { return { signups: [] }; }),
+      apiFetch("firm-watch").catch(function () { return { firms: [] }; }),
     ]);
     S.data = {
       replies: (r[0].board && r[0].board.needs_you) || [],
@@ -59,6 +61,7 @@
       resumes: (r[11].resumes || []).filter(function (x) { return Date.now() - new Date(x.at) < 3 * 864e5; }).slice(0, 6),
       free: (r[12].people || []).slice(0, 8),
       joined: (r[13].signups || []).filter(function (x) { return x.state !== "added"; }).slice(0, 10),
+      firms: (r[14] && r[14].firms) || [],
     };
     S.data.replies.forEach(function (t) { if (!S.drafts[t.id]) draft(t.id); });
   }
@@ -126,6 +129,36 @@
     return h + '</div>';
   }
 
+  /** The firms with the best consultants: how many of their people Bella knows, who is new, and the list one tap away. */
+  function firmWatch(d) {
+    if (!d.firms || !d.firms.length) return "";
+    var h = '<div class="td-card"><div class="td-k">Consultants at the best firms · Bella checks each firm once a day</div>';
+    d.firms.forEach(function (f) {
+      var line = f.total ? f.total + (f.total === 1 ? " person" : " people") + (f.fresh ? ' · <b style="color:#15803d">' + f.fresh + " new this week</b>" : "") : f.problem ? "Couldn't look yet: " + e(f.problem.slice(0, 80)) : "Not looked at yet";
+      var open = S.firm === f.key;
+      h += '<div style="padding:11px 0;border-top:1px solid #eef1f5"><div style="display:flex;align-items:center;gap:10px"><div style="flex:1"><div class="td-name" style="font-size:15px">' + e(f.name) + '</div><div class="td-meta">' + line + '</div></div>' +
+        (f.total ? '<button class="td-mini" onclick="TD.firm(\'' + e(f.key) + '\')">' + (open ? "Hide" : "See them") + "</button>" : "") + "</div>";
+      if (open) h += firmPeople(S.firmPeople);
+      h += "</div>";
+    });
+    return h + "</div>";
+  }
+  function firmPeople(list) {
+    if (!list) return '<div class="td-meta" style="padding-top:8px">Loading…</div>';
+    return list.slice(0, 60).map(function (p) {
+      var tags = [];
+      if (p.fresh) tags.push('<b style="color:#15803d">New</b>');
+      if (p.dnu) tags.push('<b style="color:#8a1c1c">DNU: do not contact</b>');
+      else if (p.candidate_id) tags.push("In Bullhorn" + (p.bh_status ? " · " + e(p.bh_status) : ""));
+      else if (p.name) tags.push("Not in Bullhorn");
+      if (p.messaged) tags.push("Messaged for " + e(p.messaged));
+      if (p.degree === 1) tags.push("1st connection");
+      var name = p.name || "Name hidden by LinkedIn";
+      return '<div style="padding:9px 0 0"><div class="td-name" style="font-size:14px">' + (/^https:\/\/www\.linkedin\.com\//.test(p.url || "") ? '<a href="' + e(p.url) + '" target="_blank" rel="noopener" style="color:#176087">' + e(name) + " ↗</a>" : e(name)) + '</div>' +
+        '<div class="td-meta">' + e(p.title || p.headline || "") + (p.location ? " · " + e(p.location) : "") + '</div><div class="td-meta">' + tags.join(" · ") + "</div></div>";
+    }).join("") + (list.length > 60 ? '<div class="td-meta" style="padding-top:8px">Showing 60 of ' + list.length + ".</div>" : "");
+  }
+
   function paint() {
     var m = document.getElementById("main"); if (!m || window.tab !== "home") return;
     var d = S.data;
@@ -191,6 +224,7 @@
         h += '<div class="td-row"><div><div class="td-name">' + e(x.name) + '</div><div class="td-meta">' + e([x.title, x.company].filter(Boolean).join(", ")) + '</div><div class="td-meta"><b style="color:' + (days <= 45 ? "#15803d" : "#64748b") + '">' + e(when) + '</b>' + (days > 0 && days <= 45 ? " · " + e(x.label) : "") + (x.said ? ' · &ldquo;' + e(x.said) + '&rdquo;' : "") + '</div></div><a href="https://cls91.bullhornstaffing.com/BullhornSTAFFING/OpenWindow.cfm?entity=Candidate&id=' + Number(x.candidateId) + '" target="_blank" rel="noopener" style="flex-shrink:0;color:#176087;font-weight:600;padding:12px 4px">Bullhorn</a></div>';
       });
     }
+    h += firmWatch(d);
     if (d.lists.length) h += '<div class="td-sec">People to review</div>';
     d.lists.forEach(function (j) {
       h += '<div class="td-row"><div><div class="td-name">' + e(j.title) + '</div><div class="td-meta">' + e(j.client || "") + '</div></div><button onclick="openReview(' + j.jobId + ')">Review ' + j.pending + '</button></div>';
@@ -246,6 +280,12 @@
     redo: function (id) { draft(id, true); paint(); },
     pick: function (gi, i) { var g = (S.groups || [])[gi]; if (g) { S.pick[g.key] = i; paint(); } },
     people: people,
+    firmPeople: firmPeople,
+    firm: function (key) {
+      if (S.firm === key) { S.firm = null; S.firmPeople = null; return paint(); }
+      S.firm = key; S.firmPeople = null; paint();
+      apiFetch("firm-watch/" + key).then(function (r) { if (S.firm === key) { S.firmPeople = r.people || []; paint(); } }).catch(function (err) { if (S.firm === key) { S.firm = null; paint(); } if (window.showToast) showToast(err.message, "error"); });
+    },
     send: function (id) {
       var d = S.drafts[id], ta = document.getElementById("td-t-" + id), b = document.getElementById("td-s-" + id);
       if (!d || !ta || !ta.value.trim()) return;
