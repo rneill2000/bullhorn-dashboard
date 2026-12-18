@@ -242,8 +242,9 @@ test("K110 replies know the Epic applications, the real job facts and the resume
   assert.match(u, /Start: 2027-02-01/);
   // Job facts: fields, internal notes and Bella's read; the client's name is never in them.
   const db = { getAll: async function () { return [{ action: "Client Call", comments_text: "Wants someone who can start Feb 1", date_added: Date.UTC(2026, 11, 17), commenting_person_name: "Peter" }]; },
-    getOne: async function () { return { v: JSON.stringify({ mustHave: ["HB certified"], keyPoints: ["Post-live stabilization"] }) }; } };
-  const f = await bot.jobFacts(db, { job_id: 9, title: "HB Analyst", description: "<p>Internal</p>", public_description: "Copied posting", start_date: Date.UTC(2027, 1, 1, 12), on_site: "Remote", client_name: "ChristianaCare" });
+    getOne: async function (q) { return /engine_settings/.test(q) ? { v: JSON.stringify({ mustHave: ["HB certified"], keyPoints: ["Post-live stabilization"] }) }
+      : { id: 9, title: "HB Analyst", description: "<p>Internal</p>", public_description: "Copied posting", start_date: Date.UTC(2027, 1, 1, 12), on_site: "Remote", client_name: "ChristianaCare" }; } };
+  const f = await bot.jobFacts(db, { job_id: 9 });
   assert.match(f, /Start: 2027-02-01/); assert.match(f, /Onsite or remote: Remote/); assert.match(f, /Wants someone who can start Feb 1/);
   assert.match(f, /Must-haves: HB certified/); assert.doesNotMatch(f, /ChristianaCare/);
 });
@@ -270,4 +271,24 @@ test("K111 a job that is covered or closed is never offered in a reply", functio
   assert.doesNotMatch(bot.userPrompt({ name: "D", job: { id: 1, title: "t", status: "Accepting Candidates", facts: "x" }, contact: {}, messages: [] }), /JOB STATUS/);
   assert.match(bot.systemPrompt(), /NO MEANS NO/);
   assert.match(bot.systemPrompt(), /'Resolute' alone[^\n]*could be HB or PB/);
+});
+
+test("K115 Bella never asks the certification question in a reply; she asks for a resume", function () {
+  const p = bot.systemPrompt();
+  assert.match(p, /NEVER ask whether they are Epic certified/); assert.doesNotMatch(p, /Quick question: are you Epic certified/);
+  const ctx = { name: "Dana Lee", messages: [{ fromUs: true, text: "Anyone come to mind?" }, { fromUs: false, text: "I might be interested myself" }] };
+  const a = bot.noCertQuiz({ fit: "unclear", category: "other", reply: "Thanks Dana, great to hear from you! Quick question: are you Epic certified in Cadence, Prelude and Referrals, or is Prelude a proficiency?" }, ctx);
+  assert.equal(a.reply, "Thanks Dana, great to hear from you! Do you have a resume you could send my way?"); assert.equal(a.category, "resume_ask");
+  for (const q of ["Quick question first: are you Epic certified in Resolute HB?", "Are you Epic certified, and if so, in which applications?", "Which Epic applications are you certified in?", "Do you hold an active Epic certification in MyChart?", "Is Prelude a certification or a proficiency for you?"])
+    assert.doesNotMatch(bot.noCertQuiz({ fit: "unclear", reply: "Thanks Dana. " + q }, ctx).reply, /certif|proficien/i, q);
+  // Already asking for a resume, or one is in hand: the question just goes.
+  assert.equal(bot.noCertQuiz({ fit: "yes", reply: "Thanks Dana! Are you Epic certified in HB? Do you have a resume you could send my way?" }, ctx).reply, "Thanks Dana! Do you have a resume you could send my way?");
+  assert.equal(bot.noCertQuiz({ fit: "unclear", reply: "Thanks Dana, got it. Are you Epic certified in HB?" }, Object.assign({ resume: "cv text" }, ctx)).reply, "Thanks Dana, got it.");
+  // Not a fit: no resume ask is added. Telling them our rule is not a question and stays.
+  assert.equal(bot.noCertQuiz({ fit: "no", reply: "Thanks Dana. Are you Epic certified?" }, ctx).reply, "Thanks Dana.");
+  const close = "Thanks for letting me know, Dana. Unfortunately we only work with Epic-certified consultants, but I appreciate your time.";
+  assert.equal(bot.noCertQuiz({ fit: "no", reply: close }, ctx).reply, close);
+  // Twice in a row behaves the same (the pattern keeps no state).
+  assert.match(bot.noCertQuiz({ fit: "unclear", reply: "Thanks! Are you Epic certified?" }, ctx).reply, /resume/);
+  assert.match(bot.noCertQuiz({ fit: "unclear", reply: "Thanks! Are you Epic certified?" }, ctx).reply, /resume/);
 });

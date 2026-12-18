@@ -147,3 +147,27 @@ test("K113 the firm watch keeps people who work at the firm now, by their curren
   const r = fw.rowOf({ id: 7, name: "Ann Lee, PMP", headline: "x", public_identifier: "ann lee", network_distance: "DISTANCE_1", current_positions: [{ role: "PM", company: "Evergreen Healthcare Partners" }] }, ever);
   assert.deepEqual([r.li_id, r.name, r.first, r.last, r.title, r.url, r.degree], ["7", "Ann Lee", "ann", "lee", "PM", "https://www.linkedin.com/in/ann%20lee", 1]);
 });
+
+test("K114 Bella knows when a job or its notes changed after she last read it", function () {
+  const jb = require("./job-brief"), read = { at: "2026-12-18T12:00:00Z", mustHave: ["x"] };
+  assert.equal(jb.stale(null, { notes: [] }), true); // never read
+  assert.equal(jb.stale(read, { date_last_modified: Date.parse("2026-12-18T11:00:00Z"), notes: [{ date_added: Date.parse("2026-12-17T09:00:00Z") }] }), false);
+  assert.equal(jb.stale(read, { date_last_modified: Date.parse("2026-12-18T13:00:00Z"), notes: [] }), true); // the job was edited
+  assert.equal(jb.stale(read, { date_last_modified: 0, notes: [{ date_added: Date.parse("2026-12-18T12:30:00Z") }] }), true); // a new note
+  assert.equal(jb.stale(read, { notes: null }), false); // notes unreadable: nothing to compare
+  assert.match(jb.text({ id: 1, title: "T", description: "d", notes: null }), /could not be read just now/);
+});
+
+test("K114 everyone kept is checked against the job's must-haves: a clear miss is flagged on the card, never hidden", function () {
+  assert.equal(engine.mustHaveText({ mustHave: [] }), ""); assert.equal(engine.mustHaveText({}), "");
+  const txt = engine.mustHaveText({ mustHave: ["MyChart certification", " ", "3+ years of Epic experience"] });
+  assert.match(txt, /THE JOB'S MUST-HAVES[\s\S]*- MyChart certification\n- 3\+ years of Epic experience$/);
+  assert.match(txt, /nobody could tell from a profile[^\n]*is never a reason/);
+  const a = { score: 90, band: "A", facts: { concerns: ["short stints"] } }, b = { score: 60, band: "B", facts: {} }, c = { score: 80, band: "A", facts: {} };
+  const n = engine.flagMustHaves([a, b, c], new Map([[a, "certified in Cadence only, no MyChart"], [b, "1 year of Epic"]]));
+  assert.equal(n, 2);
+  assert.deepEqual([a.score, a.band, a.facts.concerns], [75, "B", ["Job must-have: certified in Cadence only, no MyChart", "short stints"]]);
+  assert.deepEqual([b.score, b.band, b.facts.concerns], [45, "B", ["Job must-have: 1 year of Epic"]]);
+  assert.deepEqual([c.score, c.band], [80, "A"]);
+  assert.match(engine.doneNote({ people: [], job: { app: "MyChart" }, stats: { linkedin: { found: 10, mustMiss: 2 } } }), /2 flagged against the job's must-haves\. Kept 0/);
+});

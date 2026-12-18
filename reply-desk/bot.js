@@ -112,17 +112,27 @@ function noMeansNo(ai, ctx) {
     why: "They said no and didn't ask about the role, so this is a thank-you only. Bella's first draft pursued them; it was replaced." });
 }
 
+// Rachel, Dec 18 2026: "Stop asking this on every email: Quick question: are you Epic certified in Cadence, Prelude and
+// Referrals, or is Prelude a proficiency?" The resume answers it. If the model asks anyway, the question comes out.
+const CERT_QUIZ = /(?:quick question(?: first)?:\s*)?(?:are|were) you (?:currently )?(?:epic[- ])?certified\b[^?]*\?|(?:quick question(?: first)?:\s*)?(?:which|what) (?:epic )?(?:applications?|apps?|modules?) are you certified in\??|(?:quick question(?: first)?:\s*)?do you (?:hold|have) (?:an? |any )?(?:active )?epic certifications?\b[^?]*\?|[^.?!]*\bcertification or a proficiency\b[^?]*\?/gi;
+function noCertQuiz(ai, ctx) {
+  if (!ai || !ai.reply || !CERT_QUIZ.test(ai.reply)) { CERT_QUIZ.lastIndex = 0; return ai; }
+  CERT_QUIZ.lastIndex = 0;
+  let reply = String(ai.reply).replace(CERT_QUIZ, " ").replace(/\s{2,}/g, " ").replace(/\s+([.,!?])/g, "$1").trim();
+  const hasResume = !!(ctx && ctx.resume) || /\bresume\b/i.test(reply);
+  const pursuing = ai.fit !== "no" && !(ctx && declined(ctx.messages));
+  if (pursuing && !hasResume) reply = (reply ? reply + " " : "") + "Do you have a resume you could send my way?";
+  return Object.assign(ai, { reply: reply, category: pursuing && !hasResume ? "resume_ask" : ai.category });
+}
+
 /**
  * Everything a reply may draw on about the job: its fields (start, end, remote), the internal description, the team's
  * notes on the opportunity and what Bella took from it. The public posting comes last: postings get copied from other jobs.
  * The client's name is left off the first line so it is never there to repeat.
  */
 async function jobFacts(db, row) {
-  const engine = require("../sourcing-engine");
-  const notes = await db.getAll("SELECT action, comments_text, date_added, commenting_person_name FROM notes WHERE job_order_id = $1 AND COALESCE(is_deleted,false) = false ORDER BY date_added DESC NULLS LAST LIMIT 12", [row.job_id]).catch(function () { return []; });
-  const read = await db.getOne("SELECT v FROM engine_settings WHERE k = $1", ["jobread:" + row.job_id]).catch(function () { return null; });
-  let mine = ""; try { const r = read && JSON.parse(read.v); if (r) mine = [(r.mustHave || []).length && "Must-haves: " + r.mustHave.join("; "), (r.keyPoints || []).length && "Key points: " + r.keyPoints.join("; ")].filter(Boolean).join("\n"); } catch (e) { mine = ""; }
-  return [engine.jobText(Object.assign({}, row, { id: row.job_id, client_name: "a client", notes: notes })), mine && "WHAT BELLA TOOK FROM THE JOB:\n" + mine].filter(Boolean).join("\n\n");
+  const b = await require("../job-brief").forMessage(db, row.job_id);
+  return b ? b.text : "";
 }
 
 /** Bullhorn job priority 1 = Urgent, 2 = Hot: don't wait on self-scheduling. */
@@ -173,7 +183,7 @@ function systemPrompt() {
     "Our ideal person: has consulted before (proven: real engagements, extensions) and likely worked at Epic; or came out of Epic recently and wants to start consulting. Former Epic staff are within a 12-month non-compete: still worth the conversation, just flag it for Rachel.",
     "Referral sources: if they're offering to check their network, naming people, or declining for themselves, they are a referral source. Thank them, answer any question they asked from the job facts, ask them to send people your way. Never ask a referral source for their own email/cell.",
     "Clients: CURRENT CLIENTS below is the complete list. If their employer isn't on it, they are not at a client; never write 'may be a client'. If it is on it, action=escalate with why='works at client <name>'.",
-    "If they fit (fit=yes): follow the steps below. If they don't (fit=no): we don't pursue them. Never ask for their email/cell, never send the scheduling link, never imply they're being considered. One or two short sentences: thank them, and ask if anyone in their Epic network with deep <the role's application> build comes to mind. That's the last message unless they send a referral. If you can't tell (fit=unclear): action=escalate, why='fit unclear: <one line>', and draft a short thank-you plus the ONE question that settles fit, e.g. 'Are you Epic certified, and if so, in which applications?' or 'When did you last do hands-on HB build?'. Never ask an unconfirmed person for email, cell, a call or availability today.",
+    "If they fit (fit=yes): follow the steps below. If they don't (fit=no): we don't pursue them. Never ask for their email/cell, never send the scheduling link, never imply they're being considered. One or two short sentences: thank them, and ask if anyone in their Epic network with deep <the role's application> build comes to mind. That's the last message unless they send a referral. If you can't tell (fit=unclear): action=escalate, why='fit unclear: <one line>', and draft a short thank-you that asks for a resume ('Do you have a resume you could send my way?'). The resume settles fit. NEVER ask whether they are Epic certified, in which applications, or whether something is a certification or a proficiency: Rachel has said to stop asking this (Dec 18 2026). Never ask an unconfirmed person for email, cell, a call or availability today.",
     "NO MEANS NO. If they answer our ask with a no ('I don't know anyone', 'not interested', 'no thanks') and say nothing about wanting the role themselves, they have declined. One line of thanks and stop: never offer to send them details, never ask for their email, cell or resume, never tell them they look like a match. Interest has to come from THEM, in words. A profile that fits is not interest.",
     "If JOB STATUS below says the job is no longer open, never offer this role or call it 'this one'. If they fit and want to hear about roles, ask for a resume for future roles; otherwise thank them.",
     "(1) First reply from them, no email/cell yet -> thank them, answer any question briefly from the job facts only, and ask for the best email and cell to send details and connect. If they say they are interested themselves, also ask for a resume (skip it if they already sent one). Nothing else.",
@@ -188,7 +198,7 @@ function systemPrompt() {
     "- Referral source asking where the client is: 'Thanks Phylicia, appreciate you asking around! It's mostly remote with three short onsite trips. Starts 12/21 or 1/4, 3-6 months. If anyone comes to mind, send them my way. We do offer a referral bonus.'",
     "- Real fit asking for the client name (only name the client if the job facts say it can be shared): 'Thanks Ursula! It's post-live HB stabilization, mostly remote with three short onsite trips, starting 12/21 or 1/4 for 3-6 months, full-time hours. Would you be available full-time on that timeline? Best email and cell? Happy to send details and set up a quick call.'",
     "- Someone who refers names: 'Thank you, Danae, that's really helpful. I'll reach out to Stephanie and Sophie!'",
-    "- Fit unclear (Rachel's own move): 'Thanks Janay! Quick question: are you Epic certified, and if so, in which applications?'",
+    "- Fit unclear: 'Thanks Janay, great to hear from you! Do you have a resume you could send my way?' (no certification question)",
     "- They answer that they're not Epic certified (or only credentialed): 'Thanks for letting me know, Janay. Unfortunately we only work with Epic-certified consultants, but I appreciate your time.' (fit=no, category close)",
     "- Real fit says they're interested: 'Thanks Richard, great to hear from you. What's the best email and cell to send details and connect? Do you have a resume you could send my way?'",
     "- Good, not free until spring: 'Totally understand, Dana! When do you expect to be free? If you have a resume handy, send it over and we'll add you to our pipeline for the next one.'",
@@ -235,7 +245,7 @@ async function askClaude(ctx) {
   if (!resp.ok) return { action: "escalate", reply: "", why: "AI error " + resp.status };
   const j = await resp.json();
   const text = (j.content || []).filter(function (c) { return c.type === "text"; }).map(function (c) { return c.text || ""; }).join("");
-  const out = noMeansNo(parseAi(text), ctx);
+  const out = noCertQuiz(noMeansNo(parseAi(text), ctx), ctx);
   Object.defineProperty(out, "_usage", { value: j.usage || {}, enumerable: false });
   return out;
 }
@@ -949,3 +959,4 @@ module.exports.userPrompt = userPrompt;
 module.exports.jobFacts = jobFacts;
 module.exports.declined = declined;
 module.exports.noMeansNo = noMeansNo;
+module.exports.noCertQuiz = noCertQuiz;

@@ -31,7 +31,8 @@ test("K65 with the AI down there is still a draft that asks who they know", asyn
 function fakeDb(rows) {
   const saved = {}, writes = [];
   return { saved, writes, ready: true, getSourcingForJob: async () => rows,
-    getOne: async (q, v) => /job_messages/.test(q) ? saved[v[0]] || null : { title: "PM: Revenue Cycle", client_name: "Maine Health", description: "" },
+    getAll: async () => [], // no team notes on this job
+    getOne: async (q, v) => /job_messages/.test(q) ? saved[v[0]] || null : /engine_settings/.test(q) ? null : { id: 328, title: "PM: Revenue Cycle", client_name: "Maine Health", description: "" },
     query: async (q, v) => {
       if (/INSERT INTO job_messages|UPDATE job_messages/.test(q)) saved[v[0]] = { subject: v[1], fresh: v[2], known: v[3] };
       if (/UPDATE sourcing_candidates/.test(q)) { writes.push([q, v]); return { rowCount: 1 }; }
@@ -60,4 +61,20 @@ test("K66 changing the job's message updates people waiting to go, never one she
   assert.equal(r.updated, 1); assert.deepEqual(db.writes[0][1].slice(0, 2), [1, "Hello Ann, who do you know? $&"]);
   assert.equal(r.known, t.known);
   assert.equal(w.firstName({ firstName: "" }), "there");
+});
+
+test("K114 the first message is written from the whole job: fields, team notes and Bella's read, never the client's name", async () => {
+  let seen = "";
+  const db = { ready: true, getSourcingForJob: async () => [],
+    getAll: async (q) => /FROM notes/.test(q) ? [{ action: "Client Call", comments_text: "Amy at Overlake wants Pacific hours", date_added: Date.UTC(2026, 11, 17), commenting_person_name: "Peter" }] : [],
+    getOne: async (q) => /job_messages/.test(q) ? null : /engine_settings/.test(q) ? { v: JSON.stringify({ mustHave: ["MyChart build as main work"], keyPoints: ["System-guided scheduling"] }) }
+      : { id: 463, title: "MyChart Analyst", client_name: "Overlake Medical Center", description: "<p>Scheduling project</p>", public_description: "Copied posting", start_date: Date.UTC(2027, 0, 4, 12), on_site: "Remote", address_city: "Bellevue" },
+    query: async () => ({ rowCount: 0 }) };
+  const m = w.register(null, { db, ask: async (user) => { seen = user; return good(); }, noTimer: true });
+  await m.jobMessage(463);
+  assert.match(seen, /JOB FIELDS:[\s\S]*Start: 2027-01-04/); assert.match(seen, /Onsite or remote: Remote/);
+  assert.match(seen, /WHAT OUR TEAM WROTE[\s\S]*wants Pacific hours/);
+  assert.match(seen, /Must-haves: MyChart build as main work/);
+  assert.match(seen, /PUBLIC POSTING:\nCopied posting/);
+  assert.match(seen, /JOB #463: MyChart Analyst for a client/); assert.doesNotMatch(seen, /Overlake Medical Center|Bellevue/);
 });
